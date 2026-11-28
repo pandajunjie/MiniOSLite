@@ -364,6 +364,82 @@ class Theme:
     BTN_PADX = 14
     BTN_PADY = 4
 
+    # ---- 主题表：一套配色一个 dict，键名跟上面这些属性完全对应 ----
+    THEMES = {
+        "dark": {
+            "label": "🌙 暗夜蓝",
+            "BG_MAIN": "#1a1a2e", "BG_PANEL": "#16213e",
+            "BG_CARD": "#0f3460", "BG_HOVER": "#1e4d8c",
+            "ACCENT": "#00d4ff", "ACCENT2": "#e94560", "GOLD": "#ffd700",
+            "BTN_PRIMARY": "#00d4ff", "BTN_DANGER": "#e94560",
+            "BTN_SUCCESS": "#2ecc71", "BTN_WARNING": "#f39c12",
+            "BTN_PURPLE": "#9b59b6", "BTN_DEFAULT": "#533483",
+            "TEXT": "#ffffff", "TEXT_DIM": "#a0a8b8",
+            "TASKBAR": "#0d0d1a", "TASKBAR_HOVER": "#2a2a4a",
+            "START_BG": "#0d0d1a", "START_HOVER": "#1e4d8c",
+            "BORDER": "#2b3a55",
+        },
+        "light": {
+            "label": "☀️ 浅色",
+            "BG_MAIN": "#eef1f7", "BG_PANEL": "#ffffff",
+            "BG_CARD": "#ffffff", "BG_HOVER": "#dbe6fa",
+            "ACCENT": "#2563eb", "ACCENT2": "#dc2626", "GOLD": "#b45309",
+            "BTN_PRIMARY": "#2563eb", "BTN_DANGER": "#dc2626",
+            "BTN_SUCCESS": "#15803d", "BTN_WARNING": "#c2410c",
+            "BTN_PURPLE": "#7c3aed", "BTN_DEFAULT": "#64748b",
+            "TEXT": "#1f2937", "TEXT_DIM": "#5b6472",
+            "TASKBAR": "#dde3ee", "TASKBAR_HOVER": "#c7d2e4",
+            "START_BG": "#dde3ee", "START_HOVER": "#c7d2e4",
+            "BORDER": "#cfd8e6",
+        },
+        "contrast": {
+            "label": "🔳 高对比",
+            "BG_MAIN": "#000000", "BG_PANEL": "#0d0d0d",
+            "BG_CARD": "#1a1a1a", "BG_HOVER": "#2b2b2b",
+            "ACCENT": "#00ffff", "ACCENT2": "#ff2d2d", "GOLD": "#ffd400",
+            "BTN_PRIMARY": "#00a8a8", "BTN_DANGER": "#d40000",
+            "BTN_SUCCESS": "#00b300", "BTN_WARNING": "#cc7a00",
+            "BTN_PURPLE": "#a000d4", "BTN_DEFAULT": "#4a4a4a",
+            "TEXT": "#ffffff", "TEXT_DIM": "#d0d0d0",
+            "TASKBAR": "#000000", "TASKBAR_HOVER": "#3a3a3a",
+            "START_BG": "#000000", "START_HOVER": "#3a3a3a",
+            "BORDER": "#ffffff",
+        },
+        "neon": {
+            "label": "🌈 赛博霓虹",
+            "BG_MAIN": "#0a0714", "BG_PANEL": "#140f26",
+            "BG_CARD": "#1d1235", "BG_HOVER": "#2a1a4d",
+            "ACCENT": "#ff2ee6", "ACCENT2": "#00fff0", "GOLD": "#faff00",
+            "BTN_PRIMARY": "#ff2ee6", "BTN_DANGER": "#ff3060",
+            "BTN_SUCCESS": "#00ff9d", "BTN_WARNING": "#ffb300",
+            "BTN_PURPLE": "#8b5cf6", "BTN_DEFAULT": "#3b2f63",
+            "TEXT": "#f4f0ff", "TEXT_DIM": "#a99fd0",
+            "TASKBAR": "#07040f", "TASKBAR_HOVER": "#2a1a4d",
+            "START_BG": "#07040f", "START_HOVER": "#2a1a4d",
+            "BORDER": "#4b2f86",
+        },
+    }
+    CURRENT = "dark"
+
+    @classmethod
+    def apply(cls, name):
+        """切主题：把主题表里的值搬到类属性上，之后的控件就用新配色"""
+        palette = cls.THEMES.get(name) or cls.THEMES["dark"]
+        cls.CURRENT = name if name in cls.THEMES else "dark"
+        for key, value in palette.items():
+            if key == "label":
+                continue
+            setattr(cls, key, value)
+        return cls.CURRENT
+
+    @classmethod
+    def label(cls, name=None):
+        return cls.THEMES.get(name or cls.CURRENT, {}).get("label", name or "")
+
+    @classmethod
+    def names(cls):
+        return list(cls.THEMES.keys())
+
 
 class _FlatButton(tk.Button):
     """原生按钮：扁平、悬停变色，接口跟以前一样"""
