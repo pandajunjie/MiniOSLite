@@ -9,9 +9,11 @@ import sys
 import json
 import random
 import datetime
+import importlib.util
+import shutil
 import subprocess
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog, colorchooser
+from tkinter import ttk, messagebox, simpledialog, colorchooser, filedialog
 from tkinter import font as tkfont
 
 # ====================== 配色 ======================
@@ -60,6 +62,10 @@ WALLPAPER_THEMES = [
 ]
 WALLPAPERS = [c for _, c in WALLPAPER_THEMES]
 
+# 每套主题自带的默认墙纸（换主题时自动跟上，不然浅色主题配深色桌面看不清字）
+THEME_WALLPAPER = {"dark": "#1a1a2e", "light": "#e9eff8",
+                   "contrast": "#000000", "neon": "#0a0714"}
+
 # 所有可持久化的设置项（新增项只要往这里加，读写逻辑会自动跟上）
 DEFAULT_SETTINGS = {
     "wallpaper": WALLPAPERS[0],
@@ -72,6 +78,8 @@ DEFAULT_SETTINGS = {
     "pet_kind": "cat",
     "pet_still": True,       # 待在原地（默认安静待着，需要时右键放开）
     "round_ui": False,       # 圆角按钮（实验性，默认关）
+    "widgets": {},           # 桌面小组件的开关与位置
+    "theme": "dark",         # 主题：dark / light / contrast / neon
 }
 
 # 桌面图标：每列从上往下放几个，满了自动换到右边一列（同 Windows 桌面）
@@ -342,9 +350,457 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         self.refresh_desktop_icons()
         
         self._build_start_menu()
+        self._build_widgets()
         self._build_pet()
         self._build_desktop_right_click()
         self._egg_bind()
+
+    # ====================== 第三方应用（插件） ======================
+    # 约定：把 .py 丢进 MiniOS\apps\，里面写 NAME / ICON / run(app) 三样东西，
+    # 就会自动出现在开始菜单。不用改主程序。
+    PLUGIN_DIR_NAME = "apps"
+    PLUGIN_TEMPLATE = '''# -*- coding: utf-8 -*-
+"""MiniOS 第三方应用模板：照着写，放进 MiniOS\\apps 目录就会出现在开始菜单"""
+
+NAME = "示例应用"
+ICON = "🧪"
+
+
+def run(app):
+    """打开这个应用。app 是 MiniOS 主程序，能用 app.register_window / app.toast 等"""
+    import tkinter as tk
+    from minios_ui import Theme
+
+    win = app.register_window(tk.Toplevel())
+    win.title(NAME)
+    win.geometry("440x260")
+    win.configure(bg=Theme.BG_MAIN)
+    tk.Label(win, text="这是一个第三方应用 🎉", font=("微软雅黑", 16, "bold"),
+             bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=(36, 8))
+    tk.Label(win, text="文件放在 MiniOS\\\\apps\\\\ 下，写 NAME / ICON / run(app) 就行",
+             font=("微软雅黑", 10), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack()
+'''
+
+    def plugin_dir(self):
+        d = os.path.join(BASE_DIR, self.PLUGIN_DIR_NAME)
+        try:
+            os.makedirs(d, exist_ok=True)
+        except Exception:
+            pass
+        return d
+
+    def _scan_plugins(self):
+        """扫描 apps 目录，返回可以挂到开始菜单的 (图标, 名字, 命令)"""
+        found = []
+        d = self.plugin_dir()
+        try:
+            names = sorted(os.listdir(d))
+        except Exception:
+            return found
+        for fn in names:
+            if not fn.lower().endswith(".py") or fn.startswith("_"):
+                continue
+            path = os.path.join(d, fn)
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "minios_app_" + os.path.splitext(fn)[0].replace(" ", "_"), path)
+                if spec is None or spec.loader is None:
+                    continue
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                runner = getattr(mod, "run", None)
+                if not callable(runner):
+                    continue
+                name = str(getattr(mod, "NAME", os.path.splitext(fn)[0]))
+                icon = str(getattr(mod, "ICON", "🧩"))
+                found.append((icon, name, lambda r=runner: r(self)))
+            except Exception:
+                continue        # 写坏了的插件就当没装，别拖垮启动
+        return found
+
+    def install_plugin(self, parent=None):
+        """选一个 .py 装进 apps 目录"""
+        src = filedialog.askopenfilename(
+            title="选择要安装的应用文件",
+            filetypes=[("Python 文件", "*.py"), ("所有文件", "*.*")],
+            parent=parent or self.root)
+        if not src:
+            return False
+        try:
+            with open(src, "r", encoding="utf-8") as f:
+                code = f.read()
+            compile(code, src, "exec")      # 先确认不是语法错误的文件
+        except Exception as e:
+            messagebox.showerror("装不了", f"这个文件有问题：\n{e}", parent=parent)
+            return False
+        dst = os.path.join(self.plugin_dir(), os.path.basename(src))
+        try:
+            shutil.copyfile(src, dst)
+        except Exception as e:
+            messagebox.showerror("复制失败", str(e), parent=parent)
+            return False
+        try:
+            self._build_start_menu()        # 重建菜单，新应用马上在位
+        except Exception:
+            pass
+        self.toast(f"已安装应用：{os.path.basename(src)}", icon="🧩")
+        return True
+
+    def install_plugin_sample(self, parent=None):
+        """生成一份示例应用，让人知道插件怎么写"""
+        dst = os.path.join(self.plugin_dir(), "示例应用.py")
+        if os.path.exists(dst):
+            self.toast("示例应用已经在 apps 目录里了", icon="🧩")
+        else:
+            try:
+                with open(dst, "w", encoding="utf-8") as f:
+                    f.write(self.PLUGIN_TEMPLATE)
+            except Exception as e:
+                messagebox.showerror("写入失败", str(e), parent=parent)
+                return
+        try:
+            self._build_start_menu()
+        except Exception:
+            pass
+        self.toast("已生成示例应用，开始菜单里能看到「示例应用」", icon="🧩")
+
+    def open_plugin_dir(self):
+        try:
+            path = self.plugin_dir()
+            if hasattr(os, "startfile"):
+                os.startfile(path)          # noqa: 只在 Windows 上有
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except Exception as e:
+            messagebox.showerror("打不开", str(e), parent=self.root)
+
+    # ====================== 桌面小组件 ======================
+    # 桌面上能拖来拖去的小卡片：时钟 / 便签 / 磁盘 / 天气
+    # 位置和开关都存在 settings.json 的 "widgets" 里，重启还原
+    WIDGET_KINDS = (
+        ("clock", "🕒", "时钟"),
+        ("memo", "📝", "便签"),
+        ("disk", "💾", "磁盘"),
+        ("weather", "⛅", "天气"),
+    )
+    WIDGET_DEFAULT_ON = {"clock": True, "memo": False,
+                         "disk": True, "weather": False}
+    # x 用负数表示“从右边往左数”，这样换屏幕尺寸也不会跑出桌面
+    WIDGET_DEFAULT_POS = {"clock": (-236, 70), "memo": (-236, 186),
+                          "disk": (-236, 330), "weather": (-236, 432)}
+
+    def _widget_spec(self, kind):
+        """取某个小组件的配置（不存在就造一份默认的）"""
+        ws = self.prefs.get("widgets")
+        if not isinstance(ws, dict):
+            ws = {}
+            self.prefs["widgets"] = ws
+        spec = ws.get(kind)
+        if not isinstance(spec, dict):
+            spec = {}
+            ws[kind] = spec
+        spec.setdefault("on", self.WIDGET_DEFAULT_ON.get(kind, False))
+        x, y = self.WIDGET_DEFAULT_POS.get(kind, (-236, 80))
+        spec.setdefault("x", x)
+        spec.setdefault("y", y)
+        if kind == "memo":
+            spec.setdefault("text", "")
+        return spec
+
+    def _build_widgets(self):
+        self._widget_frames = {}
+        self._widget_drag = None
+        self._widget_memo_save_job = None
+        for kind, _icon, _name in self.WIDGET_KINDS:
+            if self._widget_spec(kind).get("on"):
+                self._widget_create(kind)
+        self._widget_tick()
+        # 窗口刚建时尺寸还不准，等布局稳定后再摆一遍位置
+        self.safe_after(400, self._widget_reposition)
+
+    def _widget_reposition(self):
+        w, h = self._widget_area()
+        for kind, _icon, _name in self.WIDGET_KINDS:
+            card = getattr(self, "_widget_frames", {}).get(kind)
+            if not self._alive(card):
+                continue
+            spec = self._widget_spec(kind)
+            x = int(spec.get("x") or 0)
+            if x < 0:
+                x = w + x
+            y = int(spec.get("y") or 80)
+            try:
+                cw, ch = card.winfo_width(), card.winfo_height()
+            except Exception:
+                cw, ch = 220, 120
+            x = max(10, min(x, max(10, w - max(cw, 120) - 8)))
+            y = max(60, min(y, max(60, h - max(ch, 60) - 8)))
+            card.place(x=x, y=y)
+
+    def _widget_area(self):
+        try:
+            w, h = self.bg.winfo_width(), self.bg.winfo_height()
+        except Exception:
+            w = h = 0
+        if w < 200 or h < 120:      # 刚开始还没完成布局，先拿整个窗口的尺寸
+            try:
+                w, h = self.root.winfo_width(), self.root.winfo_height()
+            except Exception:
+                w, h = 1120, 700
+        return max(w, 320), max(h, 320)
+
+    def _widget_create(self, kind):
+        if kind in self._widget_frames:
+            f = self._widget_frames[kind]
+            if self._alive(f):
+                f.lift()
+                return
+        spec = self._widget_spec(kind)
+        w, h = self._widget_area()
+        card = tk.Frame(self.bg, bg=Theme.BG_PANEL,
+                        highlightthickness=1, highlightbackground=Theme.BORDER)
+        title = None
+        if kind == "clock":
+            card.configure(padx=16, pady=12)
+            t = tk.Label(card, text="--:--", font=("Consolas", 26, "bold"),
+                         bg=Theme.BG_PANEL, fg=Theme.TEXT)
+            t.pack(anchor="w")
+            d = tk.Label(card, text="", font=("微软雅黑", 9),
+                         bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
+            d.pack(anchor="w", pady=(2, 0))
+            card._w_time, card._w_date = t, d
+        elif kind == "memo":
+            card.configure(padx=10, pady=8)
+            title = tk.Label(card, text="📝 便签", font=("微软雅黑", 9, "bold"),
+                             bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
+            title.pack(anchor="w")
+            box = tk.Text(card, width=20, height=5, bg=Theme.BG_PANEL,
+                          fg=Theme.TEXT, insertbackground=Theme.TEXT,
+                          relief=tk.FLAT, bd=0, wrap="word",
+                          font=("微软雅黑", 10))
+            box.insert("1.0", spec.get("text", ""))
+            box.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
+            box.bind("<KeyRelease>", lambda e: self._widget_memo_changed())
+            card._w_text = box
+        elif kind == "disk":
+            card.configure(padx=14, pady=10)
+            title = tk.Label(card, text="💾 磁盘", font=("微软雅黑", 9, "bold"),
+                             bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
+            title.pack(anchor="w")
+            info = tk.Label(card, text="", font=("微软雅黑", 10),
+                            bg=Theme.BG_PANEL, fg=Theme.TEXT, justify="left")
+            info.pack(anchor="w", pady=(4, 0))
+            card._w_info = info
+        else:   # weather
+            card.configure(padx=14, pady=10)
+            title = tk.Label(card, text="⛅ 天气", font=("微软雅黑", 9, "bold"),
+                             bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
+            title.pack(anchor="w")
+            info = tk.Label(card, text="还没取到数据\n打开天气应用会顺手更新",
+                            font=("微软雅黑", 10), bg=Theme.BG_PANEL,
+                            fg=Theme.TEXT_DIM, justify="left")
+            info.pack(anchor="w", pady=(4, 0))
+            card._w_info = info
+
+        x = int(spec["x"])
+        y = int(spec["y"])
+        if x < 0:                  # 负数 = 从右边量
+            x = w + x
+        x = max(10, min(x, max(10, w - 240)))
+        y = max(60, min(y, max(60, h - 160)))
+        card.place(x=x, y=y)
+        card.lift()
+        self._widget_frames[kind] = card
+
+        # 拖动：卡片自己和里面所有控件都要绑，否则拖不动
+        self._widget_bind_drag(card, kind)
+        card.bind("<Button-3>", lambda e, k=kind: self._widget_menu(k))
+        self._widget_refresh(kind)
+        return card
+
+    def _widget_bind_drag(self, widget, kind):
+        widget.bind("<ButtonPress-1>", lambda e, k=kind: self._widget_drag_start(e, k))
+        widget.bind("<B1-Motion>", self._widget_drag_move)
+        widget.bind("<ButtonRelease-1>", lambda e, k=kind: self._widget_drag_end(e, k))
+        try:
+            widget.configure(cursor="fleur")
+        except Exception:
+            pass
+        for child in widget.winfo_children():
+            # 便签的输入框要能正常选中文字，不参与拖动
+            if isinstance(child, tk.Text):
+                continue
+            self._widget_bind_drag(child, kind)
+
+    def _widget_drag_start(self, event, kind):
+        card = self._widget_frames.get(kind)
+        if not self._alive(card):
+            return
+        card.lift()
+        self._widget_drag = (card, event.x_root - card.winfo_x(),
+                             event.y_root - card.winfo_y())
+
+    def _widget_drag_move(self, event):
+        if not self._widget_drag:
+            return
+        card, dx, dy = self._widget_drag
+        if not self._alive(card):
+            return
+        w, h = self._widget_area()
+        x = max(0, min(event.x_root - dx, max(0, w - int(card.winfo_width()) - 4)))
+        y = max(0, min(event.y_root - dy, max(0, h - int(card.winfo_height()) - 4)))
+        card.place(x=x, y=y)
+
+    def _widget_drag_end(self, event, kind):
+        if not self._widget_drag:
+            return
+        card = self._widget_drag[0]
+        self._widget_drag = None
+        if not self._alive(card):
+            return
+        spec = self._widget_spec(kind)
+        spec["x"], spec["y"] = card.winfo_x(), card.winfo_y()
+        self.save_settings()
+
+    def _widget_menu(self, kind):
+        card = self._widget_frames.get(kind)
+        if not self._alive(card):
+            return
+        m = tk.Menu(card, tearoff=0)
+        name = dict((k, n) for k, _i, n in self.WIDGET_KINDS).get(kind, kind)
+        m.add_command(label=f"刷新 {name}", command=lambda: self._widget_refresh(kind, force=True))
+        for k2, icon2, name2 in self.WIDGET_KINDS:
+            on = bool(self._widget_spec(k2).get("on"))
+            m.add_command(label=f"{'✅' if on else '　'} {icon2} {name2}",
+                          command=lambda kk=k2: self._widget_toggle(kk, not on))
+        m.add_separator()
+        m.add_command(label="🔄 全部重置位置", command=self._widget_reset_positions)
+        m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+
+    def _widget_toggle(self, kind, on):
+        spec = self._widget_spec(kind)
+        spec["on"] = bool(on)
+        self.save_settings()
+        card = self._widget_frames.get(kind)
+        if on:
+            self._widget_create(kind)
+        else:
+            if self._alive(card):
+                card.destroy()
+            self._widget_frames.pop(kind, None)
+        self.toast(("已添加" if on else "已移除") + "小组件：" +
+                   dict((k, n) for k, _i, n in self.WIDGET_KINDS).get(kind, kind),
+                   icon="🧩")
+
+    def _widget_reset_positions(self):
+        for kind, _icon, _name in self.WIDGET_KINDS:
+            spec = self._widget_spec(kind)
+            spec["x"], spec["y"] = self.WIDGET_DEFAULT_POS.get(kind, (1000, 80))
+            card = self._widget_frames.get(kind)
+            if self._alive(card):
+                card.place(x=spec["x"], y=spec["y"])
+        self.save_settings()
+        self.toast("小组件位置已重置", icon="🧩")
+
+    def _widget_memo_changed(self):
+        """便签边打边存，但别每敲一个字就写盘"""
+        if self._widget_memo_save_job is not None:
+            try:
+                self.root.after_cancel(self._widget_memo_save_job)
+            except Exception:
+                pass
+        self._widget_memo_save_job = self.root.after(900, self._widget_memo_save)
+
+    def _widget_memo_save(self):
+        self._widget_memo_save_job = None
+        card = self._widget_frames.get("memo")
+        if not self._alive(card):
+            return
+        text = getattr(card, "_w_text", None)
+        if text is None:
+            return
+        try:
+            self._widget_spec("memo")["text"] = text.get("1.0", "end-1c")
+            self.save_settings()
+        except Exception:
+            pass
+
+    def _widget_refresh(self, kind, force=False):
+        card = self._widget_frames.get(kind)
+        if not self._alive(card):
+            return
+        try:
+            if kind == "clock":
+                now = datetime.datetime.now()
+                fmt = "%H:%M" if self.prefs.get("clock_24h", True) else "%I:%M"
+                if self.prefs.get("show_seconds", False):
+                    fmt += ":%S"
+                card._w_time.configure(text=now.strftime(fmt))
+                week = "一二三四五六日"[now.weekday()]
+                card._w_date.configure(text=f"{now.month} 月 {now.day} 日 · 周{week}")
+            elif kind == "disk":
+                files = 0
+                size = 0
+                try:
+                    if os.path.isdir(DISK_PATH):
+                        for n in os.listdir(DISK_PATH):
+                            p = os.path.join(DISK_PATH, n)
+                            if os.path.isfile(p):
+                                files += 1
+                                size += os.path.getsize(p)
+                except Exception:
+                    pass
+                users = 0
+                try:
+                    users = len(self.load_users())
+                except Exception:
+                    pass
+                card._w_info.configure(
+                    text=f"{files} 个文件 · {size / 1024:.1f} KB\n"
+                         f"用户 {users} 个 · 应用 {len(self.all_apps)} 个",
+                    fg=Theme.TEXT)
+            elif kind == "weather":
+                data = self._widget_weather_text()
+                card._w_info.configure(text=data,
+                                       fg=Theme.TEXT if data.startswith("📍") else Theme.TEXT_DIM)
+        except Exception:
+            pass
+
+    def _widget_weather_text(self):
+        """天气小组件：有缓存就读缓存，没有就提示去开天气应用"""
+        try:
+            path = os.path.join(BASE_DIR, "weather_cache.json")
+            if not os.path.exists(path):
+                return "还没取到数据\n打开天气应用会顺手更新"
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            city = d.get("city")
+            if isinstance(city, dict):
+                city = city.get("name") or city.get("region") or "本地"
+            city = city or "本地"
+            cur = d.get("data", {}).get("current", {}) or {}
+            temp = cur.get("temperature_2m")
+            hum = cur.get("relative_humidity_2m")
+            if temp is None:
+                return "还没取到数据\n打开天气应用会顺手更新"
+            line = f"📍 {city}  {temp}°C"
+            if hum is not None:
+                line += f" · 湿度 {hum}%"
+            return line
+        except Exception:
+            return "还没取到数据\n打开天气应用会顺手更新"
+
+    def _widget_tick(self):
+        """时钟每秒钟自己走，顺便刷一下磁盘"""
+        try:
+            self._widget_refresh("clock")
+            self._widget_refresh("disk")
+        except Exception:
+            pass
+        try:
+            self.safe_after(1000, self._widget_tick)
+        except Exception:
+            pass
 
     # ====================== 桌面宠物 ======================
     PET_FRAMES = {
@@ -1014,6 +1470,19 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         except Exception:
             return ()
 
+    def _wallpaper_text_color(self, bg=None):
+        """桌面图标文字颜色跟着壁纸明暗走：浅壁纸配深字，深壁纸配白字"""
+        color = bg or self.current_wallpaper or "#1a1a2e"
+        try:
+            c = color.lstrip("#")
+            if len(c) != 6:
+                return Theme.TEXT
+            r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            return "#1f2937" if lum > 145 else "#ffffff"
+        except Exception:
+            return Theme.TEXT
+
     def refresh_desktop_icons(self, force=False):
         """动态刷新桌面图标（内容没变就直接返回，避免每次重建 60+ 控件卡顿）"""
         # 设置里关掉了"显示桌面图标"：直接清空，用特殊签名区分
@@ -1174,18 +1643,19 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
 
             # 优先用彩色图标；拿不到就退回 emoji 文本（虽然会显示成单色）
             img = self._icon_image(name)
+            on_wall = self._wallpaper_text_color()
             if img is not None:
                 glyph = tk.Label(cell, image=img, bg=self.current_wallpaper,
                                  cursor="hand2", bd=0)
                 glyph.pack(pady=(8, 0))
             else:
                 glyph = tk.Label(cell, text=icon, font=("Segoe UI Emoji", 21),
-                                 bg=self.current_wallpaper, fg=Theme.TEXT,
+                                 bg=self.current_wallpaper, fg=on_wall,
                                  cursor="hand2", bd=0)
                 glyph.pack(pady=(9, 1))
 
             caption = tk.Label(cell, text=name, font=("微软雅黑", 9),
-                               bg=self.current_wallpaper, fg=Theme.TEXT,
+                               bg=self.current_wallpaper, fg=on_wall,
                                cursor="hand2", bd=0,
                                wraplength=ICON_CELL_W - 6, justify="center")
             caption.pack()
@@ -1693,6 +2163,7 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             self.all_apps.append(("🛍️", "App Store", self.app_store.open))
 
         # 4. 商店里装的内置应用（如贪吃蛇）会和上面本来就有的条目重名，去重一下
+        self.all_apps += self._scan_plugins()
         self.all_apps = self._dedup_apps(self.all_apps)
 
         self.menu_filtered = list(self.all_apps)
@@ -1896,6 +2367,17 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
     # ---------- 设置持久化 ----------
     def load_settings(self):
         """读取 settings.json。任何坏数据都忽略，绝不让配置损坏拖垮启动"""
+        # 先把主题装好，后面建的所有控件就用这套配色
+        try:
+            theme_name = DEFAULT_SETTINGS["theme"]
+            if os.path.exists(SETTINGS_PATH):
+                with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+                    probe = json.load(f)
+                if isinstance(probe, dict) and isinstance(probe.get("theme"), str):
+                    theme_name = probe["theme"]
+            Theme.apply(theme_name)
+        except Exception:
+            Theme.apply(DEFAULT_SETTINGS["theme"])
         if os.path.exists(SETTINGS_PATH):
             try:
                 with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
@@ -2106,6 +2588,52 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
                                   font=("微软雅黑", 10), cursor="hand2",
                                   command=lambda: self._toggle_setting(key, var))
 
+        # ================= 0. 主题 =================
+        gt = make_group("🎨 主题")
+        rowt = tk.Frame(gt, bg=Theme.BG_MAIN)
+        rowt.pack(anchor="w", padx=12, pady=(8, 2))
+        var_theme = tk.StringVar(value=Theme.CURRENT)
+
+        def set_theme():
+            name = var_theme.get()
+            Theme.apply(name)
+            self.prefs["theme"] = name
+            # 主题自带墙纸：不跟着换的话浅色主题会配个黑桌面，字看不清
+            wp = THEME_WALLPAPER.get(name)
+            if wp:
+                self.current_wallpaper = wp
+                self.apply_wallpaper(wp, save=False)
+                try:
+                    self.refresh_desktop_icons(force=True)
+                except Exception:
+                    pass
+            self.save_settings()
+            theme_tip.config(
+                text=f"已切到「{Theme.label()}」：桌面已换配色，新开的窗口也是新配色，重开 MiniOS 全部生效",
+                fg=Theme.BTN_SUCCESS)
+            self.toast(f"主题已切换：{Theme.label()}", icon="🎨")
+
+        for name in Theme.names():
+            pal = Theme.THEMES[name]
+            box = tk.Frame(rowt, bg=Theme.BG_MAIN)
+            box.pack(side=tk.LEFT, padx=(0, 18))
+            chips = tk.Frame(box, bg=Theme.BG_MAIN)
+            chips.pack(anchor="w", pady=(0, 2))
+            for color in (pal["BG_MAIN"], pal["BTN_PRIMARY"], pal["ACCENT2"], pal["GOLD"]):
+                tk.Frame(chips, bg=color, width=14, height=14,
+                         highlightthickness=0).pack(side=tk.LEFT, padx=1)
+            tk.Radiobutton(box, text=Theme.label(name), value=name,
+                           variable=var_theme, bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                           selectcolor=Theme.BG_PANEL, activebackground=Theme.BG_MAIN,
+                           activeforeground=Theme.TEXT, bd=0,
+                           font=("微软雅黑", 9), cursor="hand2",
+                           command=set_theme).pack(anchor="w")
+
+        theme_tip = tk.Label(gt, text="四套配色：暗夜蓝 / 浅色 / 高对比 / 赛博霓虹；点一下即时改配色",
+                             font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                             fg=Theme.TEXT_DIM, justify="left")
+        theme_tip.pack(anchor="w", padx=12, pady=(0, 8))
+
         # ================= 1. 壁纸 =================
         g1 = make_group("🎨 桌面壁纸")
         wall_tip = tk.Label(g1, text=f"当前：{self.wallpaper_name()}", font=("微软雅黑", 9),
@@ -2225,6 +2753,42 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.BTN_WARNING,
             justify="left")
         round_tip.pack(side=tk.LEFT, padx=(4, 0))
+
+        # ================= 3.5 桌面小组件 =================
+        gw = make_group("🧩 桌面小组件")
+        roww = tk.Frame(gw, bg=Theme.BG_MAIN)
+        roww.pack(anchor="w", padx=12, pady=(8, 2))
+        widget_vars = {}
+        for kind, icon, name in self.WIDGET_KINDS:
+            v = tk.BooleanVar(value=bool(self._widget_spec(kind).get("on")))
+            widget_vars[kind] = v
+            tk.Checkbutton(roww, text=f"{icon} {name}", variable=v,
+                           bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                           activebackground=Theme.BG_MAIN,
+                           activeforeground=Theme.TEXT,
+                           selectcolor=Theme.BG_PANEL, bd=0,
+                           font=("微软雅黑", 10), cursor="hand2",
+                           command=lambda k=kind, var=v:
+                           self._widget_toggle(k, bool(var.get()))).pack(
+                side=tk.LEFT, padx=(0, 20))
+        tk.Label(gw, text="桌面上拖动可换位置，位置自动记住；右键小组件能刷新/移除",
+                 font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT_DIM).pack(anchor="w", padx=12, pady=(0, 8))
+
+        # ================= 3.8 第三方应用 =================
+        gp = make_group("🧩 第三方应用")
+        rowp = tk.Frame(gp, bg=Theme.BG_MAIN)
+        rowp.pack(anchor="w", padx=12, pady=(8, 2))
+        HoverButton(rowp, "📥 安装应用", lambda: self.install_plugin(parent=win),
+                    Theme.BTN_PRIMARY, width=12).pack(side=tk.LEFT)
+        HoverButton(rowp, "📂 打开应用文件夹", self.open_plugin_dir,
+                    Theme.BTN_DEFAULT, width=15).pack(side=tk.LEFT, padx=Theme.GAP)
+        HoverButton(rowp, "🧪 生成示例", lambda: self.install_plugin_sample(parent=win),
+                    Theme.BTN_PURPLE, width=12).pack(side=tk.LEFT)
+        tk.Label(gp, text="把 .py 放进 MiniOS\\apps 目录，文件里写 NAME / ICON / run(app) 三样东西，"
+                          "就会自动出现在开始菜单，装完即时生效",
+                 font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+                 justify="left", wraplength=600).pack(anchor="w", padx=12, pady=(0, 8))
 
         # ================= 4. MiniOS Defender =================
         gd = make_group("🛡️ MiniOS Defender")
