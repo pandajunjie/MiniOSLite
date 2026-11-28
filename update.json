@@ -1,28 +1,32 @@
 {
-  "version": "2.2",
+  "version": "2.4",
   "notes": [
-    "更新到 v2.2"
+    "新增文字解谜《写》：纯文字、纯黑白，四张纸一个伏笔"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "72a68f2eb9c4145cb3b3a32ac05c5d03370de0bfd6bcbc5d70b169b031903083",
-      "size": 77165
+      "sha256": "09725ff129f3328f5ae2ed1c28781643591aa908148467db03eb20a658185415",
+      "size": 126763
     },
     "apps_basic.py": {
       "sha256": "ab14428ec050c5f344f53152b79ea864c281ba8e1a87926723fc306792d02e19",
       "size": 45350
     },
-    "apps_weather.py": {
-      "sha256": "fc1faa15d702e16f24bc9564bfb1f5e03308b4f4d129001af29471103bdc541a",
-      "size": 12293
+    "apps_tools.py": {
+      "sha256": "2d80a2a3b74625518dbafd63eeebc2ca146a01358904c43e167447fb805d90e5",
+      "size": 66253
+    },
+    "apps_web.py": {
+      "sha256": "a7e832a79d1fcf22fec0ec0729d57343fe2de5be55b356742894842d40d55219",
+      "size": 27562
     },
     "minios_ui.py": {
-      "sha256": "2be2947f79c1b0a0a6d8b02ad9a0330ab80cf6383dc06495bf9f6549abeb1831",
-      "size": 1856
+      "sha256": "29b1d25730a754f1c27e7eed97ace035831ef1455e3576ac437f190f4672f6b8",
+      "size": 23416
     },
     "icons_data.py": {
-      "sha256": "4b7e06860d2ecfa2fc7ccec2dd565b604728d2b26a469196b282100ae7ecf6e7",
-      "size": 117473
+      "sha256": "b17b6a79e21cd9dcfdbd5dc6deacc90c325a3a2496bb0875bdf7ae0f14a54001",
+      "size": 122106
     },
     "app_store.py": {
       "sha256": "87c273ffabc49e5474bf56c9b3d7d023b0ecfccd46c4c20f6db9a358c2246504",
@@ -33,8 +37,12 @@
       "size": 25005
     },
     "updater.py": {
-      "sha256": "c1817aeafb52dd8d303f786058547fa7d2da6c5c21cf0d590b9a98b7daba475b",
-      "size": 39760
+      "sha256": "c02b0ca01a7074cb61b167985d422f90c6df2b5dcbd26a8196a174c54e3ede3d",
+      "size": 42054
+    },
+    "CHANGELOG.md": {
+      "sha256": "84cb18ba39ffe4cb2ce034d115a78b5c0913a68c6c67e9e964a8be51b95aa51c",
+      "size": 4813
     }
   }
 }
