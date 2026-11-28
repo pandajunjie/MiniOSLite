@@ -1,5 +1,5 @@
 """
-MiniOS Lite v2.2 - 完整核心主系统
+MiniOS Lite v2.3 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -17,8 +17,16 @@ from tkinter import font as tkfont
 # ====================== 配色 ======================
 # 配色表和悬停按钮已抽到 minios_ui.py，两处共用一套
 from minios_ui import Theme, HoverButton
+import minios_ui
 from apps_basic import AppMixin
-from apps_weather import WeatherMixin
+from apps_web import WeatherMixin, NetMixin
+from apps_tools import (PyEditorMixin, DefenderMixin,
+                        ChangelogMixin, BrowserMixin)
+try:
+    # 界面动画现在并进了 minios_ui：直接把它当动画模块用
+    import minios_ui as anim
+except Exception:       # 缺文件不影响启动，动画直接关掉
+    anim = None
 
 # 桌面图标的彩色 PNG（base64）。Tk 8.6 在 Windows 上没法把 emoji 画成彩色，
 # 只显示单色轮廓，所以图标走图片。缺文件就退回文本 emoji，不影响启动。
@@ -28,7 +36,7 @@ except Exception:
     _ICON_DATA = {}
     _PET_DATA = {}
 
-SYS_NAME = "MiniOS Lite v2.2"
+SYS_NAME = "MiniOS Lite v2.4"
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
@@ -58,6 +66,12 @@ DEFAULT_SETTINGS = {
     "clock_24h": True,
     "show_seconds": False,
     "show_desktop_icons": True,
+    "defender_enabled": False,
+    "defender_mode": "warn",
+    "animations": True,
+    "pet_kind": "cat",
+    "pet_still": True,       # 待在原地（默认安静待着，需要时右键放开）
+    "round_ui": False,       # 圆角按钮（实验性，默认关）
 }
 
 # 桌面图标：每列从上往下放几个，满了自动换到右边一列（同 Windows 桌面）
@@ -71,7 +85,8 @@ if not os.path.exists(DISK_PATH):
 if not os.path.exists(USER_DB_PATH):
     with open(USER_DB_PATH, "w", encoding="utf-8") as f:
         f.write("admin|123456\n")
-class MiniOSGUI(AppMixin, WeatherMixin):
+class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
+                ChangelogMixin, BrowserMixin):
     def __init__(self, root):
         self.root = root
         # 应用方法里通过 self 取这些常量，方便以后改路径
@@ -147,17 +162,11 @@ class MiniOSGUI(AppMixin, WeatherMixin):
 
         def on_close():
             self._open_windows.discard(win)
-            try:
-                if hasattr(win, "_after_ids"):
-                    for aid in list(win._after_ids):
-                        try:
-                            win.after_cancel(aid)
-                        except Exception:
-                            pass
-                    win._after_ids.clear()
-                win.destroy()
-            except Exception:
-                pass
+            if self.anim_on() and anim is not None:
+                # 淡出之后再真正销毁，窗口不会突然"啪"地消失
+                anim.fade_out(win, on_done=lambda: self.close_window_now(win))
+                return
+            self.close_window_now(win)
 
         win.protocol("WM_DELETE_WINDOW", on_close)
         win._after_ids = set()
@@ -166,7 +175,38 @@ class MiniOSGUI(AppMixin, WeatherMixin):
             self._taskbar_register(win)
         except Exception:
             pass
+        if self.anim_on() and anim is not None:
+            # 等调用方把 geometry 设好再播，否则会从 (0,0) 滑过来
+            win.after(60, lambda w=win: self._anim_pop(w))
         return win
+
+    def close_window_now(self, win):
+        """立刻销毁（供 close_all_windows 和动画的收尾共用）"""
+        try:
+            if hasattr(win, "_after_ids"):
+                for aid in list(win._after_ids):
+                    try:
+                        win.after_cancel(aid)
+                    except Exception:
+                        pass
+            win.destroy()
+        except Exception:
+            pass
+
+    def _anim_pop(self, win):
+        if not win.winfo_exists():
+            return
+        try:
+            anim.pop_in(win, 10)
+        except Exception:
+            pass
+
+    def anim_on(self):
+        """界面动画开关（设置里能关）"""
+        try:
+            return bool(self.prefs.get("animations", True))
+        except Exception:
+            return True
 
     def close_all_windows(self):
         for win in list(self._open_windows):
@@ -174,11 +214,8 @@ class MiniOSGUI(AppMixin, WeatherMixin):
                 # 优先走登记的关闭钩子，能顺带取消定时器；窗口已销毁则直接跳过
                 if not win.winfo_exists():
                     continue
-                handler = getattr(win, "_on_close", None)
-                if callable(handler):
-                    handler()
-                else:
-                    win.destroy()
+                # 关机/重启时别播淡出，直接销毁
+                self.close_window_now(win)
             except Exception:
                 pass
         self._open_windows.clear()
@@ -294,6 +331,7 @@ class MiniOSGUI(AppMixin, WeatherMixin):
 
         self._setup_styles()
         self._build_taskbar()
+        self.net_start()
         self.root.after(1500, self._update_boot_notice)
         
         # 创建存放图标的容器
@@ -306,6 +344,7 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         self._build_start_menu()
         self._build_pet()
         self._build_desktop_right_click()
+        self._egg_bind()
 
     # ====================== 桌面宠物 ======================
     PET_FRAMES = {
@@ -315,24 +354,220 @@ class MiniOSGUI(AppMixin, WeatherMixin):
     PET_KIND_NAME = {"cat": "小猫", "dog": "小柴犬"}
 
     def _build_pet(self):
-        """右下角的小宠物：每几秒动一下，点它会叫，右键能换品种"""
-        self.pet_kind = "cat"
+        """桌面宠物：自己走来走去，点它会叫，右键能换品种、能喂东西"""
+        self.pet_kind = self.prefs.get("pet_kind", "cat")
+        if self.pet_kind not in self.PET_FRAMES:
+            self.pet_kind = "cat"
         self.pet_hidden = False
-        start_img = self._pet_image("🐱")
+        self._pet_walking = False
+        self._pet_hunger = 70.0        # 0~100，饿了会自己抱怨
+        self._pet_food = None          # 地上那块吃的
+        start_img = self._pet_image(self.PET_FRAMES[self.pet_kind][0])
         if start_img is not None:
             self.pet_label = tk.Label(self.bg, image=start_img,
                                       bg=self.current_wallpaper,
                                       cursor="hand2", bd=0)
         else:
-            self.pet_label = tk.Label(self.bg, text="🐱",
-                                      font=("Segoe UI Emoji", 26),
-                                      bg=self.current_wallpaper,
-                                      cursor="hand2", bd=0)
-        self.pet_label.place(relx=1.0, rely=1.0, x=-26, y=-62, anchor="se")
+            self.pet_label = tk.Label(self.bg,
+                                     text=self.PET_FRAMES[self.pet_kind][0],
+                                     font=("Segoe UI Emoji", 26),
+                                     bg=self.current_wallpaper,
+                                     cursor="hand2", bd=0)
+        self._pet_x, self._pet_y = self._pet_home()
+        self._pet_place_now()
         self.pet_label.bind("<Button-1>", lambda e: self._pet_poke())
         self.pet_label.bind("<Button-3>", self._pet_menu)
         self._pet_dock_sync()
         self._pet_tick()
+
+    # ---------- 宠物的位置与走动 ----------
+    PET_BASE_Y = 58          # 离桌面底边的高度，正好踩在任务栏上沿
+    PET_MARGIN = 24
+    PET_FOOD_GAP = 56        # 吃东西时停在食物旁边这么远，别站上去穿模
+
+    def _pet_area(self):
+        """可活动区域：宽高（像素），拿不到就按默认窗口算"""
+        try:
+            w = self.bg.winfo_width()
+            h = self.bg.winfo_height()
+            if w < 200 or h < 200:
+                w, h = 1100, 720
+            return w, h
+        except Exception:
+            return 1100, 720
+
+    def _pet_home(self):
+        w, _ = self._pet_area()
+        return w - 70, self.PET_BASE_Y
+
+    def _pet_place_now(self):
+        if not self._alive(getattr(self, "pet_label", None)):
+            return
+        try:
+            # 内部坐标是从底边算的，place 的 y 是从顶边算，这里换算一下
+            h = self._pet_area()[1]
+            self.pet_label.place(x=self._pet_x, y=h - self._pet_y, anchor="sw")
+        except Exception:
+            pass
+
+    def _pet_tick(self):
+        """每隔几秒：要么原地蹦一下，要么走去别的地方"""
+        if not self._alive(getattr(self, "pet_label", None)):
+            return
+        if getattr(self, "pet_hidden", False):
+            self.safe_after(1500, self._pet_tick)
+            return
+
+        # 饿了会掉饱腹度，喂一次补一大截
+        self._pet_hunger = max(0.0, self._pet_hunger - 0.6)
+
+        try:
+            still = bool(self.prefs.get("pet_still", False))
+            if still and getattr(self, "_pet_walking", False):
+                # 刚打开「待在原地」时，把正在走的那段路也掐掉
+                self._pet_stop_walk = True
+            if not self._pet_walking:
+                if still:
+                    # 待在原地：不挑新地方，最多轻轻蹦一下
+                    if random.random() < 0.2:
+                        self._pet_bounce()
+                    else:
+                        self._pet_place_now()
+                elif random.random() < 0.75:
+                    self._pet_wander()
+                else:
+                    self._pet_bounce()
+            self._pet_talk_face()
+        except Exception:
+            pass
+
+        if self._pet_hunger < 22 and random.random() < 0.35:
+            self._pet_say(random.choice(["有点饿…", "喂我一口？", "肚子空空的"]))
+
+        self.safe_after(random.randint(2600, 5200), self._pet_tick)
+
+    def _pet_bounce(self):
+        """原地蹦一下；表情只偶尔换一次，别一闪一闪的"""
+        self._pet_place_now()
+        self.safe_after(240, self._pet_settle)
+
+    def _pet_talk_face(self):
+        """平时那张脸：大多数时候保持不动，偶尔换一张"""
+        frames = self.PET_FRAMES.get(self.pet_kind, ("🐱",))
+        if random.random() < 0.3:
+            self._pet_set_face(random.choice(frames))
+
+    def _pet_settle(self):
+        self._pet_place_now()
+
+    def _pet_wander(self):
+        """挑个新地方走过去，不会跑出桌面"""
+        if bool(self.prefs.get("pet_still", False)):
+            return          # 开了「待在原地」，任何自动化走动都不执行
+        w, _ = self._pet_area()
+        target = random.randint(self.PET_MARGIN, max(self.PET_MARGIN, w - 80))
+        if abs(target - self._pet_x) < 60:
+            target = min(w - 80, self._pet_x + random.choice([-160, 160]))
+        self._pet_walk_to(target)
+
+    def _pet_walk_to(self, target_x, on_arrive=None, force=False):
+        """一步一步挪过去，带上下颠的走路感
+        force=True 用于喂食：待在原地时也允许走过去吃"""
+        if not force and bool(self.prefs.get("pet_still", False)):
+            return
+        start = self._pet_x
+        w, _ = self._pet_area()
+        target_x = max(self.PET_MARGIN, min(w - 60, int(target_x)))
+        dist = target_x - start
+        # 每步走 6px 左右，短距离也不会一步窜过去；长距离最多 60 步，慢慢挪不飘
+        steps = max(1, min(60, max(1, abs(dist) // 6)))
+        faces = list(self.PET_FRAMES.get(self.pet_kind, ("🐱",)))[:2]
+        self._pet_walking = True
+        self._pet_stop_walk = False
+
+        def step(i=1):
+            if not self._alive(getattr(self, "pet_label", None)) or getattr(self, "pet_hidden", False):
+                self._pet_walking = False
+                return
+            if getattr(self, "_pet_stop_walk", False):
+                # 走到一半被叫停（开了「待在原地」），就地站好
+                self._pet_walking = False
+                self._pet_y = self.PET_BASE_Y
+                self._pet_place_now()
+                return
+            self._pet_x = int(start + dist * (i / steps))
+            # 上下颠改成慢节奏每 3 帧一换、只抬 2px，之前每帧都抖一下像触电
+            self._pet_y = self.PET_BASE_Y + (2 if (i % 6) < 3 else 0)
+            # 走路帧大约 470ms 换一次，只在两张之间来回，看着像迈步而不是抽帧
+            if len(faces) > 1 and i % 18 == 0:
+                self._pet_set_face(faces[(i // 18) % len(faces)])
+            self._pet_place_now()
+            if i < steps:
+                self.safe_after(26, lambda: step(i + 1))
+                return
+            self._pet_walking = False
+            self._pet_y = self.PET_BASE_Y
+            self._pet_place_now()
+            if on_arrive:
+                on_arrive()
+
+        step()
+
+    # ---------- 喂食 ----------
+    PET_FOOD = {"cat": ("🐟", "小鱼干"), "dog": ("🦴", "骨头")}
+
+    def _pet_feed(self, where=None):
+        """往地上丢一份吃的，宠物会自己走过去吃完"""
+        if getattr(self, "pet_hidden", False):
+            self._pet_show()
+        food, name = self.PET_FOOD.get(self.pet_kind, ("🐟", "吃的"))
+        w, _ = self._pet_area()
+        x = where if where is not None else max(self.PET_MARGIN,
+                                                 min(w - 80, self._pet_x + random.choice([-150, 150])))
+        self._pet_clear_food()
+        try:
+            f = tk.Label(self.bg, text=food, font=("Segoe UI Emoji", 20),
+                         bg=self.current_wallpaper, bd=0)
+            f.place(x=int(x), y=self._pet_area()[1] - (self.PET_BASE_Y + 2), anchor="sw")
+            # 食物是后画的，默认压在宠物身上，看着像骨头插进身体里
+            if self._alive(getattr(self, "pet_label", None)):
+                self.pet_label.lift()
+        except Exception:
+            return
+        self._pet_food = {"label": f, "name": name, "x": int(x)}
+        self._pet_say("吃的来了！")
+        # 从没挡着食物的那一侧靠近，停在旁边而不是站到食物上
+        gap = self.PET_FOOD_GAP
+        approach = x - gap if self._pet_x <= x else x + gap
+        approach = max(self.PET_MARGIN, min(w - 60, approach))
+        self._pet_walk_to(approach, on_arrive=self._pet_eat, force=True)
+
+    def _pet_eat(self):
+        rec = getattr(self, "_pet_food", None)
+        if not rec:
+            return
+        label = rec["label"]
+        if self._alive(label):
+            try:
+                label.destroy()
+            except Exception:
+                pass
+        self._pet_food = None
+        self._pet_hunger = min(100.0, self._pet_hunger + 28)
+        self._pet_set_face("😻" if self.pet_kind == "cat" else "🐕")
+        self._pet_say(f"{rec['name']}真好吃")
+        self._pet_beep()
+        self.safe_after(1000, self._pet_settle)
+
+    def _pet_clear_food(self):
+        rec = getattr(self, "_pet_food", None)
+        if rec and self._alive(rec.get("label")):
+            try:
+                rec["label"].destroy()
+            except Exception:
+                pass
+        self._pet_food = None
+
 
     def _pet_image(self, emoji):
         """宠物帧的彩色图片（48px）。没图返回 None。"""
@@ -353,9 +588,12 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         return img
 
     def _pet_set_face(self, emoji):
-        """切换宠物表情：优先彩色图片，没图就退回 emoji 文本。"""
+        """切换宠物表情：优先彩色图片，没图就退回 emoji 文本。同一张脸不重复刷。"""
         if not self._alive(getattr(self, "pet_label", None)):
             return
+        if getattr(self, "_pet_face_now", None) == emoji:
+            return
+        self._pet_face_now = emoji
         img = self._pet_image(emoji)
         try:
             if img is not None:
@@ -363,30 +601,6 @@ class MiniOSGUI(AppMixin, WeatherMixin):
             else:
                 self.pet_label.config(image="", text=emoji,
                                       font=("Segoe UI Emoji", 26))
-        except Exception:
-            pass
-
-    def _pet_tick(self):
-        """每 4 秒换个表情并轻轻弹一下"""
-        if not self._alive(getattr(self, "pet_label", None)):
-            return
-        if getattr(self, "pet_hidden", False):
-            self.safe_after(1500, self._pet_tick)
-            return
-        frames = self.PET_FRAMES.get(self.pet_kind, ("🐱",))
-        try:
-            self._pet_set_face(random.choice(frames))
-            self.pet_label.place_configure(y=-70)
-            self.safe_after(260, self._pet_settle)
-        except Exception:
-            pass
-        self.safe_after(4200, self._pet_tick)
-
-    def _pet_settle(self):
-        if not self._alive(getattr(self, "pet_label", None)):
-            return
-        try:
-            self.pet_label.place_configure(y=-62)
         except Exception:
             pass
 
@@ -408,11 +622,133 @@ class MiniOSGUI(AppMixin, WeatherMixin):
             b = tk.Label(self.bg, text=text, font=("微软雅黑", 10, "bold"),
                          bg=Theme.BG_PANEL, fg=Theme.TEXT,
                          padx=10, pady=3, bd=1, relief=tk.SOLID)
-            b.place(relx=1.0, rely=1.0, x=-26, y=-112, anchor="se")
+            bx = max(40, min(self._pet_x + 20, self._pet_area()[0] - 20))
+            b.place(x=bx, y=self._pet_area()[1] - (self._pet_y + 52), anchor="sw")
             self._pet_bubble = b
             self.safe_after(1500, lambda w=b: self._alive(w) and w.destroy())
         except Exception:
             pass
+
+    # ====================== 彩蛋：在桌面上敲 panda ======================
+    EGG_WORD = "panda"
+    EGG_EMOJI = ("🎉", "✨", "🎊", "🐼", "⭐", "💖", "🍬", "🎈")
+
+    def _egg_bind(self):
+        """键盘敲到 EGG_WORD 就整活。输入框里的输入不算"""
+        self._egg_buf = ""
+        self.root.bind_all("<Key>", self._egg_key, add="+")
+
+    def _egg_key(self, event):
+        try:
+            cls = event.widget.winfo_class()
+        except Exception:
+            cls = ""
+        if cls in ("Entry", "Text", "TEntry", "TCombobox", "Listbox", "Canvas"):
+            self._egg_buf = ""
+            return
+        ch = getattr(event, "char", "") or ""
+        if not ch.isprintable():
+            return
+        self._egg_buf = (self._egg_buf + ch.lower())[-len(self.EGG_WORD):]
+        if self._egg_buf == self.EGG_WORD:
+            self._egg_buf = ""
+            self.egg_show()
+
+    def egg_show(self):
+        """整活：屏幕掉 emoji、宠物喊话、弹个通知"""
+        self._confetti()
+        try:
+            self._pet_say("整活啦！🐼")
+            self._pet_set_face("😻" if self.pet_kind == "cat" else "🐕")
+            self._pet_beep()
+        except Exception:
+            pass
+        try:
+            self.toast("你按对了暗号：panda 🐼", icon="🎉", duration=3000)
+        except Exception:
+            pass
+
+    def _confetti(self, count=60):
+        """透明浮层上撒一把 emoji，掉完自动销毁"""
+        if getattr(self, "_confetti_win", None) is not None:
+            try:
+                if self._confetti_win.winfo_exists():
+                    self._confetti_win.destroy()
+            except Exception:
+                pass
+            self._confetti_win = None
+        try:
+            w = self.root.winfo_width()
+            h = self.root.winfo_height()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+        except Exception:
+            return
+        if w < 50 or h < 50:
+            return
+        try:
+            ov = tk.Toplevel(self.root)
+            ov.overrideredirect(True)
+            ov.geometry(f"{w}x{h}+{rx}+{ry}")
+            ov.configure(bg="#010203")
+            ov.attributes("-topmost", True)
+            ov.attributes("-transparentcolor", "#010203")
+        except Exception:
+            try:
+                ov.destroy()
+            except Exception:
+                pass
+            return
+        self._confetti_win = ov
+        cv = tk.Canvas(ov, bg="#010203", highlightthickness=0, bd=0)
+        cv.pack(fill=tk.BOTH, expand=True)
+        palette = (Theme.ACCENT, Theme.ACCENT2, Theme.GOLD, Theme.BTN_SUCCESS,
+                   Theme.BTN_PURPLE, "#ff7ac6", "#ffffff")
+        items = []
+        for _ in range(count):
+            cx = random.randint(10, max(30, w - 10))
+            cy = random.randint(-h // 2, -10)
+            size = random.choice((6, 8, 10, 12))
+            color = random.choice(palette)
+            if random.random() < 0.5:
+                item = cv.create_rectangle(cx, cy, cx + size, cy + size * 0.6,
+                                           fill=color, outline="")
+            else:
+                item = cv.create_oval(cx, cy, cx + size, cy + size,
+                                      fill=color, outline="")
+            items.append([item, random.randint(3, 8),
+                          random.uniform(-1.2, 1.2),
+                          random.randint(0, 12)])
+
+        def step(frame=0):
+            try:
+                if not ov.winfo_exists():
+                    return
+            except Exception:
+                return
+            alive_items = []
+            for rec in items:
+                item, vy, vx, spin = rec
+                if rec[3] > 0:          # 起跑前先等一下，落下来才有层次
+                    rec[3] -= 1
+                    alive_items.append(rec)
+                    continue
+                cv.move(item, vx, vy)
+                coords = cv.coords(item)
+                if coords and coords[1] > h + 30:
+                    cv.delete(item)
+                else:
+                    alive_items.append(rec)
+            items[:] = alive_items
+            if frame < 110 and items:
+                ov.after(24, lambda: step(frame + 1))
+            else:
+                try:
+                    ov.destroy()
+                except Exception:
+                    pass
+                self._confetti_win = None
+
+        step()
 
     def _pet_beep(self):
         """叫一声：用线程播放系统音，不卡界面"""
@@ -435,14 +771,27 @@ class MiniOSGUI(AppMixin, WeatherMixin):
             pass
 
     def _pet_menu(self, event):
-        """右键：换品种 / 让开一会儿"""
+        """右键：喂食 / 换品种 / 让开一会儿"""
+        food, fname = self.PET_FOOD.get(self.pet_kind, ("🐟", "吃的"))
         try:
             m = tk.Menu(self.root, tearoff=0, bg=Theme.BG_PANEL, fg=Theme.TEXT,
                         activebackground=Theme.BG_HOVER,
                         activeforeground=Theme.TEXT)
+            m.add_command(label=f"喂一份{fname} {food}", command=self._pet_feed)
+            m.add_command(label=f"饱腹度 {int(self._pet_hunger)}%", state=tk.DISABLED)
+            m.add_separator()
             m.add_command(label="换成小猫 🐱", command=lambda: self._set_pet("cat"))
             m.add_command(label="换成小柴犬 🐕", command=lambda: self._set_pet("dog"))
             m.add_separator()
+            var_still = getattr(self, "_pet_still_var", None)
+            if var_still is None:
+                var_still = tk.BooleanVar(value=bool(self.prefs.get("pet_still", False)))
+                self._pet_still_var = var_still
+            else:
+                var_still.set(bool(self.prefs.get("pet_still", False)))
+            m.add_checkbutton(label="待在原地（不乱跑）", variable=var_still,
+                              command=self._pet_set_still)
+            m.add_command(label="随便走走", command=self._pet_wander)
             m.add_command(label="隐藏宠物", command=self._pet_hide)
             m.add_command(label="叫它回来", command=self._pet_show)
             m.tk_popup(event.x_root, event.y_root)
@@ -456,12 +805,25 @@ class MiniOSGUI(AppMixin, WeatherMixin):
 
     def _set_pet(self, kind):
         self.pet_kind = kind
+        self.prefs["pet_kind"] = kind
+        self.save_settings()
+        self._pet_clear_food()
         frames = self.PET_FRAMES.get(kind, ("🐱",))
         self._pet_set_face(frames[0])
         self.toast(f"宠物换成{self.PET_KIND_NAME.get(kind, kind)}了", icon="🐾")
 
+    def _pet_set_still(self):
+        """右键菜单里的「待在原地」：只改开关，喂食照样会走过去"""
+        var = getattr(self, "_pet_still_var", None)
+        still = bool(var.get()) if var is not None else bool(self.prefs.get("pet_still", False))
+        self.prefs["pet_still"] = still
+        self.save_settings()
+        self.toast("宠物会待在原地不动" if still else "宠物又开始自由活动了", icon="🐾")
+
     def _pet_hide(self):
         self.pet_hidden = True
+        self._pet_walking = False
+        self._pet_clear_food()
         if self._alive(getattr(self, "pet_label", None)):
             try:
                 self.pet_label.place_forget()
@@ -471,10 +833,8 @@ class MiniOSGUI(AppMixin, WeatherMixin):
 
     def _pet_show(self):
         if self._alive(getattr(self, "pet_label", None)):
-            try:
-                self.pet_label.place(relx=1.0, rely=1.0, x=-26, y=-62, anchor="se")
-            except Exception:
-                pass
+            self._pet_x, self._pet_y = self._pet_home()
+            self._pet_place_now()
         if getattr(self, "pet_hidden", False):
             self.pet_hidden = False
             self._pet_tick()
@@ -552,6 +912,14 @@ class MiniOSGUI(AppMixin, WeatherMixin):
 
         rec = {"win": win}
         self._toasts.append(rec)
+
+        if self.anim_on() and anim is not None:
+            anim.toast_in(win, 14)
+        else:
+            try:
+                win.attributes("-alpha", 0.94)
+            except Exception:
+                pass
 
         def fade(alpha=0.94):
             if not self._alive(win):
@@ -859,6 +1227,8 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         self.taskbar = tk.Frame(self.bg, bg=Theme.TASKBAR, height=50)
         self.taskbar.pack(fill=tk.X, side=tk.BOTTOM)
         self.taskbar.pack_propagate(False)
+        if getattr(self, "_net_q", None) is None:
+            self.net_init()
 
         # ---------- 右侧托盘：先占位，窗口条目再多也挤不走 ----------
         tray = tk.Frame(self.taskbar, bg=Theme.TASKBAR)
@@ -894,6 +1264,9 @@ class MiniOSGUI(AppMixin, WeatherMixin):
                            lambda e: self.lock_btn.config(bg=Theme.TASKBAR_HOVER))
         self.lock_btn.bind("<Leave>",
                            lambda e: self.lock_btn.config(bg=Theme.TASKBAR))
+
+        # 网络状态：图标颜色就是当前网络状态，点开看延迟明细
+        self.net_build_dock(tray)
 
         # 重启已移入开始菜单的电源菜单，托盘不再占位
 
@@ -1300,6 +1673,11 @@ class MiniOSGUI(AppMixin, WeatherMixin):
             ("💣", "扫雷", self.game_mine),
             ("🎨", "更换壁纸", self.change_wallpaper),
             ("🌤️", "天气预报", self.weather),
+            ("🌐", "网络状态", self.net_panel_window),
+            ("💻", "Python 编辑器", self.pyeditor),
+            ("🛡️", "MiniOS Defender", self.defender),
+            ("📜", "更新日志", self.changelog),
+            ("🌐", "浏览器", self.browser),
         ]
 
         # 2. 动态加入已安装的第三方应用（如果你刚才截图里的代码在这，那就把它留下，但一定要加上 try-except）
@@ -1458,6 +1836,8 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         self.start_menu.deiconify()
         self.start_menu.geometry(f"{menu_w}x{menu_h}+{x}+{y}")
         self.start_menu.lift()
+        if self.anim_on() and anim is not None:
+            anim.menu_in(self.start_menu, 12)
         self.start_menu.attributes("-topmost", True)
         self.start_menu.after(100, lambda: self.start_menu.attributes("-topmost", False))
         self.start_menu_open = True
@@ -1531,6 +1911,8 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         w = self._normalize_color(self.prefs.get("wallpaper"))
         self.current_wallpaper = w or DEFAULT_SETTINGS["wallpaper"]
         self.prefs["wallpaper"] = self.current_wallpaper
+        # 圆角按钮开关跟着设置走（只影响之后新建的窗口）
+        minios_ui.set_round(self.prefs.get("round_ui", False))
         return self.prefs
 
     def save_settings(self):
@@ -1616,26 +1998,103 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         """⚙️ 设置中心：所有选项即时生效并写入 settings.json"""
         win = self.register_window(tk.Toplevel())
         win.title("⚙️ 设置中心")
-        win.geometry("680x660")
+        win.geometry("680x820")
         win.configure(bg=Theme.BG_MAIN)
-        win.resizable(False, False)
+        win.resizable(True, True)
+        win.minsize(680, 720)
+
+        # 用 grid 排三块（头 / 可滚正文 / 底部按钮条）：
+        # pack 的先后顺序一乱，底部按钮条会被正文压住半截，grid 没这毛病
+        win.grid_columnconfigure(0, weight=1)
+        win.grid_rowconfigure(1, weight=1)
 
         header = tk.Frame(win, bg=Theme.BG_CARD, height=56)
-        header.pack(fill=tk.X)
-        header.pack_propagate(False)
+        header.grid(row=0, column=0, sticky="ew")
+        header.grid_propagate(False)
         tk.Label(header, text="⚙️ 系统设置", font=("微软雅黑", 16, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=20, pady=12)
         tk.Label(header, text="改动即时生效，并自动保存", font=("微软雅黑", 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=20)
 
-        content = tk.Frame(win, bg=Theme.BG_MAIN)
-        content.pack(fill=tk.BOTH, expand=True, padx=18, pady=(12, 10))
+        # 底部按钮条先创建、先 pack：pack 的顺序决定谁先抢到空间，
+        # 后 pack 的控件在窗口不够高时会被挤掉半截
+        bar = tk.Frame(win, bg=Theme.BG_MAIN)
+        bar.grid(row=3, column=0, sticky="ew", padx=Theme.PAD_OUT, pady=(0, Theme.PAD_IN))
+
+        # 正文和底部按钮条之间一条 1px 细线，视觉上把两块分开
+        sep = tk.Frame(win, bg=Theme.BORDER, height=1)
+        sep.grid(row=2, column=0, sticky="ew", padx=Theme.PAD_OUT, pady=(0, 10))
+
+        # 设置项变多了，正文放进可滚动的画布，窗口再小也能翻到底
+        holder = tk.Frame(win, bg=Theme.BG_MAIN)
+        holder.grid(row=1, column=0, sticky="nsew", padx=(18, 6), pady=(12, 6))
+        canvas = tk.Canvas(holder, bg=Theme.BG_MAIN, bd=0, highlightthickness=0)
+        vbar = tk.Scrollbar(holder, orient=tk.VERTICAL, command=canvas.yview,
+                            width=14)
+        vbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        canvas.configure(yscrollcommand=vbar.set)
+
+        content = tk.Frame(canvas, bg=Theme.BG_MAIN)
+        content_id = canvas.create_window((0, 0), window=content, anchor="nw")
+
+        def refresh_scroll():
+            if not canvas.winfo_exists():
+                return
+            box = canvas.bbox("all")
+            need = max(0, (box[3] if box else 0) > canvas.winfo_height())
+            canvas.configure(scrollregion=box or (0, 0, 0, 0))
+            if need:
+                if not vbar.winfo_ismapped():
+                    vbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
+            else:
+                if vbar.winfo_ismapped():
+                    vbar.pack_forget()
+                canvas.yview_moveto(0.0)
+
+        def fit_width(width):
+            canvas.itemconfig(content_id, width=width)
+            refresh_scroll()
+
+        content.bind("<Configure>", lambda e: refresh_scroll())
+        canvas.bind("<Configure>", lambda e: fit_width(e.width))
+        # 打开时从最上面看起，别一进来就停在底部
+        win.after(120, lambda: canvas.winfo_exists() and canvas.yview_moveto(0.0))
+
+        def on_wheel(event):
+            if not canvas.winfo_exists():
+                return
+            inside = False
+            w = canvas.winfo_containing(event.x_root, event.y_root)
+            while w is not None:
+                if w is holder:
+                    inside = True
+                    break
+                w = getattr(w, "master", None)
+            if not inside:
+                return
+            step = -1 if getattr(event, "delta", 0) > 0 else 1
+            canvas.yview_scroll(step * 2, "units")
+
+        canvas.bind_all("<MouseWheel>", on_wheel, add="+")
+
+        def unbind_wheel(event=None):
+            if event is not None and event.widget is not win:
+                return
+            try:
+                canvas.unbind_all("<MouseWheel>")
+            except Exception:
+                pass
+
+        win.bind("<Destroy>", unbind_wheel, add="+")
 
         def make_group(title):
             g = tk.LabelFrame(content, text=title, font=("微软雅黑", 10, "bold"),
-                              bg=Theme.BG_MAIN, fg=Theme.ACCENT, bd=1,
-                              relief=tk.GROOVE, labelanchor="nw")
-            g.pack(fill=tk.X, pady=(0, 8))
+                              bg=Theme.BG_MAIN, fg=Theme.ACCENT, bd=0,
+                              relief=tk.FLAT, labelanchor="nw",
+                              highlightthickness=1,
+                              highlightbackground=Theme.BORDER)
+            g.pack(fill=tk.X, pady=(0, Theme.GAP))
             return g
 
         def make_check(parent_, text, var, key):
@@ -1714,6 +2173,8 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         row3 = tk.Frame(g3, bg=Theme.BG_MAIN)
         row3.pack(anchor="w", padx=12, pady=8)
         var_icons = tk.BooleanVar(value=self.prefs.get("show_desktop_icons", True))
+        var_anim = tk.BooleanVar(value=self.prefs.get("animations", True))
+        var_still = tk.BooleanVar(value=self.prefs.get("pet_still", True))
 
         def toggle_icons():
             self.prefs["show_desktop_icons"] = bool(var_icons.get())
@@ -1726,7 +2187,85 @@ class MiniOSGUI(AppMixin, WeatherMixin):
                        selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 10),
                        cursor="hand2", command=toggle_icons).pack(side=tk.LEFT)
 
-        # ================= 4. 账户 =================
+        make_check(row3, "界面动画", var_anim, "animations").pack(
+            side=tk.LEFT, padx=(22, 0))
+
+        make_check(row3, "宠物待在原地", var_still, "pet_still").pack(
+            side=tk.LEFT, padx=(22, 0))
+
+        # ---- 圆角按钮开关（实验性，单独一行并挂警告） ----
+        row3b = tk.Frame(g3, bg=Theme.BG_MAIN)
+        row3b.pack(anchor="w", padx=12, pady=(0, 8))
+        var_round = tk.BooleanVar(value=self.prefs.get("round_ui", False))
+
+        def toggle_round():
+            on = bool(var_round.get())
+            self.prefs["round_ui"] = on
+            self.save_settings()
+            minios_ui.set_round(on)
+            round_tip.config(
+                fg=Theme.BTN_SUCCESS if on else Theme.BTN_WARNING,
+                text=("圆角按钮已打开：新开的窗口才会变成圆角，"
+                      "老窗口关掉重开即可" if on else
+                      "圆角按钮已关闭，回到系统原生按钮"))
+            self.toast("圆角按钮已启用（测试版）" if on else "圆角按钮已关闭",
+                       icon="🧪")
+
+        tk.Checkbutton(row3b, text="圆角按钮", variable=var_round,
+                       bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                       activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
+                       selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 10),
+                       cursor="hand2", command=toggle_round).pack(side=tk.LEFT)
+
+        tk.Label(row3b, text="🧪", font=("微软雅黑", 10),
+                 bg=Theme.BG_MAIN, fg=Theme.GOLD).pack(side=tk.LEFT, padx=(16, 0))
+        round_tip = tk.Label(
+            row3b, text="测试性功能，有很多 bug：窗口可能拉不大、个别按钮会被撑变形；"
+                        "勾选后新开的窗口生效",
+            font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.BTN_WARNING,
+            justify="left")
+        round_tip.pack(side=tk.LEFT, padx=(4, 0))
+
+        # ================= 4. MiniOS Defender =================
+        gd = make_group("🛡️ MiniOS Defender")
+
+        var_def = tk.BooleanVar(value=self.prefs.get("defender_enabled", False))
+        var_mode = tk.StringVar(value=self.prefs.get("defender_mode", "warn"))
+
+        def toggle_defender():
+            self.prefs["defender_enabled"] = bool(var_def.get())
+            self.save_settings()
+            self.toast("Defender " + ("已启用" if var_def.get() else "已停用"), icon="🛡️")
+
+        def set_defender_mode():
+            self.prefs["defender_mode"] = var_mode.get()
+            self.save_settings()
+
+        tk.Checkbutton(gd, text="运行 Python 代码前检查危险写法",
+                       variable=var_def, bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                       activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
+                       selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 10),
+                       cursor="hand2", command=toggle_defender
+                       ).pack(anchor="w", padx=12, pady=(8, 0))
+
+        tk.Label(gd, text="只读代码做静态检查，不执行、不改文件；关掉之后写什么都不拦。",
+                 font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+                 anchor="w").pack(fill=tk.X, padx=16, pady=(2, 4))
+
+        mode_row = tk.Frame(gd, bg=Theme.BG_MAIN)
+        mode_row.pack(anchor="w", padx=14, pady=(0, 4))
+        for value, text in (("warn", "提示（弹窗提醒后可继续）"), ("block", "拦截（高危直接禁止）")):
+            tk.Radiobutton(mode_row, text=text, variable=var_mode, value=value,
+                           bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                           activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
+                           selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 9),
+                           cursor="hand2", command=set_defender_mode
+                           ).pack(side=tk.LEFT, padx=(0, 16))
+
+        HoverButton(gd, "🛡️ 打开 Defender 扫一扫", self.defender, Theme.BTN_PURPLE,
+                    width=20).pack(anchor="w", padx=12, pady=(0, 8))
+
+        # ================= 5. 账户 =================
         g4 = make_group("🔒 账户")
 
         def modify_pwd():
@@ -1758,7 +2297,7 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         HoverButton(g4, "修改登录密码", modify_pwd, Theme.BTN_WARNING,
                     width=12).pack(anchor="w", padx=12, pady=(6, 8))
 
-        # ================= 5. 系统信息 =================
+        # ================= 6. 系统信息 =================
         g5 = make_group("ℹ️ 系统信息")
         tk.Label(g5, text=self._system_info_text(), font=("微软雅黑", 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
@@ -1767,9 +2306,7 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         HoverButton(g5, "🔄 检查系统更新", self.system_update, Theme.BTN_PRIMARY,
                     width=14).pack(anchor="w", padx=12, pady=(0, 8))
 
-        # ================= 底部按钮 =================
-        bar = tk.Frame(content, bg=Theme.BG_MAIN)
-        bar.pack(fill=tk.X)
+        # ================= 底部按钮（固定在窗口底部，不随正文滚动） =================
 
         def do_reset():
             if not messagebox.askyesno("恢复默认设置",
@@ -1789,9 +2326,10 @@ class MiniOSGUI(AppMixin, WeatherMixin):
         HoverButton(bar, "♻️ 恢复默认设置", do_reset, Theme.BTN_DEFAULT,
                     width=14).pack(side=tk.LEFT)
         HoverButton(bar, "📂 打开虚拟磁盘", self.file_manager, Theme.BTN_PRIMARY,
-                    width=14).pack(side=tk.LEFT, padx=10)
+                    width=14).pack(side=tk.LEFT, padx=Theme.GAP)
         HoverButton(bar, "🗑 关闭", lambda: win._on_close(), Theme.BTN_DANGER,
-                    width=8).pack(side=tk.RIGHT)
+                    width=14).pack(side=tk.RIGHT)
+        return win
 
     def _toggle_setting(self, key, var):
         """开关类设置统一入口：写内存 -> 落盘 -> 立刻刷新时间显示"""

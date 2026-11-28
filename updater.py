@@ -41,9 +41,12 @@ BACKUP_ROOT = os.path.join(BASE_DIR, "updates", "backup")
 TMP_ROOT = os.path.join(BASE_DIR, "updates", "tmp")
 STATE_PATH = os.path.join(BASE_DIR, "updates", "state.json")
 
-# 只允许下发程序目录下的 .py 文件（见 Installer._target）。
+# 只允许下发程序目录下的 .py 文件 + 下面这几个文档（见 Installer._target）。
 # 数据文件（installed_apps.json / settings.json / userdata.txt）永远不会被覆盖。
 MAX_FILE_BYTES = 8 * 1024 * 1024      # 单文件 8MB 上限，够用且防止被塞大文件
+
+# 可选的文档文件：远端暂时没有也不会让更新失败
+EXTRA_FILES = {"CHANGELOG.md"}
 
 
 def base_url(repo=DEFAULT_REPO, branch=DEFAULT_BRANCH):
@@ -214,24 +217,35 @@ class Installer:
         self.backup_root = os.path.join(self.root, "updates", "backup")
         self.state_path = os.path.join(self.root, "updates", "state.json")
 
+    def _allowed_name(self, name):
+        """允许下发的文件名：.py 模块 + 少量文档（CHANGELOG.md 这类）。
+        数据文件（settings.json / userdata.txt / update 状态）永远不碰。"""
+        if not isinstance(name, str) or not name.strip():
+            raise RuntimeError("清单里的文件名不合法")
+        if os.path.basename(name) != name:
+            raise RuntimeError(f"文件名不能带路径：{name}")
+        if name.startswith("_"):
+            raise RuntimeError(f"不接受下划线开头的文件：{name}")
+        if name.endswith(".py"):
+            return True
+        if name in EXTRA_FILES:
+            return True
+        raise RuntimeError(f"只允许下发 .py 或 {sorted(EXTRA_FILES)}：{name}")
+
     def _target(self, name):
-        """只放行程序目录下的 .py 文件：数据文件（.json/.txt）永远不碰。
+        """校验文件名并返回落盘位置。
 
         以前这里比对写死的小名单，一改结构（比如把 main_os 拆成几个模块）
         旧客户端就会因为「清单里有不认识的文件」整次中止。改成规则校验后，
         以后怎么拆分模块都不用再改更新器。
         """
-        if not isinstance(name, str) or not name.strip():
-            raise RuntimeError("清单里的文件名不合法")
-        if os.path.basename(name) != name:
-            raise RuntimeError(f"文件名不能带路径：{name}")
-        if not name.endswith(".py") or name.startswith("_"):
-            raise RuntimeError(f"只允许下发 .py 文件：{name}")
+        self._allowed_name(name)
         return os.path.join(self.root, name)
 
     def download_all(self, manifest, net, progress=None, rev=None):
         """先把所有文件下到 tmp，任何一个失败就整体中止（不动现有代码）。
-        rev 给定时锁定到某个 commit（回滚历史版本用）。"""
+        rev 给定时锁定到某个 commit（回滚历史版本用）。
+        EXTRA_FILES 里的文档算可选：远端一时没有就跳过，不影响代码更新。"""
         os.makedirs(self.tmp, exist_ok=True)
         files = manifest["files"]
         items = list(files.items()) if isinstance(files, dict) else [(f["name"], f) for f in files]
@@ -240,7 +254,17 @@ class Installer:
         for idx, (name, meta) in enumerate(items, start=1):
             target = self._target(name)
             part = os.path.join(self.tmp, name + ".part")
-            data = net.get_bytes(name, rev)
+            try:
+                data = net.get_bytes(name, rev)
+            except RuntimeError:
+                if name in EXTRA_FILES:
+                    # 文档还没上传到仓库，跳过就行，别让整次更新失败
+                    if progress:
+                        progress(idx, total, name + "（跳过）", 0)
+                    continue
+                raise
+            if os.path.exists(part):
+                os.remove(part)
             with open(part, "wb") as f:
                 f.write(data)
 
@@ -315,8 +339,10 @@ class Installer:
             raise RuntimeError("没有找到任何备份，无法回滚")
         restored = []
         for name in sorted(os.listdir(bdir)):
-            # 与 _target 同一套规则：备份里有什么 .py 就恢复什么
-            if not name.endswith(".py") or name.startswith("_"):
+            # 与 _target 同一套规则：备份里有什么合法文件就恢复什么
+            try:
+                self._allowed_name(name)
+            except RuntimeError:
                 continue
             src = os.path.join(bdir, name)
             if not os.path.isfile(src):
@@ -424,6 +450,29 @@ class History:
         except Exception:
             return {}
 
+    @staticmethod
+    def _dedupe(entries):
+        """同一版本号重复提交过（比如同一批文件传了两次）时只留一条。
+
+        out 本来就是新的在前，所以先出现的（较新的那个 commit）会被保留。
+        另外，没有 update.json 清单的 commit 也一并丢掉：它连每个文件的哈希
+        都没有，回滚过去无法校验，属于不可靠的版本点。
+        """
+        unique, seen = [], set()
+        for e in entries:
+            version = e.get("version")
+            if not version:
+                continue
+            files = e.get("files") or {}
+            fingerprint = (version, tuple(sorted(
+                (name, (meta or {}).get("sha256") or (meta or {}).get("size") or 0)
+                for name, meta in files.items())))
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+            unique.append(e)
+        return unique
+
     def entries(self, force=False):
         """返回 [{'sha','short','date','message','version','files','notes'}]，新的在前
 
@@ -434,8 +483,8 @@ class History:
                 return self._cache
             cached = self._read_cache()
             if cached:
-                self._cache = cached
-                return cached
+                self._cache = self._dedupe(cached)
+                return self._cache
         commits = self._api(COMMITS_API.format(
             repo=self.repo, limit=self.limit, branch=self.branch))
         if isinstance(commits, dict):
@@ -464,6 +513,7 @@ class History:
                 "files": files,
                 "notes": notes,
             })
+        out = self._dedupe(out)
         self._cache = out
         if out:
             self._write_cache(out)
@@ -559,6 +609,10 @@ class UpdateWindow:
         self._btn(bar_row, "回滚上一版", self.rollback, Theme.BTN_WARNING, 10).pack(side=tk.LEFT)
         self._btn(bar_row, "📚 历史版本",
                   lambda: open_versions(self.main_app), Theme.BTN_PURPLE, 11).pack(side=tk.LEFT, padx=(8, 0))
+        if hasattr(self.main_app, "changelog"):
+            self._btn(bar_row, "📜 更新日志",
+                      lambda: self.main_app.changelog(), Theme.BTN_DEFAULT, 11
+                      ).pack(side=tk.LEFT, padx=(8, 0))
         self._btn(bar_row, "关闭", lambda: win._on_close(), Theme.BTN_DANGER, 6).pack(side=tk.RIGHT)
 
         tk.Label(body, text=f"源：{self.net.base.split('{')[0]}...（仓库 {self.net.repo}）",
