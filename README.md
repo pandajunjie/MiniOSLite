@@ -1,5 +1,10 @@
 # MiniOS Lite
 
+[![Stars](https://img.shields.io/github/stars/pandajunjie/MiniOS?style=social)](https://github.com/pandajunjie/MiniOS/stargazers)
+![Python](https://img.shields.io/badge/python-3.14-blue)
+![GUI](https://img.shields.io/badge/GUI-tkinter-lightgrey)
+![License](https://img.shields.io/badge/license-MIT-green)
+
 一个用 **Python + tkinter** 手写的桌面环境模拟器。有开机动画、登录卡、桌面、任务栏、开始菜单、应用商店和系统更新，全部是代码画出来的。
 
 > **先说清楚**：这不是操作系统。它跑在 Windows 上，是一个 Python 程序模拟出的桌面交互层——没有内核、没有进程管理、不接管硬件。把它当成"一个人写的桌面玩具"看，一切都对；当成 Windows 的替代品看，处处不对。
@@ -98,6 +103,16 @@ recover.py        回滚工具
 - 不是真操作系统：没有进程调度、没有文件系统抽象层，所有"磁盘""内存"都是真实 Windows 的数字换个界面读出来
 - 内置浏览器不是渲染引擎，是把网页转成文本预览
 - 内置更新依赖 `raw.githubusercontent.com` 可达；网络受限时请手动放文件
+
+---
+
+## 如果你觉得它有点意思
+
+这是我从零手写的第一个桌面系统，四个月里改了一百多个版本，没有一行界面是拖控件拖出来的。
+
+如果它让你停下滑了两眼，麻烦点一下右上角的 ⭐ **Star**。一个 star 对我来说是"真的有人看到了"，也能让更多刷到它的人不至于错过。
+
+不需要提 issue，不需要监督，点个星就够了。
 
 ---
 
