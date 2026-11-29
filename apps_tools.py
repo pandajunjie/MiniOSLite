@@ -658,27 +658,68 @@ def scan_source(src):
             add(rule, severity, line_no, lines[line_no - 1] if line_no <= len(lines) else "", hint)
 
     # 单独处理：覆盖系统自身文件（文件名在字符串里，上一步被抹掉了）
+    # v2.6.1：先把路径解析成真实落点再判断——不然写 `../../../../Windows/...`
+    # 只按字面看永远"只是带了个 .."，等于门口贴纸条。
     for m in OPEN_CALL.finditer(src):
         path, mode = m.group(1) or "", m.group(2) or "r"
         if not any(ch in mode for ch in "wax+"):
             continue
-        base = os.path.basename(path.replace("\\", "/"))
         line_no = src.count("\n", 0, m.start()) + 1
-        if base in PROTECTED:
-            add("覆盖系统文件", "高", line_no, lines[line_no - 1] if line_no <= len(lines) else "",
+        raw = path.replace("\\", "/")
+        base = os.path.basename(raw)
+        tip = lines[line_no - 1] if line_no <= len(lines) else ""
+        resolved = _resolve_target(raw)
+
+        # 1) 落点在 MiniOS 目录里且是系统模块
+        in_home = resolved.upper().startswith(BASE_DIR.upper().replace("\\", "/"))
+        if in_home and base in PROTECTED:
+            add("覆盖系统文件", "高", line_no, tip,
                 f"会覆盖系统模块 {base}，写坏了整个系统可能起不来", "文件")
-        elif re.match(r"^[A-Za-z]:\\\\(Windows|Program Files)", path, re.I):
-            add("写入系统目录", "高", line_no, lines[line_no - 1] if line_no <= len(lines) else "",
-                "往 Windows 系统目录写文件，风险很高", "文件")
-        elif ".." in path.replace("\\", "/").split("/"):
-            add("跳目录写入", "中", line_no, lines[line_no - 1] if line_no <= len(lines) else "",
-                "路径里带 .. 会写到当前目录以外", "文件")
-        elif re.match(r"^(?:[A-Za-z]:[\\/]|/)$", path):
-            add("写盘符根目录", "中", line_no, lines[line_no - 1] if line_no <= len(lines) else "",
+        # 2) 落点在 Windows / Program Files / 盘符根目录
+        elif _is_system_target(resolved):
+            add("写入系统目录", "高", line_no, tip,
+                f"解析后的真实落点是 {resolved}，属于系统目录区域", "文件")
+        # 3) 带 .. 但落点没到危险区，只是跳出了当前目录
+        elif ".." in raw.split("/"):
+            add("跳目录写入", "中", line_no, tip,
+                f"路径里带 ..，解析后写到 {resolved}，已经跳出当前目录", "文件")
+        # 4) 原始路径就是盘符根
+        elif re.match(r"^(?:[A-Za-z]:[^/]?$|/)[^/]*$", raw):
+            add("写盘符根目录", "中", line_no, tip,
                 "直接往盘符根目录写文件，容易顶掉系统文件", "文件")
 
     findings.sort(key=lambda x: (-SEVERITY_ORDER.get(x["severity"], 0), x["line"]))
     return findings
+
+
+SYS_ROOTS = ("WINDOWS", "PROGRAM FILES", "PROGRAM FILES (X86)", "PROGRAMDATA")
+
+
+def _resolve_target(raw):
+    """把脚本里写的路径（可能带 ..、可能是相对 MiniOS 目录的）解析成真实落点。"""
+    p = raw.replace("\\", "/")
+    try:
+        if re.match(r"^[A-Za-z]:", p) or p.startswith("/"):
+            full = os.path.normpath(p)
+        else:
+            full = os.path.normpath(os.path.join(BASE_DIR, p))
+    except Exception:
+        full = p
+    if os.path.isdir(full):
+        # 写的是文件夹：看它落在哪个区域就够了
+        return full.replace("\\", "/")
+    return full.replace("\\", "/")
+
+
+def _is_system_target(resolved):
+    """落点是不是在系统目录 / 盘符根这种一写就出事的地方"""
+    up = resolved.upper().replace("/", "\\")
+    if re.match(r"^[A-Za-z]:\\$", up):
+        return True
+    for root in SYS_ROOTS:
+        if re.match(r"^[A-Za-z]:\\" + re.escape(root) + r"(\\|$)", up):
+            return True
+    return False
 
 
 def scan_file(path):

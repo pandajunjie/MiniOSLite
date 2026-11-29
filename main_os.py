@@ -1,5 +1,5 @@
 """
-MiniOS Lite v2.3 - 完整核心主系统
+MiniOS Lite v2.6 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -18,7 +18,8 @@ from tkinter import font as tkfont
 
 # ====================== 配色 ======================
 # 配色表和悬停按钮已抽到 minios_ui.py，两处共用一套
-from minios_ui import Theme, HoverButton
+from minios_ui import (Theme, HoverButton, accent_bar,
+                       apply_global_styles)
 import minios_ui
 from apps_basic import AppMixin
 from apps_web import WeatherMixin, NetMixin
@@ -38,7 +39,7 @@ except Exception:
     _ICON_DATA = {}
     _PET_DATA = {}
 
-SYS_NAME = "MiniOS Lite v2.4"
+SYS_NAME = "MiniOS Lite v2.6"
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
@@ -78,6 +79,7 @@ DEFAULT_SETTINGS = {
     "pet_kind": "cat",
     "pet_still": True,       # 待在原地（默认安静待着，需要时右键放开）
     "round_ui": False,       # 圆角按钮（实验性，默认关）
+    "boot_anim": True,       # 开机动画（启动画面 + 进度条，嫌慢可以关）
     "widgets": {},           # 桌面小组件的开关与位置
     "theme": "dark",         # 主题：dark / light / contrast / neon
 }
@@ -144,7 +146,164 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
                 self.app_store = None
                 print(f"警告：App Store 初始化失败：{e}")
 
-        self.show_login()
+        self.boot_splash(on_done=self.show_login)
+
+    # ====================== 开机动画 ======================
+    # 开机卡、登录卡共用同一尺寸与同一位置：交接时画面"原地震动一下"就换了内容，
+    # 而不是一张卡消失、另一张卡从别处冒出来。
+    CARD_W, CARD_H = 520, 372
+
+    def _center_card(self, win, w=None, h=None):
+        """把无边框卡片摆到屏幕正中（sw/sh 取当前虚拟分辨率，已随 DPI 缩放）"""
+        w = w or self.CARD_W
+        h = h or self.CARD_H
+        try:
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            win.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+        except Exception:
+            pass
+
+    def _card_shell(self, topmost=True):
+        """一张统一外观的卡片：无边框 + 1px 描边 + 顶部强调线"""
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.configure(bg=Theme.BG_PANEL, highlightthickness=1,
+                      highlightbackground=Theme.BORDER)
+        self._center_card(win)
+        if topmost:
+            try:
+                win.attributes("-topmost", True)
+                win.lift()
+            except Exception:
+                pass
+        try:
+            accent_bar(win, color=Theme.ACCENT, height=3)
+        except Exception:
+            pass
+        return win
+
+    def _brand_head(self, parent, subtitle, logo_size=28, name_size=20, pady=(44, 0)):
+        """卡片顶部统一品牌块：⬢ + MiniOS Lite + 一行副标题"""
+        head = tk.Frame(parent, bg=Theme.BG_PANEL)
+        head.pack(pady=pady)
+        tk.Label(head, text="⬢", font=("Segoe UI Emoji", logo_size),
+                 bg=Theme.BG_PANEL, fg=Theme.ACCENT).pack(side=tk.LEFT, padx=(0, 10))
+        col = tk.Frame(head, bg=Theme.BG_PANEL)
+        col.pack(side=tk.LEFT)
+        tk.Label(col, text="MiniOS Lite", font=("微软雅黑", name_size, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(anchor="w")
+        tk.Label(col, text=subtitle, font=("微软雅黑", 9),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w", pady=(2, 0))
+        return head
+
+    def _thin_divider(self, parent, width=360, pady=(18, 0)):
+        """卡片内的一条细分割线，让上下两块内容"分得开但还是一张卡"""
+        holder = tk.Frame(parent, bg=Theme.BG_PANEL, height=1, width=width)
+        holder.pack(pady=pady)
+        holder.pack_propagate(False)
+        cv = tk.Canvas(holder, bg=Theme.BG_PANEL, height=1,
+                       highlightthickness=0, bd=0)
+        cv.pack(fill=tk.X)
+        cv.bind("<Configure>", lambda e, c=cv: (
+            c.delete("all"),
+            c.create_line(0, 0, c.winfo_width(), 0, fill=Theme.BORDER)))
+        return holder
+
+    def boot_splash(self, on_done=None):
+        """启动画面：一张卡片 + 进度条，走完把内容换成登录表单（同一张卡）。
+
+        进度是"演出进度"，不是真实加载量——真实加载在 root.withdraw 阶段已经完了。
+        设置里关掉 boot_anim 就整段跳过，直接进登录。
+        """
+        if not self.prefs.get("boot_anim", True):
+            if on_done:
+                try:
+                    on_done(None)
+                except Exception:
+                    pass
+            return None
+
+        steps = ["正在加载内核模块", "挂载虚拟磁盘", "初始化窗口管理器",
+                 "扫描已安装应用", "准备桌面"]
+        ver = SYS_NAME.split("v")[-1] if "v" in SYS_NAME else ""
+
+        try:
+            sp = self._card_shell()
+        except Exception:
+            if on_done:
+                try:
+                    on_done(None)
+                except Exception:
+                    pass
+            return None
+
+        self._brand_head(sp, f"v{ver}  ·  正在启动")
+
+        bar_w, bar_h = 380, 6
+        prog = tk.Canvas(sp, width=bar_w, height=bar_h, bg=Theme.BG_PANEL,
+                         highlightthickness=0, bd=0)
+        prog.pack(pady=(62, 0))
+        prog.create_rectangle(0, 0, bar_w, bar_h, fill=Theme.BORDER, outline="")
+        fill = prog.create_rectangle(0, 0, 0, bar_h, fill=Theme.ACCENT, outline="")
+
+        status = tk.Label(sp, text=steps[0], font=("微软雅黑", 9),
+                          bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
+        status.pack(pady=(16, 0))
+        pct_label = tk.Label(sp, text="0%", font=("微软雅黑", 9, "bold"),
+                             bg=Theme.BG_PANEL, fg=Theme.ACCENT)
+        pct_label.pack(pady=(4, 0))
+
+        state = {"p": 0.0, "done": False}
+
+        def _kill(win):
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        def finish():
+            if state["done"]:
+                return
+            state["done"] = True
+            nxt = None
+            if on_done:
+                try:
+                    nxt = on_done(sp)     # 登录卡先以 alpha=0 建好，等交班
+                except Exception:
+                    nxt = None
+            animated = False
+            try:
+                if self.anim_on() and anim is not None:
+                    animated = True
+                    if nxt is not None:
+                        anim.fade_in(nxt, from_alpha=0.0, to_alpha=1.0)
+                    anim.fade_out(sp, on_done=lambda: _kill(sp))
+            except Exception:
+                animated = False
+            if not animated:
+                _kill(sp)
+                if nxt is not None:
+                    try:
+                        nxt.attributes("-alpha", 1.0)
+                    except Exception:
+                        pass
+
+        def tick():
+            if state["done"]:
+                return
+            state["p"] += 2.2
+            p = min(100.0, state["p"])
+            prog.coords(fill, 0, 0, bar_w * p / 100.0, bar_h)
+            pct_label.config(text=f"{int(p)}%")
+            idx = min(len(steps) - 1, int(p // 20))
+            status.config(text=steps[idx])
+            if p >= 100:
+                sp.after(340, finish)
+            else:
+                sp.after(55, tick)
+
+        sp.after(120, tick)
+        return sp
 
     # ====================== 定时任务管理 ======================
     def safe_after(self, ms, func, *args):
@@ -179,6 +338,10 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         win.protocol("WM_DELETE_WINDOW", on_close)
         win._after_ids = set()
         win._on_close = on_close      # 暴露出来，供进程管理器优雅关闭用
+        try:
+            accent_bar(win)           # 统一外观：每个窗口顶上一条强调线
+        except Exception:
+            pass
         try:
             self._taskbar_register(win)
         except Exception:
@@ -250,52 +413,111 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             messagebox.showerror("保存失败", str(e))
 
     # ====================== 登录 ======================
-    def show_login(self):
-        login_win = tk.Toplevel()
-        login_win.title("系统登录")
-        login_win.geometry("440x360")
-        login_win.configure(bg=Theme.BG_PANEL)
-        login_win.grab_set()
-        login_win.resizable(False, False)
+    def show_login(self, splash=None):
+        """登录卡：跟开机动画是同一张卡——同尺寸、同位置、同强调线。
 
-        login_win.update_idletasks()
-        x = (login_win.winfo_screenwidth() - 440) // 2
-        y = (login_win.winfo_screenheight() - 360) // 2
-        login_win.geometry(f"+{x}+{y}")
+        开机卡淡出的同时这张卡淡入，两帧叠在一起，看起来就是"卡片换了内容"。
+        """
+        ver = SYS_NAME.split("v")[-1] if "v" in SYS_NAME else ""
+        login_win = self._card_shell()
 
-        def on_login_close():
-            login_win.destroy()
-            self.root.destroy()
+        # 从开机卡接过来：先全透明站着，等开机卡淡出时再浮现
+        if splash is not None:
+            try:
+                login_win.attributes("-alpha", 0.0)
+            except Exception:
+                pass
 
-        login_win.protocol("WM_DELETE_WINDOW", on_login_close)
+        self._brand_head(login_win, f"v{ver}  ·  欢迎回来", pady=(40, 0))
+        self._thin_divider(login_win, pady=(16, 0))
 
-        title_frame = tk.Frame(login_win, bg=Theme.BG_PANEL)
-        title_frame.pack(pady=20)
-        tk.Label(title_frame, text="🖥️", font=("Segoe UI Emoji", 40),
-                 bg=Theme.BG_PANEL, fg=Theme.ACCENT).pack()
-        tk.Label(title_frame, text=SYS_NAME, font=("微软雅黑", 16, "bold"),
-                 bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(pady=5)
+        # 右上角关闭（无边框卡片没有系统标题栏，自带一个）
+        close_x = tk.Label(login_win, text="✕", font=("Segoe UI", 11),
+                           bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM,
+                           cursor="hand2", padx=6, pady=2)
+        close_x.place(relx=1.0, x=-16, y=10, anchor="ne")
 
         form = tk.Frame(login_win, bg=Theme.BG_PANEL)
-        form.pack(pady=8)
+        form.pack(pady=(14, 0))
+        form.grid_columnconfigure(0, minsize=360)
 
-        tk.Label(form, text="👤 用户名", font=("微软雅黑", 10),
-                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM,
-                 anchor="w").grid(row=0, column=0, sticky="w", pady=3)
-        user_in = tk.Entry(form, font=("微软雅黑", 12), width=24,
-                           bg=Theme.BG_CARD, fg=Theme.TEXT,
-                           insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
-        user_in.insert(0, "admin")
-        user_in.grid(row=1, column=0, pady=3, ipady=5)
+        def add_field(r, title, text, is_pwd=False):
+            tk.Label(form, text=title, font=("微软雅黑", 9),
+                     bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).grid(
+                row=r, column=0, sticky="w", pady=(6, 3))
+            box = tk.Frame(form, bg=Theme.BORDER, padx=1, pady=1)
+            box.grid(row=r + 1, column=0, sticky="we")
+            holder = tk.Frame(box, bg=Theme.BG_CARD)
+            holder.pack(fill=tk.BOTH, expand=True)
+            e = tk.Entry(holder, font=("微软雅黑", 11), bg=Theme.BG_CARD,
+                         fg=Theme.TEXT, insertbackground=Theme.ACCENT,
+                         relief=tk.FLAT, bd=0,
+                         show="*" if is_pwd else "")
+            e.pack(fill=tk.X, padx=10, ipady=5)
+            # 聚焦时描边变成强调色——和系统里其它输入框一个手感
+            e.bind("<FocusIn>", lambda ev, b=box: b.config(bg=Theme.ACCENT))
+            e.bind("<FocusOut>", lambda ev, b=box: b.config(bg=Theme.BORDER))
+            e.insert(0, text)
+            return e
 
-        tk.Label(form, text="🔒 密码", font=("微软雅黑", 10),
-                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM,
-                 anchor="w").grid(row=2, column=0, sticky="w", pady=(10, 3))
-        pwd_in = tk.Entry(form, font=("微软雅黑", 12), width=24,
-                          show="*", bg=Theme.BG_CARD, fg=Theme.TEXT,
-                          insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
-        pwd_in.insert(0, "123456")
-        pwd_in.grid(row=3, column=0, pady=3, ipady=5)
+        user_in = add_field(0, "用户名", "admin")
+        pwd_in = add_field(2, "密码", "123456", is_pwd=True)
+
+        def on_login_close(event=None):
+            try:
+                login_win.grab_release()
+            except Exception:
+                pass
+            try:
+                login_win.destroy()
+            except Exception:
+                pass
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+
+        close_x.bind("<Button-1>", on_login_close)
+        close_x.bind("<Enter>", lambda e: close_x.config(fg=Theme.ACCENT2))
+        close_x.bind("<Leave>", lambda e: close_x.config(fg=Theme.TEXT_DIM))
+        login_win.protocol("WM_DELETE_WINDOW", on_login_close)
+
+        def enter_desktop():
+            # 登录卡淡出 → 桌面从透明到不透明，中间不闪黑
+            def go():
+                try:
+                    login_win.destroy()
+                except Exception:
+                    pass
+                try:
+                    self.root.deiconify()
+                    self.root.attributes("-alpha", 0.0)
+                except Exception:
+                    pass
+                self.build_desktop()
+                ok = False
+                try:
+                    if self.anim_on() and anim is not None:
+                        anim.fade_in(self.root, from_alpha=0.0,
+                                     to_alpha=1.0, steps=18)
+                        ok = True
+                except Exception:
+                    ok = False
+                if not ok:
+                    try:
+                        self.root.attributes("-alpha", 1.0)
+                    except Exception:
+                        pass
+
+            done = False
+            try:
+                if self.anim_on() and anim is not None:
+                    anim.fade_out(login_win, on_done=go)
+                    done = True
+            except Exception:
+                done = False
+            if not done:
+                go()
 
         def login(event=None):
             usr = user_in.get().strip()
@@ -303,9 +525,11 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             userlist = self.load_users()
             if usr in userlist and userlist[usr] == pw:
                 self.login_user = usr
-                login_win.destroy()
-                self.root.deiconify()
-                self.build_desktop()
+                try:
+                    login_win.grab_release()
+                except Exception:
+                    pass
+                enter_desktop()
             else:
                 messagebox.showerror("登录失败", "用户名或密码错误", parent=login_win)
 
@@ -325,12 +549,54 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         user_in.bind("<Return>", login)
         pwd_in.bind("<Return>", login)
 
-        btn_frame = tk.Frame(login_win, bg=Theme.BG_PANEL)
-        btn_frame.pack(pady=15)
-        HoverButton(btn_frame, "🚀 登录", login, Theme.BTN_PRIMARY,
+        btn_row = tk.Frame(login_win, bg=Theme.BG_PANEL)
+        btn_row.pack(pady=(18, 0))
+        HoverButton(btn_row, "🚀 登录", login, Theme.BTN_PRIMARY,
                     width=10).grid(row=0, column=0, padx=5)
-        HoverButton(btn_frame, "📝 注册", register, Theme.BTN_DEFAULT,
+        HoverButton(btn_row, "📝 注册", register, Theme.BTN_DEFAULT,
                     width=10).grid(row=0, column=1, padx=5)
+
+        tk.Label(login_win, text=f"v{ver}  ·  本地账户  ·  按 Enter 直接进入",
+                 font=("微软雅黑", 8), bg=Theme.BG_PANEL,
+                 fg=Theme.TEXT_DIM).pack(side=tk.BOTTOM, pady=(0, 14))
+
+        # 卡片整体可拖动（无边框窗口的常规操作）
+        def _drag_start(ev):
+            login_win._dx, login_win._dy = ev.x_root - login_win.winfo_x(), \
+                                           ev.y_root - login_win.winfo_y()
+
+        def _drag_move(ev):
+            try:
+                login_win.geometry(f"+{ev.x_root - login_win._dx}"
+                                   f"+{ev.y_root - login_win._dy}")
+            except Exception:
+                pass
+
+        def _bind_drag(w):
+            for ch in w.winfo_children():
+                if ch is close_x:
+                    continue
+                if isinstance(ch, (tk.Label, tk.Frame, tk.Canvas)):
+                    ch.bind("<Button-1>", _drag_start)
+                    ch.bind("<B1-Motion>", _drag_move)
+                _bind_drag(ch)
+
+        login_win.bind("<Button-1>", _drag_start)
+        login_win.bind("<B1-Motion>", _drag_move)
+        _bind_drag(login_win)
+
+        def _grab():
+            try:
+                if login_win.winfo_exists():
+                    login_win.grab_set()
+                    login_win.focus_force()
+                    user_in.focus_set()
+                    user_in.select_range(0, tk.END)
+            except Exception:
+                pass
+
+        login_win.after(160, _grab)
+        return login_win
 
     # ====================== 桌面与动态刷新 ======================
     def build_desktop(self):
@@ -1414,6 +1680,9 @@ def run(app):
         menu.add_separator()
         menu.add_command(label="🐾 宠物：收起 / 叫回", command=self._pet_toggle)
         menu.add_command(label="⚙️ 设置中心", command=self.settings)
+        menu.add_command(label="🔄 检查更新", command=self.system_update)
+        menu.add_command(label="📜 更新日志", command=self.changelog)
+        menu.add_command(label="ℹ️ 关于 MiniOS", command=self.about)
         menu.add_command(label="📊 进程管理器", command=self.task_manager)
 
         def show_menu(event):
@@ -1438,7 +1707,11 @@ def run(app):
 
     # ====================== ttk 样式 ======================
     def _setup_styles(self):
-        """统一 ttk 样式：进程管理器的 Treeview 用它，否则会显示成刺眼的白底。"""
+        """统一 ttk 样式：Treeview / 滚动条 / 输入框一次性调成暗色，别出现白底控件。"""
+        try:
+            apply_global_styles(self.root)   # v2.6 全局视觉层：一次改全系统
+        except Exception:
+            pass
         try:
             style = ttk.Style()
             style.theme_use("default")   # vista 主题下无法自定义背景色
@@ -1697,6 +1970,14 @@ def run(app):
         self.taskbar = tk.Frame(self.bg, bg=Theme.TASKBAR, height=50)
         self.taskbar.pack(fill=tk.X, side=tk.BOTTOM)
         self.taskbar.pack_propagate(False)
+        # 任务栏顶部一条淡强调线：把栏和桌面分开，视觉上更"成品"
+        top_line = tk.Canvas(self.taskbar, bg=Theme.TASKBAR, height=2,
+                             highlightthickness=0)
+        top_line.pack(fill=tk.X, side=tk.TOP)
+        top_line.bind("<Configure>", lambda e, c=top_line: (
+            c.delete("all"),
+            c.create_line(0, 1, c.winfo_width(), 1, fill=Theme.ACCENT,
+                          width=2, stipple="gray50")))
         if getattr(self, "_net_q", None) is None:
             self.net_init()
 
@@ -1707,6 +1988,9 @@ def run(app):
         self.time_label = tk.Label(tray, bg=Theme.TASKBAR, fg=Theme.TEXT,
                                    font=("微软雅黑", 10))
         self.time_label.pack(side=tk.RIGHT, padx=5)
+        self.date_label = tk.Label(tray, bg=Theme.TASKBAR, fg=Theme.TEXT_DIM,
+                                   font=("微软雅黑", 8))
+        self.date_label.pack(side=tk.RIGHT, padx=(8, 0))
         self._refresh_time()
 
         # 宠物窝：宠物藏起来之后，从这里把它叫回来
@@ -1740,19 +2024,27 @@ def run(app):
 
         # 重启已移入开始菜单的电源菜单，托盘不再占位
 
-        # ---------- 左侧：开始 + 快捷图标 + 窗口条目 ----------
-        self.start_btn = tk.Button(
-            self.taskbar, text="🪟 开始",
-            command=self.toggle_start_menu,
-            font=("微软雅黑", 11, "bold"),
-            bg=Theme.TASKBAR, fg=Theme.TEXT,
-            activebackground=Theme.TASKBAR_HOVER,
-            relief=tk.FLAT, cursor="hand2",
-            padx=15, bd=0
-        )
-        self.start_btn.pack(side=tk.LEFT, padx=5, pady=8)
-        self.start_btn.bind("<Enter>", lambda e: self.start_btn.config(bg=Theme.TASKBAR_HOVER))
-        self.start_btn.bind("<Leave>", lambda e: self.start_btn.config(bg=Theme.TASKBAR))
+        # ---------- 左侧：⬢ MiniOS 徽标本身就是开始按钮（像 Windows 只有一个入口） ----------
+        # 开机卡、登录卡、任务栏三处都是同一个 ⬢，这里不再另设"开始"文字按钮
+        self.start_btn = tk.Frame(self.taskbar, bg=Theme.TASKBAR, cursor="hand2")
+        self.start_btn.pack(side=tk.LEFT, padx=(6, 4), pady=8)
+        logo = tk.Label(self.start_btn, text="⬢", font=("Segoe UI Emoji", 15),
+                        bg=Theme.TASKBAR, fg=Theme.ACCENT, cursor="hand2")
+        logo.pack(side=tk.LEFT, padx=(10, 5), pady=2)
+        word = tk.Label(self.start_btn, text="MiniOS", font=("微软雅黑", 10, "bold"),
+                        bg=Theme.TASKBAR, fg=Theme.TEXT, cursor="hand2")
+        word.pack(side=tk.LEFT, padx=(0, 12))
+
+        def _start_hover(on):
+            bg = Theme.TASKBAR_HOVER if on else Theme.TASKBAR
+            for w in (self.start_btn, logo, word):
+                w.config(bg=bg)
+            word.config(fg=Theme.ACCENT if on else Theme.TEXT)
+
+        for w in (self.start_btn, logo, word):
+            w.bind("<Button-1>", lambda e: self.toggle_start_menu())
+            w.bind("<Enter>", lambda e: _start_hover(True))
+            w.bind("<Leave>", lambda e: _start_hover(False))
 
         tk.Frame(self.taskbar, bg=Theme.BG_CARD, width=1).pack(
             side=tk.LEFT, fill=tk.Y, padx=5, pady=10)
@@ -2088,6 +2380,10 @@ def run(app):
         self.start_menu.withdraw()
         self.start_menu.resizable(False, False)
         self.start_menu.protocol("WM_DELETE_WINDOW", self.hide_start_menu)
+        try:
+            accent_bar(self.start_menu, height=3)      # 跟其他窗口一样的顶部强调线
+        except Exception:
+            pass
 
         user_frame = tk.Frame(self.start_menu, bg=Theme.BG_CARD, height=60)
         user_frame.pack(fill=tk.X)
@@ -2116,6 +2412,15 @@ def run(app):
 
         list_frame = tk.Frame(self.start_menu, bg=Theme.START_BG)
         list_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        # 开始菜单底部常驻一行版本号 + 当前用户，省得每次都要翻设置才知道跑的是哪一版
+        foot = tk.Frame(self.start_menu, bg=Theme.START_BG)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=12, pady=(0, 8))
+        tk.Label(foot, text=SYS_NAME.replace("MiniOS Lite ", ""), font=("微软雅黑", 9),
+                 bg=Theme.START_BG, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
+        self.menu_ver_label = tk.Label(foot, text="右键桌面图标可卸载", font=("微软雅黑", 9),
+                                       bg=Theme.START_BG, fg=Theme.TEXT_DIM)
+        self.menu_ver_label.pack(side=tk.RIGHT)
 
         self.menu_listbox = tk.Listbox(
             list_frame, font=("微软雅黑", 11), bg=Theme.START_BG, fg=Theme.TEXT,
@@ -2148,6 +2453,7 @@ def run(app):
             ("🛡️", "MiniOS Defender", self.defender),
             ("📜", "更新日志", self.changelog),
             ("🌐", "浏览器", self.browser),
+            ("ℹ️", "关于 MiniOS", self.about),
         ]
 
         # 2. 动态加入已安装的第三方应用（如果你刚才截图里的代码在这，那就把它留下，但一定要加上 try-except）
@@ -2196,11 +2502,54 @@ def run(app):
         if not keyword:
             self._populate_menu(self.all_apps)
             return
-        filtered = [
-            (icon, name, cmd) for icon, name, cmd in self.all_apps
-            if keyword in name.lower()
-        ]
-        self._populate_menu(filtered)
+        scored = []
+        for idx, (icon, name, cmd) in enumerate(self.all_apps):
+            score = self._search_score(keyword, name)
+            if score:
+                scored.append((-score, idx, (icon, name, cmd)))
+        scored.sort()
+        self._populate_menu([item for _, _, item in scored])
+
+    # 搜索不是"名字匹配器"：名字 / 拼音首字母 / 功能词都算命中
+    APP_ALIAS = {
+        "文件管理器": ["文件", "文件夹", "资源管理器", "我的电脑", "wjglq", "file", "explorer", "explorer.exe"],
+        "记事本": ["记事", "写字", "文本", "笔记", "txt", "note", "bj", "写东西"],
+        "计算器": ["计算", "算数", "算术", "加减", "jsq", "calc", "算"],
+        "倒计时": ["倒计", "计时", "秒表", "番茄", "djs", "timer"],
+        "画图": ["画图", "画画", "绘图", "涂鸦", "ht", "paint", "画笔"],
+        "RGB调色盘": ["调色", "颜色", "取色", "rgb", "tsd", "color"],
+        "数字时钟": ["时钟", "表", "时间", "szz", "clock"],
+        "随机抽签": ["抽签", "抽奖", "随机", "cq", "rand"],
+        "猜数字": ["猜数", "猜", "游戏", "好玩", "娱乐", "cs", "guess"],
+        "贪吃蛇": ["蛇", "贪吃", "游戏", "好玩", "娱乐", "tcs", "snake"],
+        "五子棋": ["五子", "棋", "下棋", "游戏", "好玩", "娱乐", "wzq", "gomoku"],
+        "扫雷": ["扫雷", "雷", "游戏", "好玩", "娱乐", "sl", "mine"],
+        "更换壁纸": ["壁纸", "背景", "换背景", "桌面", "bz", "wallpaper"],
+        "天气预报": ["天气", "气温", "下雨", "温度", "tq", "weather"],
+        "网络状态": ["网络", "网速", "延迟", "wifi", "wl", "net"],
+        "Python 编辑器": ["代码", "写代码", "编程", "py", "python", "编辑器", "ide"],
+        "MiniOS Defender": ["安全", "防护", "杀毒", "病毒", "defender", "aq"],
+        "更新日志": ["更新", "日志", "版本", "changelog", "gx"],
+        "浏览器": ["浏览", "上网", "网页", "browser", "llq", "web"],
+        "关于 MiniOS": ["关于", "系统信息", "版本", "about", "gy"],
+        "App Store": ["商店", "应用", "安装", "store", "sd"],
+        "设置中心": ["设置", "配置", "选项", "settings", "sz"],
+        "进程管理器": ["进程", "任务管理", "cpu", "内存", "jc", "task"],
+    }
+
+    @classmethod
+    def _search_score(cls, keyword, name):
+        """3 = 名字直接命中；2 = 别名命中；1 = 名字里字按顺序散落命中（模糊）"""
+        n = name.lower()
+        if keyword in n:
+            return 3
+        for kw in cls.APP_ALIAS.get(name, ()):
+            if keyword in kw.lower():
+                return 2
+        it = iter(n)
+        if all(ch in it for ch in keyword):
+            return 1
+        return 0
 
     def _on_menu_select(self, event=None):
         sel = self.menu_listbox.curselection()
@@ -2480,10 +2829,11 @@ def run(app):
         """⚙️ 设置中心：所有选项即时生效并写入 settings.json"""
         win = self.register_window(tk.Toplevel())
         win.title("⚙️ 设置中心")
-        win.geometry("680x820")
+        # 尺寸统一交给 minios_ui.fit_window：按屏幕实际高度收窄并居中偏上，
+        # 不会再出现「底部按钮被切到屏幕外」的情况（1080p@125% 只剩 816 高）
+        minios_ui.fit_window(win, 680, 820, min_w=520, min_h=480)
         win.configure(bg=Theme.BG_MAIN)
         win.resizable(True, True)
-        win.minsize(680, 720)
 
         # 用 grid 排三块（头 / 可滚正文 / 底部按钮条）：
         # pack 的先后顺序一乱，底部按钮条会被正文压住半截，grid 没这毛病
@@ -2754,6 +3104,31 @@ def run(app):
             justify="left")
         round_tip.pack(side=tk.LEFT, padx=(4, 0))
 
+        # ---- 开机动画开关 ----
+        row3c = tk.Frame(g3, bg=Theme.BG_MAIN)
+        row3c.pack(anchor="w", padx=12, pady=(0, 8))
+        var_boot = tk.BooleanVar(value=self.prefs.get("boot_anim", True))
+
+        def toggle_boot():
+            on = bool(var_boot.get())
+            self.prefs["boot_anim"] = on
+            self.save_settings()
+            boot_tip.config(
+                fg=Theme.BTN_SUCCESS if on else Theme.TEXT_DIM,
+                text=("开机动画已打开：下次启动会先播启动画面再进登录"
+                      if on else "开机动画已关闭，下次启动直接进登录"))
+            self.toast("开机动画已开启" if on else "开机动画已关闭", icon="🎬")
+
+        tk.Checkbutton(row3c, text="开机动画", variable=var_boot,
+                       bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                       activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
+                       selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 10),
+                       cursor="hand2", command=toggle_boot).pack(side=tk.LEFT)
+        boot_tip = tk.Label(
+            row3c, text="启动时播 2 秒启动画面（进度条 + 加载状态），嫌慢可以关",
+            font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, justify="left")
+        boot_tip.pack(side=tk.LEFT, padx=(16, 0))
+
         # ================= 3.5 桌面小组件 =================
         gw = make_group("🧩 桌面小组件")
         roww = tk.Frame(gw, bg=Theme.BG_MAIN)
@@ -2861,14 +3236,17 @@ def run(app):
         HoverButton(g4, "修改登录密码", modify_pwd, Theme.BTN_WARNING,
                     width=12).pack(anchor="w", padx=12, pady=(6, 8))
 
-        # ================= 6. 系统信息 =================
-        g5 = make_group("ℹ️ 系统信息")
-        tk.Label(g5, text=self._system_info_text(), font=("微软雅黑", 9),
-                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
-                 justify="left").pack(anchor="w", padx=12, pady=(4, 4))
-
-        HoverButton(g5, "🔄 检查系统更新", self.system_update, Theme.BTN_PRIMARY,
-                    width=14).pack(anchor="w", padx=12, pady=(0, 8))
+        # ================= 6. 关于（信息与更新入口统一收进「关于」窗口） =================
+        g5 = make_group("ℹ️ 关于")
+        row = tk.Frame(g5, bg=Theme.BG_MAIN)
+        row.pack(fill=tk.X, padx=12, pady=(4, 8))
+        tk.Label(row, text=f"{SYS_NAME} · 用户 {self.login_user or '未登录'}",
+                 font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT_DIM, anchor="w").pack(side=tk.LEFT)
+        # 版本 / Python / 屏幕 / 仓库 / 更新日志 / 检查更新 / 一键体检 都在「关于」里，
+        # 设置里不再各放一份，避免同一件事两个入口、改一处漏一处。
+        HoverButton(row, "ℹ️ 打开关于", self.about, Theme.BTN_PURPLE,
+                    width=10).pack(side=tk.RIGHT)
 
         # ================= 底部按钮（固定在窗口底部，不随正文滚动） =================
 
@@ -2919,28 +3297,149 @@ def run(app):
                 clock += " AM" if dt.hour < 12 else " PM"
             self._last_time_text = dt.strftime("%Y-%m-%d ") + clock
             self.time_label.config(text=f"🕐 {self._last_time_text}")
+            try:
+                week = "一二三四五六日"[dt.weekday()]
+                self.date_label.config(text=dt.strftime("%m-%d ") + f"周{week}")
+            except Exception:
+                pass
         except Exception:
             pass
 
-    def _system_info_text(self):
+    def _disk_stats(self):
+        """虚拟磁盘概况：(文件数, 占用字节)。设置中心和「关于」共用一份统计。"""
         try:
             names = os.listdir(DISK_PATH)
-            total = 0
-            for n in names:
-                p = os.path.join(DISK_PATH, n)
-                if os.path.isfile(p):
-                    total += os.path.getsize(p)
+            total = sum(os.path.getsize(os.path.join(DISK_PATH, n))
+                        for n in names if os.path.isfile(os.path.join(DISK_PATH, n)))
+            return len(names), total
         except Exception:
-            names, total = [], 0
-        store = getattr(self, "app_store", None)
-        apps = len(getattr(store, "installed_apps", []) or [])
-        desk = len(getattr(store, "desktop_apps", []) or [])
-        return (f"版本：{SYS_NAME}      当前用户：{self.login_user or '未登录'}\n"
-                f"应用：已安装 {apps} 个，桌面显示 {desk} 个\n"
-                f"虚拟磁盘：{len(names)} 个文件，占用 {total / 1024:.1f} KB\n"
-                f"框架：Python + Tkinter，插件化 App Store")
+            return 0, 0
 
     # ====================== 系统更新 ======================
+    def about(self):
+        """ℹ️ 关于 MiniOS：一屏看清版本、用户、仓库，顺手给几个快捷入口"""
+        old = getattr(self, "_about_win", None)
+        if old is not None:
+            try:
+                if old.winfo_exists():
+                    old.deiconify(); old.lift()
+                    return old
+            except Exception:
+                pass
+
+        win = self.register_window(tk.Toplevel(self.root))
+        win.title("ℹ️ 关于 MiniOS")
+        win.configure(bg=Theme.BG_MAIN)
+        minios_ui.fit_window(win, 600, 520, min_w=520, min_h=440)
+        win.resizable(False, False)
+
+        head = tk.Frame(win, bg=Theme.BG_CARD, height=90)
+        head.pack(fill=tk.X)
+        head.pack_propagate(False)
+        tk.Label(head, text="🐾 MiniOS", font=("微软雅黑", 22, "bold"),
+                 bg=Theme.BG_CARD, fg=Theme.ACCENT).pack(anchor="w", padx=22, pady=(16, 0))
+        tk.Label(head, text="Python + Tkinter 写的桌面模拟系统",
+                 font=("微软雅黑", 9), bg=Theme.BG_CARD,
+                 fg=Theme.TEXT_DIM).pack(anchor="w", padx=24)
+
+        body = tk.Frame(win, bg=Theme.BG_MAIN)
+        body.pack(fill=tk.BOTH, expand=True, padx=20, pady=14)
+
+        card = tk.Frame(body, bg=Theme.BG_PANEL)
+        card.pack(fill=tk.X)
+
+        def row(label, value, mono=False):
+            r = tk.Frame(card, bg=Theme.BG_PANEL)
+            r.pack(fill=tk.X, padx=14, pady=4)
+            tk.Label(r, text=label, width=9, anchor="w", font=("微软雅黑", 9),
+                     bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
+            tk.Label(r, text=value, anchor="w",
+                     font=("Consolas", 10) if mono else ("微软雅黑", 9),
+                     bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(side=tk.LEFT)
+
+        ver = SYS_NAME.replace("MiniOS Lite", "").strip()
+        try:
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            screen = f"{sw}x{sh}"
+        except Exception:
+            screen = "—"
+        import sys as _sys
+        pyver = ".".join(str(x) for x in _sys.version_info[:3])
+        row("版本", SYS_NAME, mono=True)
+        row("当前用户", self.login_user or "未登录")
+        row("Python", pyver, mono=True)
+        row("屏幕", screen, mono=True)
+        row("仓库", "github.com/pandajunjie/MiniOS", mono=True)
+        store = getattr(self, "app_store", None)
+        apps = len(getattr(store, "installed_apps", []) or [])
+        n_files, total = self._disk_stats()
+        row("应用", f"已安装 {apps} 个")
+        row("虚拟磁盘", f"{n_files} 个文件 / {total / 1024:.1f} KB", mono=True)
+
+        # 小彩蛋：桌面上敲 panda
+        tip = tk.Label(body, text="💡 小彩蛋：在桌面空白处敲 panda 试试",
+                       font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                       fg=Theme.TEXT_DIM, anchor="w")
+        tip.pack(fill=tk.X, pady=(12, 0))
+
+        def open_repo():
+            try:
+                import webbrowser
+                webbrowser.open("https://github.com/pandajunjie/MiniOS")
+            except Exception:
+                messagebox.showinfo("仓库地址",
+                                    "https://github.com/pandajunjie/MiniOS", parent=win)
+
+        bar = tk.Frame(body, bg=Theme.BG_MAIN)
+        bar.pack(fill=tk.X, side=tk.BOTTOM, pady=(12, 0))
+        HoverButton(bar, "📜 更新日志", self.changelog, Theme.BTN_PURPLE,
+                    width=10).pack(side=tk.LEFT)
+        HoverButton(bar, "🔄 检查更新", self.system_update, Theme.BTN_PRIMARY,
+                    width=10).pack(side=tk.LEFT, padx=6)
+        HoverButton(bar, "🩺 体检", self.doctor, Theme.BTN_DEFAULT,
+                    width=8).pack(side=tk.LEFT)
+        HoverButton(bar, "🐙 仓库", open_repo, Theme.BTN_SUCCESS,
+                    width=8).pack(side=tk.LEFT, padx=6)
+        HoverButton(bar, "关闭", lambda: win._on_close(), Theme.BTN_DANGER,
+                    width=6).pack(side=tk.RIGHT)
+
+        self._about_win = win
+        try:
+            minios_ui.pop_in(win)
+        except Exception:
+            pass
+        return win
+
+    def doctor(self):
+        """🩺 一键体检：语法能不能过、import 的模块在不在、版本号对不对。
+
+        「一改更新就炸」那种伤（比如主程序还在 import 已经合并掉的模块）
+        不用等双击打不开才发现，这里一秒查出来。
+        """
+        here = os.path.dirname(os.path.abspath(__file__))
+        expect = SYS_NAME.split()[-1].lstrip("v")
+        try:
+            from updater import health_check
+        except Exception as e:
+            messagebox.showerror("体检不可用", f"无法加载 updater 模块：\n{e}")
+            return
+        ok, problems = health_check(here, expect)
+        n = len([f for f in os.listdir(here) if f.endswith(".py")])
+        if ok:
+            messagebox.showinfo(
+                "体检通过",
+                f"检查了 {n} 个 .py 文件：\n"
+                f"· 语法全部编译通过\n"
+                f"· 所有 import 的模块都存在\n"
+                f"· 版本号与清单一致（v{expect}）\n\n"
+                "可以放心用，也可以放心发更新。")
+            return
+        messagebox.showwarning(
+            "体检查出问题",
+            f"共 {len(problems)} 处，前 8 条：\n\n" +
+            "\n".join("· " + p for p in problems[:8]) +
+            "\n\n这些问题会导致启动报错，先别发这个版本。")
+
     def system_update(self):
         """打开系统更新窗口（从 GitHub 拉取新版本）"""
         try:

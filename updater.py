@@ -15,9 +15,12 @@ MiniOS 系统更新模块
 - 主程序重启后新代码才生效，所以更新完提示「重启生效」
 """
 
+import ast
 import base64
 import datetime
 import hashlib
+import importlib.util
+import re
 import json
 import os
 import queue
@@ -41,12 +44,9 @@ BACKUP_ROOT = os.path.join(BASE_DIR, "updates", "backup")
 TMP_ROOT = os.path.join(BASE_DIR, "updates", "tmp")
 STATE_PATH = os.path.join(BASE_DIR, "updates", "state.json")
 
-# 只允许下发程序目录下的 .py 文件 + 下面这几个文档（见 Installer._target）。
+# 只允许下发程序目录下的 .py 文件（见 Installer._target）。
 # 数据文件（installed_apps.json / settings.json / userdata.txt）永远不会被覆盖。
 MAX_FILE_BYTES = 8 * 1024 * 1024      # 单文件 8MB 上限，够用且防止被塞大文件
-
-# 可选的文档文件：远端暂时没有也不会让更新失败
-EXTRA_FILES = {"CHANGELOG.md"}
 
 
 def base_url(repo=DEFAULT_REPO, branch=DEFAULT_BRANCH):
@@ -66,6 +66,9 @@ PROXY_REV = "https://ghfast.top/https://raw.githubusercontent.com/{repo}/{rev}/{
 RAW_REV = "https://raw.githubusercontent.com/{repo}/{rev}/{name}"
 COMMITS_API = "https://api.github.com/repos/{repo}/commits?per_page={limit}&sha={branch}"
 CONTENTS_API = "https://api.github.com/repos/{repo}/contents/{path}?ref={rev}"
+# 分支最新提交 sha 的免配额来源：Atom 提交流是普通网页资源，
+# 不受 api.github.com「未登录 60 次/小时」的限制。
+ATOM_REV = "https://github.com/{repo}/commits/{branch}.atom"
 
 _NO_REV = object()   # 未解析过的哨兵
 
@@ -119,7 +122,13 @@ class Net:
 
     # ---------- 通道选择 ----------
     def head_rev(self):
-        """取分支最新 commit sha，只请求一次。取不到就返回 None（退回按分支名拉）。"""
+        """取分支最新 commit sha，只请求一次，不碰 api.github.com。
+
+        以前这里打 /repos/../commits，未登录每小时只有 60 次配额，
+        点几次「检查更新」就把额度烧光了，然后整个更新器报 403。
+        现在改读 GitHub 的 Atom 提交流（就是个普通网页），没有配额限制；
+        真取不到就返回 None，退回按分支名拉，行为跟以前一样。
+        """
         if self._rev is not _NO_REV:
             return self._rev
         self._rev = None
@@ -127,21 +136,16 @@ class Net:
             return None
         try:
             req = urllib.request.Request(
-                COMMITS_API.format(repo=self.repo, limit=1, branch=self.branch),
-                headers={
-                    "User-Agent": "MiniOS-Updater/1.0",
-                    "Accept": "application/vnd.github+json",
-                },
+                ATOM_REV.format(repo=self.repo, branch=self.branch),
+                headers={"User-Agent": "MiniOS-Updater/1.0"},
             )
             with urllib.request.urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read(1 << 20).decode("utf-8"))
-            sha = None
-            if isinstance(data, list) and data:
-                sha = data[0].get("sha")
-            elif isinstance(data, dict):
-                sha = data.get("sha")
-            if isinstance(sha, str) and len(sha) >= 7:
-                self._rev = sha
+                text = resp.read(1 << 20).decode("utf-8", "ignore")
+            m = re.search(r"/commit/([0-9a-f]{40})", text)
+            if not m:
+                m = re.search(r"Repository/\d+/([0-9a-f]{40})</id>", text)
+            if m:
+                self._rev = m.group(1)
         except Exception:
             pass
         return self._rev
@@ -217,35 +221,24 @@ class Installer:
         self.backup_root = os.path.join(self.root, "updates", "backup")
         self.state_path = os.path.join(self.root, "updates", "state.json")
 
-    def _allowed_name(self, name):
-        """允许下发的文件名：.py 模块 + 少量文档（CHANGELOG.md 这类）。
-        数据文件（settings.json / userdata.txt / update 状态）永远不碰。"""
-        if not isinstance(name, str) or not name.strip():
-            raise RuntimeError("清单里的文件名不合法")
-        if os.path.basename(name) != name:
-            raise RuntimeError(f"文件名不能带路径：{name}")
-        if name.startswith("_"):
-            raise RuntimeError(f"不接受下划线开头的文件：{name}")
-        if name.endswith(".py"):
-            return True
-        if name in EXTRA_FILES:
-            return True
-        raise RuntimeError(f"只允许下发 .py 或 {sorted(EXTRA_FILES)}：{name}")
-
     def _target(self, name):
-        """校验文件名并返回落盘位置。
+        """只放行程序目录下的 .py 文件：数据文件（.json/.txt）永远不碰。
 
         以前这里比对写死的小名单，一改结构（比如把 main_os 拆成几个模块）
         旧客户端就会因为「清单里有不认识的文件」整次中止。改成规则校验后，
         以后怎么拆分模块都不用再改更新器。
         """
-        self._allowed_name(name)
+        if not isinstance(name, str) or not name.strip():
+            raise RuntimeError("清单里的文件名不合法")
+        if os.path.basename(name) != name:
+            raise RuntimeError(f"文件名不能带路径：{name}")
+        if not name.endswith(".py") or name.startswith("_"):
+            raise RuntimeError(f"只允许下发 .py 文件：{name}")
         return os.path.join(self.root, name)
 
     def download_all(self, manifest, net, progress=None, rev=None):
         """先把所有文件下到 tmp，任何一个失败就整体中止（不动现有代码）。
-        rev 给定时锁定到某个 commit（回滚历史版本用）。
-        EXTRA_FILES 里的文档算可选：远端一时没有就跳过，不影响代码更新。"""
+        rev 给定时锁定到某个 commit（回滚历史版本用）。"""
         os.makedirs(self.tmp, exist_ok=True)
         files = manifest["files"]
         items = list(files.items()) if isinstance(files, dict) else [(f["name"], f) for f in files]
@@ -254,17 +247,7 @@ class Installer:
         for idx, (name, meta) in enumerate(items, start=1):
             target = self._target(name)
             part = os.path.join(self.tmp, name + ".part")
-            try:
-                data = net.get_bytes(name, rev)
-            except RuntimeError:
-                if name in EXTRA_FILES:
-                    # 文档还没上传到仓库，跳过就行，别让整次更新失败
-                    if progress:
-                        progress(idx, total, name + "（跳过）", 0)
-                    continue
-                raise
-            if os.path.exists(part):
-                os.remove(part)
+            data = net.get_bytes(name, rev)
             with open(part, "wb") as f:
                 f.write(data)
 
@@ -339,10 +322,8 @@ class Installer:
             raise RuntimeError("没有找到任何备份，无法回滚")
         restored = []
         for name in sorted(os.listdir(bdir)):
-            # 与 _target 同一套规则：备份里有什么合法文件就恢复什么
-            try:
-                self._allowed_name(name)
-            except RuntimeError:
+            # 与 _target 同一套规则：备份里有什么 .py 就恢复什么
+            if not name.endswith(".py") or name.startswith("_"):
                 continue
             src = os.path.join(bdir, name)
             if not os.path.isfile(src):
@@ -357,6 +338,100 @@ class Installer:
         except Exception:
             pass
         return restored, bdir
+
+
+# ==================== 安装后体检 ====================
+
+def health_check(root_dir, expect_version=None):
+    """换完文件先做静态体检，确认「能启动」再宣布更新成功。
+
+    真启动程序会弹窗、开窗口，不适合在更新流程里跑；但今天踩的坑
+    （main_os.py 还在 import 已经被合并掉的 apps_weather）完全可以静态查出来：
+    1. 所有 .py 能编译过
+    2. 每个 import 的模块要么在程序目录里有文件，要么标准库/三方能找得到
+    3. 主程序里的版本号和清单里的 version 对得上
+
+    返回 (ok, problems)。
+    """
+    root = os.path.abspath(root_dir)
+    problems = []
+    if not os.path.isdir(root):
+        return False, [f"程序目录不存在：{root}"]
+    names = sorted(f for f in os.listdir(root) if f.endswith(".py"))
+    if "main_os.py" not in names:
+        return False, ["程序目录里没有 main_os.py"]
+
+    for name in names:
+        path = os.path.join(root, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                src = f.read()
+        except Exception as e:
+            problems.append(f"{name} 读不出来：{e}")
+            continue
+        try:
+            compile(src, path, "exec")
+        except SyntaxError as e:
+            problems.append(f"{name} 语法错误：第 {e.lineno} 行 {e.msg}")
+            continue
+        try:
+            tree = ast.parse(src)
+        except Exception:
+            problems.append(f"{name} 解析失败")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                mods = [node.module]
+            elif isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            else:
+                continue
+            for mod in mods:
+                top = mod.split(".")[0]
+                if os.path.isfile(os.path.join(root, top + ".py")):
+                    continue
+                if os.path.isdir(os.path.join(root, top)):
+                    continue
+                try:
+                    spec = importlib.util.find_spec(top)
+                except Exception:
+                    spec = None
+                if spec is None:
+                    problems.append(f"{name} 引用了不存在的模块：{mod}")
+
+    if expect_version:
+        try:
+            got = current_version(root)
+        except Exception:
+            got = None
+        if got and ver_tuple(got) != ver_tuple(str(expect_version)):
+            problems.append(f"版本号不一致：程序里是 {got}，清单写的是 {expect_version}")
+
+    return (not problems), problems
+
+
+def safe_install(installer, downloaded, manifest, log=None):
+    """替换文件 -> 体检 -> 体检不过自动回滚。
+
+    这是为了堵住「一改更新就炸」：以前替换完就宣告成功，程序其实是坏的，
+    得等用户自己双击才发现启动不了。
+    返回 (ok, backup_dir, saved, problems)。
+    """
+    bdir, saved = installer.apply(downloaded)
+    ok, problems = health_check(installer.root, manifest.get("version"))
+    if not ok:
+        if log:
+            log("✗ 体检没通过，正在自动回滚…")
+            for p in problems[:6]:
+                log("   · " + p)
+        try:
+            installer.rollback()
+        except Exception as e:
+            if log:
+                log(f"   回滚也失败了：{e}")
+        return False, bdir, saved, problems
+    installer.write_state(manifest, bdir)
+    return True, bdir, saved, []
 
 
 # ==================== 历史版本 ====================
@@ -377,6 +452,7 @@ class History:
         self.cache_path = cache_path
         self._cache = None
         self._stamp = None
+        self._stale = ""      # 拿到的是缓存时，记一句原因（限流/断网），界面上提示
 
     # ---------- 本地缓存 ----------
     # 一次列表要打十来个 API 请求（1 次提交列表 + 每个 commit 查一次 update.json），
@@ -433,22 +509,22 @@ class History:
             raise
 
     def _manifest_at(self, sha):
-        try:
-            info = self._api(CONTENTS_API.format(repo=self.repo, path=MANIFEST_NAME, rev=sha))
-            content = info.get("content")
-            if not content:
-                return None
-            return json.loads(base64.b64decode(content).decode("utf-8-sig"))
-        except Exception:
-            return None
+        """按 commit 直接读 update.json：走 raw 直链，不消耗 API 配额。
 
-    def _py_at(self, sha):
-        try:
-            items = self._api(f"https://api.github.com/repos/{self.repo}/contents/?ref={sha}")
-            return {i["name"]: {} for i in items
-                    if i.get("type") == "file" and i["name"].endswith(".py")}
-        except Exception:
-            return {}
+        老实现用 api.github.com/contents?ref=…，一个版本列表要点十几次接口，
+        很容易撞上限流；raw 直链按 sha 取文件，内容固定、无配额。
+        """
+        url = RAW_REV.format(repo=self.repo, rev=sha, name=MANIFEST_NAME)
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(
+                    url, headers={"User-Agent": "MiniOS-Updater/1.0"})
+                with urllib.request.urlopen(req, timeout=self.net.timeout) as r:
+                    return json.loads(r.read(1 << 20).decode("utf-8-sig"))
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.5)
+        return None
 
     @staticmethod
     def _dedupe(entries):
@@ -485,8 +561,18 @@ class History:
             if cached:
                 self._cache = self._dedupe(cached)
                 return self._cache
-        commits = self._api(COMMITS_API.format(
-            repo=self.repo, limit=self.limit, branch=self.branch))
+        try:
+            commits = self._api(COMMITS_API.format(
+                repo=self.repo, limit=self.limit, branch=self.branch))
+        except Exception as e:
+            # 限流/断网时不要整屏报错：有缓存就先用缓存，只提示一句
+            cached = self._dedupe(self._read_cache() or [])
+            if cached:
+                self._stale = str(e)
+                self._cache = cached
+                return self._cache
+            raise
+        self._stale = ""
         if isinstance(commits, dict):
             commits = [commits]
         out = []
@@ -495,23 +581,18 @@ class History:
             if not sha:
                 continue
             m = self._manifest_at(sha)
-            files, notes, ver = None, [], None
-            if m and isinstance(m.get("files"), dict) and "main_os.py" in m["files"]:
-                files = m["files"]
-                ver = m.get("version")
-                notes = m.get("notes") or []
-            else:
-                files = self._py_at(sha)
-                if "main_os.py" not in files:
-                    continue          # 没有主程序的 commit 不能当版本回滚
+            if not (m and isinstance(m.get("files"), dict) and "main_os.py" in m["files"]):
+                # 没有 update.json 的 commit 连每个文件的哈希都没有，
+                # 回滚过去无法校验，不当版本点（以前还会去列目录，白烧配额）。
+                continue
             out.append({
                 "sha": sha,
                 "short": sha[:8],
                 "date": (c.get("commit", {}).get("committer", {}) or {}).get("date", ""),
                 "message": ((c.get("commit", {}) or {}).get("message") or "").splitlines()[0][:60],
-                "version": ver,
-                "files": files,
-                "notes": notes,
+                "version": m.get("version"),
+                "files": m["files"],
+                "notes": m.get("notes") or [],
             })
         out = self._dedupe(out)
         self._cache = out
@@ -524,8 +605,9 @@ class History:
         net = net or self.net
         manifest = {"version": entry.get("version") or entry["short"], "files": entry["files"]}
         got = installer.download_all(manifest, net, progress, rev=entry["sha"])
-        bdir, saved = installer.apply(got)
-        installer.write_state(manifest, bdir)
+        ok, bdir, saved, problems = safe_install(installer, got, manifest)
+        if not ok:
+            raise RuntimeError("这个版本没通过体检，已自动回滚：" + "；".join(problems[:3]))
         return bdir, saved
 
 
@@ -601,19 +683,20 @@ class UpdateWindow:
         # ---- 按钮 ----
         bar_row = tk.Frame(body, bg=Theme.BG_MAIN)
         bar_row.pack(fill=tk.X, pady=(10, 0))
-        self.check_btn = self._btn(bar_row, "检查更新", self.check, Theme.BTN_PRIMARY, 9)
-        self.check_btn.pack(side=tk.LEFT)
-        self.apply_btn = self._btn(bar_row, "下载并安装", self.apply, Theme.BTN_SUCCESS, 10)
-        self.apply_btn.pack(side=tk.LEFT, padx=8)
+        for c in range(5):
+            bar_row.grid_columnconfigure(c, weight=1, uniform="btns")
+        self.check_btn = self._btn(bar_row, "检查更新", self.check, Theme.BTN_PRIMARY)
+        self.check_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.apply_btn = self._btn(bar_row, "下载并安装", self.apply, Theme.BTN_SUCCESS)
+        self.apply_btn.grid(row=0, column=1, sticky="ew", padx=4)
         self.apply_btn.config(state=tk.DISABLED)
-        self._btn(bar_row, "回滚上一版", self.rollback, Theme.BTN_WARNING, 10).pack(side=tk.LEFT)
+        self._btn(bar_row, "回滚上一版", self.rollback, Theme.BTN_WARNING).grid(
+            row=0, column=2, sticky="ew", padx=4)
         self._btn(bar_row, "📚 历史版本",
-                  lambda: open_versions(self.main_app), Theme.BTN_PURPLE, 11).pack(side=tk.LEFT, padx=(8, 0))
-        if hasattr(self.main_app, "changelog"):
-            self._btn(bar_row, "📜 更新日志",
-                      lambda: self.main_app.changelog(), Theme.BTN_DEFAULT, 11
-                      ).pack(side=tk.LEFT, padx=(8, 0))
-        self._btn(bar_row, "关闭", lambda: win._on_close(), Theme.BTN_DANGER, 6).pack(side=tk.RIGHT)
+                  lambda: open_versions(self.main_app), Theme.BTN_PURPLE).grid(
+            row=0, column=3, sticky="ew", padx=4)
+        self._btn(bar_row, "关闭", lambda: win._on_close(), Theme.BTN_DANGER).grid(
+            row=0, column=4, sticky="ew", padx=(4, 0))
 
         tk.Label(body, text=f"源：{self.net.base.split('{')[0]}...（仓库 {self.net.repo}）",
                  font=("微软雅黑", 8), bg=Theme.BG_MAIN,
@@ -626,6 +709,9 @@ class UpdateWindow:
                         f"备份在 {state.get('backup_dir', 'updates/backup')}，重启后生效。\n")
 
         self.win.after(80, self._pump)
+        # 打开就自动查一次：新版的检查只读 Atom + update.json 直链，不烧 API 配额，
+        # 「远程版本」不必等用户先点一下才显示。
+        self.win.after(200, self.check)
 
     # ---- 小部件 ----
     def _ver_row(self, parent, label, var, color):
@@ -637,14 +723,20 @@ class UpdateWindow:
         tk.Label(row, textvariable=var, font=("Consolas", 13, "bold"),
                  bg=self.T.BG_PANEL, fg=color, anchor="w").pack(side=tk.LEFT)
 
-    def _btn(self, parent, text, cmd, color, width):
-        return tk.Button(parent, text=text, command=cmd,
-                         font=("微软雅黑", 10, "bold"),
-                         bg=color, fg="#ffffff",
-                         activebackground=self.T.BG_HOVER,
-                         activeforeground=self.T.TEXT,
-                         relief=tk.FLAT, bd=0, cursor="hand2",
-                         width=width, pady=6)
+    def _btn(self, parent, text, cmd, color, width=None):
+        # width 不写死：以前按「字符数」填 9/10，中文一个字实际占两个字符宽，
+        # 「下载并安装」就被按钮边缘切掉半截。交给 Tk 按文字自适应，再配合
+        # 外层 grid 的等权列，整排按钮一眼齐平，也不会再切字。
+        b = tk.Button(parent, text=text, command=cmd,
+                      font=("微软雅黑", 10, "bold"),
+                      bg=color, fg="#ffffff",
+                      activebackground=self.T.BG_HOVER,
+                      activeforeground=self.T.TEXT,
+                      relief=tk.FLAT, bd=0, cursor="hand2",
+                      padx=10, pady=6)
+        if width:
+            b.configure(width=width)
+        return b
 
     def _write(self, text, newline=True):
         self.log.configure(state="normal")
@@ -775,12 +867,15 @@ class UpdateWindow:
                 self._st(f"下载中 {i}/{total}")
 
             got = self.installer.download_all(self.manifest, net, progress)
-            self._st("备份旧文件…")
-            bdir, saved = self.installer.apply(got)
-            self._pg(0.95)
-            self.installer.write_state(self.manifest, bdir)
+            self._st("备份并替换…")
+            ok, bdir, saved, problems = safe_install(
+                self.installer, got, self.manifest, log=self._log)
             self._pg(1.0)
-            self._log(f"✓ 已更新到 {self.manifest.get('version')}")
+            if not ok:
+                self._st("体检失败，已回滚")
+                self._write("✗ 新版本没通过体检（启动会报错），已自动回滚到旧版本。")
+                return
+            self._log(f"✓ 已更新到 {self.manifest.get('version')}，静态体检通过")
             self._log(f"   备份：{os.path.relpath(bdir, self.root_dir)}（{len(saved)} 个文件）")
             self._log("   重启 MiniOS 后新代码生效。")
             self._st("完成，重启生效")
@@ -997,17 +1092,28 @@ def open_updater(main_app):
 
 
 def boot_notice(main_app):
-    """启动时如果检测到刚更新过，弹一条 Toast 提醒"""
+    """启动时如果检测到刚更新过：先体检，通过才宣布成功，不通过就提前警告。"""
     try:
         root_dir = os.path.dirname(os.path.abspath(__import__("main_os").__file__))
-        state = Installer(root_dir).read_state()
-        if state.get("pending_restart"):
-            text = f"已更新到 v{state.get('installed_version', '?')}，本次启动即为新版本"
-            fn = getattr(main_app, "toast", None) or getattr(main_app, "notify", None)
+        inst = Installer(root_dir)
+        state = inst.read_state()
+        if not state.get("pending_restart"):
+            return
+        fn = getattr(main_app, "toast", None) or getattr(main_app, "notify", None)
+        ver = state.get("installed_version", "?")
+        ok, problems = health_check(root_dir, ver)
+        if not ok:
             if callable(fn):
-                fn(text, icon="🔄")
-            state["pending_restart"] = False
-            with open(Installer(root_dir).state_path, "w", encoding="utf-8") as f:
-                json.dump(state, f, ensure_ascii=False, indent=2)
+                try:
+                    fn(f"v{ver} 体检没过（{problems[0]}），可在系统更新里回滚上一版",
+                       icon="⚠️", duration=7000)
+                except TypeError:
+                    fn(f"v{ver} 体检没过（{problems[0]}）", icon="⚠️")
+            return          # 保留 state，用户还能一键回滚
+        if callable(fn):
+            fn(f"已更新到 v{ver}，启动自检通过", icon="🔄")
+        state["pending_restart"] = False
+        with open(inst.state_path, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
     except Exception:
         pass

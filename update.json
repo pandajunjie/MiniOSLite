@@ -1,48 +1,53 @@
 {
-  "version": "2.4",
+  "version": "2.6",
   "notes": [
-    "新增文字解谜《写》：纯文字、纯黑白，四张纸一个伏笔"
+    "商店新增积木编程",
+    "版本升到 v2.6"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "09725ff129f3328f5ae2ed1c28781643591aa908148467db03eb20a658185415",
-      "size": 126763
+      "sha256": "d998ee3109318657e4934d772c1c90525a5c5560c8cb3d26c07167586336384a",
+      "size": 149990
     },
     "apps_basic.py": {
-      "sha256": "ab14428ec050c5f344f53152b79ea864c281ba8e1a87926723fc306792d02e19",
-      "size": 45350
+      "sha256": "d5b78a5c48a66986a8d68201e48a178dd8b6102e82bd70e5237f6f0118115aeb",
+      "size": 56061
     },
     "apps_tools.py": {
-      "sha256": "2d80a2a3b74625518dbafd63eeebc2ca146a01358904c43e167447fb805d90e5",
-      "size": 66253
+      "sha256": "f9a3e9303e4bbd9fb75454a9028bb20fe710760d73be09325244f5e17fb30129",
+      "size": 67737
     },
     "apps_web.py": {
       "sha256": "a7e832a79d1fcf22fec0ec0729d57343fe2de5be55b356742894842d40d55219",
       "size": 27562
     },
     "minios_ui.py": {
-      "sha256": "29b1d25730a754f1c27e7eed97ace035831ef1455e3576ac437f190f4672f6b8",
-      "size": 23416
+      "sha256": "43381f204cc00a537282412391b772208a0e6692551cd244ad7b1fe600e77244",
+      "size": 31298
     },
     "icons_data.py": {
       "sha256": "b17b6a79e21cd9dcfdbd5dc6deacc90c325a3a2496bb0875bdf7ae0f14a54001",
       "size": 122106
     },
     "app_store.py": {
-      "sha256": "87c273ffabc49e5474bf56c9b3d7d023b0ecfccd46c4c20f6db9a358c2246504",
-      "size": 80463
+      "sha256": "1cecd96a5452c75fe9bf3252433adbed5d40df40d87ab6533f28a5dd13b359ae",
+      "size": 81249
+    },
+    "apps_blockly.py": {
+      "sha256": "c91986c34dfffb041c8ccef930c78e684bc5cd59fc55de697b97fde34f43740c",
+      "size": 23127
     },
     "pvz.py": {
       "sha256": "78656237a0a0deec9720044e54be939eeb02ff72a5d0479b6e2f195c4df97e42",
       "size": 25005
     },
     "updater.py": {
-      "sha256": "c02b0ca01a7074cb61b167985d422f90c6df2b5dcbd26a8196a174c54e3ede3d",
-      "size": 42054
+      "sha256": "256329e15b7a7b0198c186fb604185ba2e2876340245c0df4d9b9681477ffb7f",
+      "size": 46932
     },
     "CHANGELOG.md": {
-      "sha256": "84cb18ba39ffe4cb2ce034d115a78b5c0913a68c6c67e9e964a8be51b95aa51c",
-      "size": 4813
+      "sha256": "b70812377e083d734f46aeafe09335c253eb86d21d9bd7ad4e06e2d256ac4b30",
+      "size": 10792
     }
   }
 }

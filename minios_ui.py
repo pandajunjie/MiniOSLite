@@ -13,6 +13,7 @@
 """
 import tkinter as tk
 from tkinter import font as tkfont
+from tkinter import ttk
 
 
 # ======================================================================
@@ -657,3 +658,162 @@ def toast_in(win, dy=14, steps=6):
             win.after(STEP_MS, lambda: step(i + 1))
 
     win.after(STEP_MS, step)
+
+
+# ======================================================================
+# 六、窗口尺寸适配
+# ======================================================================
+def fit_window(win, w, h, min_w=480, min_h=360):
+    """按屏幕实际大小摆放窗口：居中偏上 + 高度收窄。
+
+    1080p 开 125% 缩放时，逻辑分辨率只有 1536x864，减去任务栏后
+    可用高度约 816 —— 窗口写死 820 的话底部按钮整排被切到屏幕外
+    （设置中心就踩过这个坑）。统一走这里算，以后不再手写 geometry。
+    """
+    try:
+        win.update_idletasks()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        w = int(min(w, max(min_w, sw - 40)))
+        # 高度留出标题栏 + 任务栏的余量，别让底部按钮跑到屏幕外
+        h = int(min(h, max(min_h, sh - 144)))
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 3)
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        win.minsize(min(min_w, w), min(min_h, h))
+    except Exception:
+        pass
+    return win
+
+
+# ======================================================================
+# 七、全局视觉层（v2.6 美化）：强调条 / 统一 ttk 样式 / 圆角卡片
+# ======================================================================
+
+def accent_bar(win, color=None, height=3):
+    """每个窗口顶上一条细强调线，用 stipple 叠两层做出渐变感。
+
+    统一加在所有 register_window 出来的窗口上，视图一致，也不用逐个改布局。
+    """
+    color = color or Theme.ACCENT
+    # 用 place 而不是 pack：有些窗口内容是用 grid 铺的，混用两种布局管理器会直接报错
+    cv = tk.Canvas(win, bg=win.cget("bg"), height=height, highlightthickness=0, bd=0)
+    cv.place(x=0, y=0, relwidth=1, height=height)
+
+    def draw(_=None):
+        cv.delete("all")
+        w = cv.winfo_width()
+        if w <= 1:
+            return
+        cv.create_line(0, height / 2, w, height / 2, fill=color, width=height)
+        # 右半截淡一点，假装是渐变
+        cv.create_line(w // 2, height / 2, w, height / 2, fill=color,
+                       width=height, stipple="gray50")
+    cv.bind("<Configure>", draw)
+    return holder
+
+
+def apply_global_styles(root):
+    """把 ttk 的默认样式一次性调成暗色：滚动条、输入框、下拉框、勾选框都别再白底。"""
+    try:
+        style = ttk.Style(root)
+        style.theme_use("default")            # vista 主题下改不动颜色
+    except Exception:
+        return
+
+    def safe(fn):
+        try:
+            fn()
+        except Exception:
+            pass
+
+    # Treeview（进程管理器等处）
+    safe(lambda: style.configure("Treeview",
+                                 background=Theme.BG_PANEL, fieldbackground=Theme.BG_PANEL,
+                                 foreground=Theme.TEXT, font=("微软雅黑", 10),
+                                 rowheight=28, borderwidth=0))
+    safe(lambda: style.configure("Treeview.Heading",
+                                 background=Theme.BG_CARD, foreground=Theme.ACCENT,
+                                 font=("微软雅黑", 10, "bold"), borderwidth=0, relief="flat"))
+    safe(lambda: style.map("Treeview",
+                           background=[("selected", Theme.BG_HOVER)],
+                           foreground=[("selected", Theme.TEXT)]))
+    # 自定义名（老代码一直在用）
+    safe(lambda: style.configure("Custom.Treeview",
+                                 background=Theme.BG_PANEL, fieldbackground=Theme.BG_PANEL,
+                                 foreground=Theme.TEXT, font=("微软雅黑", 10), rowheight=28))
+    safe(lambda: style.configure("Custom.Treeview.Heading",
+                                 background=Theme.BG_CARD, foreground=Theme.TEXT,
+                                 font=("微软雅黑", 10, "bold")))
+    safe(lambda: style.map("Custom.Treeview",
+                           background=[("selected", Theme.BG_HOVER)],
+                           foreground=[("selected", Theme.TEXT)]))
+
+    # 细滚动条：去掉两端箭头，只留一条会滑的深色条
+    safe(lambda: style.layout("TScrollbar", [
+        ("Vertical.Scrollbar.trough", {"children": [
+            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})], "sticky": "ns"})]))
+    safe(lambda: style.configure("TScrollbar", background=Theme.BG_CARD,
+                                 troughcolor=Theme.BG_MAIN, bordercolor=Theme.BG_MAIN,
+                                 arrowcolor=Theme.TEXT_DIM, gripcount=0, width=8))
+    safe(lambda: style.map("TScrollbar", background=[("active", Theme.BG_HOVER)]))
+
+    # 输入类控件
+    safe(lambda: style.configure("TEntry", fieldbackground=Theme.BG_PANEL,
+                                 foreground=Theme.TEXT, insertcolor=Theme.ACCENT,
+                                 bordercolor=Theme.BORDER, lightcolor=Theme.BORDER,
+                                 darkcolor=Theme.BORDER, padding=4))
+    safe(lambda: style.configure("TCombobox", fieldbackground=Theme.BG_PANEL,
+                                 background=Theme.BG_CARD, foreground=Theme.TEXT,
+                                 arrowcolor=Theme.ACCENT, bordercolor=Theme.BORDER))
+    safe(lambda: style.map("TCombobox",
+                           fieldbackground=[("readonly", Theme.BG_PANEL)],
+                           foreground=[("readonly", Theme.TEXT)]))
+    safe(lambda: style.configure("TCheckbutton", background=Theme.BG_MAIN,
+                                 foreground=Theme.TEXT, focuscolor=Theme.ACCENT))
+    safe(lambda: style.configure("TRadiobutton", background=Theme.BG_MAIN,
+                                 foreground=Theme.TEXT, focuscolor=Theme.ACCENT))
+    safe(lambda: style.configure("TScale", background=Theme.BG_MAIN,
+                                 troughcolor=Theme.BG_CARD, bordercolor=Theme.BG_MAIN))
+    safe(lambda: style.configure("TNotebook", background=Theme.BG_MAIN,
+                                 bordercolor=Theme.BORDER))
+    safe(lambda: style.configure("TNotebook.Tab", background=Theme.BG_PANEL,
+                                 foreground=Theme.TEXT_DIM, padding=(12, 5)))
+    safe(lambda: style.map("TNotebook.Tab",
+                           background=[("selected", Theme.BG_CARD)],
+                           foreground=[("selected", Theme.ACCENT)]))
+
+
+def card(parent, bg=None, radius=14, pad=12, border=None):
+    """圆角卡片容器：Canvas 画底，内容放在里面，返回 (holder, inner)。
+
+    tkinter 没有真正的圆角 Frame，只好 Canvas 打底 + create_window 塞内容。
+    """
+    bg = bg or Theme.BG_CARD
+    holder = tk.Frame(parent, bg=parent.cget("bg"))
+    cv = tk.Canvas(holder, bg=parent.cget("bg"), highlightthickness=0)
+    cv.pack(fill=tk.BOTH, expand=True)
+    inner = tk.Frame(cv, bg=bg)
+    win_id = cv.create_window(pad, pad, window=inner, anchor="nw")
+
+    def redraw(_=None):
+        cv.delete("bgshape")
+        w, h = cv.winfo_width(), cv.winfo_height()
+        if w <= 1:
+            return
+        draw_round_rect(cv, 0, 0, w, h, radius, fill=bg,
+                        outline=border or shade(bg, 14), tags="bgshape")
+        cv.tag_lower("bgshape")
+        cv.itemconfigure(win_id, width=max(1, w - pad * 2), height=max(1, h - pad * 2))
+    cv.bind("<Configure>", redraw)
+    return holder, inner
+
+
+def section_title(parent, text, color=None):
+    """小标题：左侧一道强调短竖线 + 标题，统一各窗口的分区观感"""
+    color = color or Theme.ACCENT
+    row = tk.Frame(parent, bg=parent.cget("bg"))
+    bar = tk.Frame(row, bg=color, width=3, height=14)
+    bar.pack(side=tk.LEFT)
+    tk.Label(row, text=text, font=("微软雅黑", 10, "bold"),
+             bg=parent.cget("bg"), fg=Theme.TEXT).pack(side=tk.LEFT, padx=(6, 0))
+    return row

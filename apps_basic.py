@@ -7,11 +7,84 @@
 import os
 import re
 import random
+import ctypes
+import shutil
 import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, scrolledtext, colorchooser, filedialog
 
-from minios_ui import Theme, HoverButton
+from minios_ui import Theme, HoverButton, fit_window, draw_round_rect, shade
+
+
+# ---- 性能采样：纯标准库，Windows 走 ctypes 调系统 API，其它平台自动降级 ----
+
+_IS_WIN = os.name == "nt"
+_last_cpu = [None, None]          # 上次的 (idle, total) 计数，用来算两次之间的占用
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def _cpu_percent():
+    """两次 GetSystemTimes 的差值算 CPU 占用；第一次没有基准，返回 None。"""
+    if not _IS_WIN:
+        return None
+    idle, kernel, user = (ctypes.c_ulonglong(), ctypes.c_ulonglong(), ctypes.c_ulonglong())
+    if not ctypes.windll.kernel32.GetSystemTimes(
+            ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    i, t = idle.value, kernel.value + user.value      # kernel 时间已含 idle
+    pi, pt = _last_cpu[0], _last_cpu[1]
+    _last_cpu[0], _last_cpu[1] = i, t
+    if pt is None:
+        return None
+    di, dt = i - pi, t - pt
+    if dt <= 0:
+        return None
+    return max(0.0, min(100.0, 100.0 * (1.0 - di / dt)))
+
+
+def _mem_usage():
+    if not _IS_WIN:
+        return None
+    m = _MEMORYSTATUSEX()
+    m.dwLength = ctypes.sizeof(m)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+        return None
+    return m.ullTotalPhys, m.ullAvailPhys
+
+
+def sys_metrics():
+    """采一次系统负载：CPU % / 内存 % 与已用总量 / 当前盘剩余空间。"""
+    out = {"cpu": None, "mem_pct": 0.0, "mem_used": 0.0, "mem_total": 0.0,
+           "disk": "", "disk_free": 0.0, "disk_pct": 0.0}
+    out["cpu"] = _cpu_percent()
+    mem = _mem_usage()
+    if mem:
+        total, avail = mem[0], mem[1]
+        out["mem_total"] = total / 1024 ** 3
+        out["mem_used"] = (total - avail) / 1024 ** 3
+        out["mem_pct"] = 100.0 * (total - avail) / total if total else 0.0
+    try:
+        root_dir = os.path.abspath(os.sep)
+        du = shutil.disk_usage(root_dir)
+        out["disk"] = os.path.splitdrive(root_dir)[0] or "/"
+        out["disk_free"] = du.free / 1024 ** 3
+        out["disk_pct"] = 100.0 * du.used / du.total if du.total else 0.0
+    except Exception:
+        pass
+    return out
 
 
 class AppMixin:
@@ -917,76 +990,241 @@ class AppMixin:
         refresh()
 
     def task_manager(self):
-        """📊 进程管理器"""
+        """📊 任务管理器：性能面板 + 窗口列表"""
         win = self.register_window(tk.Toplevel())
         win.title("📊 任务管理器")
-        win.geometry("500x400")
+        fit_window(win, 600, 660)
         win.configure(bg=Theme.BG_MAIN)
 
         # 顶部标题
         header = tk.Frame(win, bg=Theme.BG_CARD, height=50)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="📊 运行中的进程 / 窗口", font=("微软雅黑", 12, "bold"),
-                 bg=Theme.BG_CARD, fg=Theme.ACCENT).pack(side=tk.LEFT, padx=15, pady=15)
+        tk.Label(header, text="📊 任务管理器", font=("微软雅黑", 12, "bold"),
+                 bg=Theme.BG_CARD, fg=Theme.ACCENT).pack(side=tk.LEFT, padx=15)
+        tk.Label(header, text="性能 · 进程", font=("微软雅黑", 8),
+                 bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.LEFT, pady=(4, 0))
+        count_var = tk.StringVar(value="窗口 -- 个")
+        tk.Label(header, textvariable=count_var, font=("微软雅黑", 9),
+                 bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=15)
 
-        # 列表框架
+        # ---------------- 性能面板 ----------------
+        perf = tk.Frame(win, bg=Theme.BG_MAIN)
+        perf.pack(fill=tk.X, padx=12, pady=(10, 0))
+
+        stats = tk.Frame(perf, bg=Theme.BG_MAIN)
+        stats.pack(fill=tk.X)
+
+        CARD_BG = Theme.BG_CARD
+
+        def stat_card(parent, title, color):
+            """一块圆角卡片：左侧色条 + 标题 + 大数字 + 说明 + 底部进度条"""
+            c = tk.Canvas(parent, bg=Theme.BG_MAIN, highlightthickness=0, height=96, width=150)
+            c.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
+            st = {"v": "--", "sub": "正在采样…", "pct": 0.0}
+
+            def redraw(*_):
+                c.delete("all")
+                w, h = c.winfo_width(), c.winfo_height()
+                if w <= 1:
+                    return
+                draw_round_rect(c, 1, 1, w - 1, h - 1, 14,
+                                fill=CARD_BG, outline=shade(CARD_BG, 16))
+                draw_round_rect(c, 15, 15, 19, 45, 2, fill=color)      # 左侧色条
+                c.create_text(29, 20, text=title, anchor="w",
+                              fill=Theme.TEXT_DIM, font=("微软雅黑", 9))
+                c.create_text(27, 32, text=st["v"], anchor="nw",
+                              fill=color, font=("微软雅黑", 16, "bold"))
+                c.create_text(27, 62, text=st["sub"], anchor="nw",
+                              fill=Theme.TEXT_DIM, font=("微软雅黑", 8))
+                bx1, bx2, by = 27, w - 16, h - 12                  # 底部细进度条
+                draw_round_rect(c, bx1, by, bx2, by + 5, 2, fill=shade(CARD_BG, -18))
+                fw = (bx2 - bx1) * max(0.0, min(100.0, st["pct"])) / 100.0
+                if fw > 4:
+                    draw_round_rect(c, bx1, by, bx1 + fw, by + 5, 2, fill=color)
+
+            c.bind("<Configure>", redraw)
+
+            def update(v, sub, pct):
+                st["v"], st["sub"], st["pct"] = v, sub, pct
+                redraw()
+
+            return update
+
+        upd_cpu = stat_card(stats, "CPU 占用", Theme.ACCENT)
+        upd_mem = stat_card(stats, "内存占用", "#9b59b6")
+        upd_disk = stat_card(stats, "磁盘可用", Theme.GOLD)
+
+        # ---- 曲线卡片：圆角底 + 面积填充 + 最新点高亮 ----
+        chart = tk.Canvas(perf, bg=Theme.BG_MAIN, highlightthickness=0, height=104, width=560)
+        chart.pack(fill=tk.X, pady=(10, 0))
+
+        chart.bind("<Configure>", lambda e: draw_graph())
+
+        LEG = 74    # 左侧留给刻度，右边留空
+        HIST = 60
+        cpu_hist, mem_hist = [], []
+
+        def draw_graph():
+            chart.delete("all")
+            w_, h_ = chart.winfo_width(), chart.winfo_height()
+            if w_ <= 1:
+                return
+            top, bottom = 10, h_ - 18
+            draw_round_rect(chart, 1, 1, w_ - 1, h_ - 1, 14,
+                            fill=CARD_BG, outline=shade(CARD_BG, 16))
+            gx1, gx2 = LEG, w_ - 14
+            for pct in (25, 50, 75):
+                y = bottom - (bottom - top) * pct / 100.0
+                chart.create_line(gx1, y, gx2, y, fill=shade(CARD_BG, -12), dash=(2, 4))
+                chart.create_text(gx1 - 10, y, text=str(pct), anchor="e",
+                                  fill=Theme.TEXT_DIM, font=("微软雅黑", 7))
+            chart.create_line(gx1, bottom, gx2, bottom, fill=shade(CARD_BG, -20))
+
+            span = gx2 - gx1
+            step = span / float(HIST - 1)
+
+            def curve(hist, color, stipple):
+                if len(hist) < 2:
+                    return
+                xs = [gx1 + i * step for i in range(len(hist))]
+                ys = [bottom - (bottom - top) * min(100.0, v) / 100.0 for v in hist]
+                pts = []
+                for x, y in zip(xs, ys):
+                    pts += [x, y]
+                # 面积填充：tkinter 没有 alpha，用 stipple 做出半透明感
+                chart.create_polygon(pts + [xs[-1], bottom, xs[0], bottom],
+                                     fill=color, outline="", stipple=stipple)
+                chart.create_line(*pts, fill=color, width=2, smooth=True)
+                chart.create_oval(xs[-1] - 3, ys[-1] - 3, xs[-1] + 3, ys[-1] + 3,
+                                  fill=color, outline=shade(color, 40))
+
+            curve(cpu_hist, Theme.ACCENT, "gray25")
+            curve(mem_hist, "#9b59b6", "gray25")
+
+            # 底部图例
+            chart.create_text(gx1, h_ - 8, text="● CPU", anchor="w",
+                              fill=Theme.ACCENT, font=("微软雅黑", 8))
+            chart.create_text(gx1 + 56, h_ - 8, text="● 内存", anchor="w",
+                              fill="#9b59b6", font=("微软雅黑", 8))
+            chart.create_text(gx2, h_ - 8, text="最近 60 秒 · 每秒采样", anchor="e",
+                              fill=Theme.TEXT_DIM, font=("微软雅黑", 8))
+
+        def tick():
+            try:
+                if not win.winfo_exists():
+                    return
+                m = sys_metrics()
+                cpu = m["cpu"]
+                if cpu is None:
+                    upd_cpu("--", "首次采样，下一秒出数", cpu_hist[-1] if cpu_hist else 0.0)
+                    cpu_plot = cpu_hist[-1] if cpu_hist else 0.0
+                else:
+                    upd_cpu(f"{cpu:.0f}%", f"{os.cpu_count() or 0} 个逻辑核心", cpu)
+                    cpu_plot = cpu
+                cpu_hist.append(cpu_plot)
+                mem_hist.append(m["mem_pct"])
+                del cpu_hist[:-HIST], mem_hist[:-HIST]
+
+                if m["mem_total"]:
+                    upd_mem(f"{m['mem_pct']:.0f}%",
+                            f"{m['mem_used']:.1f} / {m['mem_total']:.1f} GB",
+                            m["mem_pct"])
+                if m["disk"]:
+                    upd_disk(f"{m['disk_free']:.1f} GB",
+                             f"{m['disk']} 已用 {m['disk_pct']:.0f}%",
+                             m["disk_pct"])
+                draw_graph()
+                win.after(1000, tick)
+            except Exception:
+                pass
+
+        win.after(300, tick)
+
+        # ---------------- 窗口列表 ----------------
+        list_head = tk.Frame(win, bg=Theme.BG_MAIN)
+        list_head.pack(fill=tk.X, padx=14, pady=(10, 0))
+        tk.Label(list_head, text="运行中的窗口", font=("微软雅黑", 9, "bold"),
+                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
+        tk.Label(list_head, text="双击可直接结束", font=("微软雅黑", 8),
+                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT)
+
         list_frame = tk.Frame(win, bg=Theme.BG_PANEL)
-        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(4, 8))
 
         columns = ("win_id", "title")
-        tree = ttk.Treeview(list_frame, columns=columns, show="headings", style="Custom.Treeview")
-        tree.heading("win_id", text="进程 ID (Win ID)")
+        tree = ttk.Treeview(list_frame, columns=columns, show="headings",
+                            style="Custom.Treeview", height=5)
+        tree.heading("win_id", text="窗口 ID")
         tree.heading("title", text="窗口名称 / 应用名")
-        tree.column("win_id", width=120, anchor="center")
-        tree.column("title", width=300, anchor="w")
+        tree.column("win_id", width=100, anchor="center")
+        tree.column("title", width=440, anchor="w")
 
-        # 配置滚动条
         vsb = ttk.Scrollbar(list_frame, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=vsb.set)
         tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         vsb.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # 核心：扫描所有窗口
         def scan_windows():
+            """重扫一遍 self._open_windows，列表和窗口计数一起更新。"""
+            sel = set(tree.selection())
             for item in tree.get_children():
                 tree.delete(item)
-
-            # 我们系统里有一个 self._open_windows 集合专门记录所有打开的窗口
+            n = 0
             for w in list(self._open_windows):
                 if w.winfo_exists():
-                    # 如果窗口最小化了，标题可能为空，给个默认名
                     title = w.title() if w.title() else "未命名窗口"
-                    # 系统主窗口不杀
-                    if title != self.SYS_NAME:
-                        tree.insert("", "end", values=(str(w.winfo_id()), title), iid=str(w.winfo_id()))
+                    if title != self.SYS_NAME and w is not win:   # 主窗口和它自己不列
+                        wid = w.winfo_id()
+                        tree.insert("", "end", values=(str(wid), title), iid=str(wid))
+                        n += 1
+            for iid in sel:
+                if tree.exists(iid):
+                    tree.selection_add(iid)
+            count_var.set(f"窗口 {n} 个")
 
         def kill_process():
             sel = tree.selection()
-            if not sel: return
+            if not sel:
+                status.set("先在列表里选中一个窗口")
+                return
             win_id = int(sel[0])
-
-            if messagebox.askyesno("结束进程", "确定要强制关闭这个窗口吗？未保存的数据会丢失！", parent=win):
-                for w in list(self._open_windows):
-                    if w.winfo_exists() and w.winfo_id() == win_id:
-                        # 走正规关闭流程：取消定时器 → 移出列表 → 销毁
-                        try:
-                            handler = getattr(w, "_on_close", None)
-                            if handler:
-                                handler()
-                            else:
-                                w.destroy()
-                        except Exception:
-                            pass
-                        self._open_windows.discard(w)
-                        break
+            target = None
+            for w in list(self._open_windows):
+                if w.winfo_exists() and w.winfo_id() == win_id:
+                    target = w
+                    break
+            if target is None:
+                status.set("这个窗口已经不在了，列表已刷新")
+                scan_windows()
+                return
+            title = target.title() or "未命名窗口"
+            if not messagebox.askyesno("结束进程",
+                                       f"确定要结束「{title}」吗？\n未保存的内容会丢。",
+                                       parent=win):
+                status.set(f"已取消，没动「{title}」")
+                return
+            try:
+                handler = getattr(target, "_on_close", None)
+                if handler:
+                    handler()               # 走正规关闭：先取消定时器再销毁
+                else:
+                    target.destroy()
+            except Exception:
+                pass
+            self._open_windows.discard(target)
+            status.set(f"已结束「{title}」")
             scan_windows()
 
         # 底部按钮
         bottom = tk.Frame(win, bg=Theme.BG_MAIN)
-        bottom.pack(fill=tk.X, padx=10, pady=(0, 10))
+        bottom.pack(fill=tk.X, padx=10, pady=(0, 8))
+        HoverButton(bottom, "🔄 刷新列表", scan_windows, Theme.BTN_PRIMARY).pack(side=tk.LEFT, padx=4)
+        HoverButton(bottom, "🛑 结束进程", kill_process, Theme.BTN_DANGER).pack(side=tk.LEFT, padx=4)
 
-        HoverButton(bottom, "🔄 刷新列表", scan_windows, Theme.BTN_PRIMARY).pack(side=tk.LEFT, padx=5)
-        HoverButton(bottom, "🛑 结束进程", kill_process, Theme.BTN_DANGER).pack(side=tk.LEFT, padx=5)
+        status = tk.StringVar(value="选中一个窗口，点「结束进程」把它关掉")
+        tk.Label(win, textvariable=status, font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, padx=14, pady=(0, 4))
 
+        tree.bind("<Double-Button-1>", lambda e: kill_process())
         scan_windows()
