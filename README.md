@@ -1,6 +1,6 @@
 # MiniOS Lite
 
-[![Stars](https://img.shields.io/github/stars/pandajunjie/MiniOS?style=social)](https://github.com/pandajunjie/MiniOS/stargazers)
+[![Stars](https://img.shields.io/github/stars/pandajunjie/MiniOSLite?style=social)](https://github.com/pandajunjie/MiniOSLite/stargazers)
 ![Python](https://img.shields.io/badge/python-3.14-blue)
 ![GUI](https://img.shields.io/badge/GUI-tkinter-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -47,7 +47,7 @@
 需要 **Python 3.10+**（开发环境是 3.14），只用标准库，没有第三方依赖。
 
 ```bash
-git clone https://github.com/pandajunjie/MiniOS.git
+git clone https://github.com/pandajunjie/MiniOSLite.git
 cd MiniOS
 python main_os.py
 ```
