@@ -5,6 +5,20 @@ import random
 import tkinter as tk
 from tkinter import messagebox
 
+# 积木编程是独立模块，缺失时商店里仍然能看到卡片，只是点了会提示
+try:
+    from apps_blockly import open_blockly as _open_blockly_app
+except Exception:
+    _open_blockly_app = None
+
+
+def _launch_blockly(main_app):
+    if _open_blockly_app is None:
+        messagebox.showinfo("无法启动", "缺少 apps_blockly.py，请在商店里重新更新或手动放回该文件。")
+        return
+    _open_blockly_app(main_app)
+
+
 # 导入主系统主题（备用）
 try:
     from main_os import Theme
@@ -135,6 +149,12 @@ APP_REGISTRY = {
         "desc": "双人对战三连棋，先连成一线者获胜。",
         "author": "游戏开发部", "version": "v1.0",
         "launcher": "TICTACTOE"
+    },
+    "tool_blockly": {
+        "icon": "🧩", "name": "积木编程",
+        "desc": "用积木拼程序：让海龟前进、转弯、循环、记变量，一键生成 Python 代码。内置解释器，不执行任何外部代码。",
+        "author": "系统内置", "version": "v1.0",
+        "launcher": _launch_blockly
     },
 }
 
