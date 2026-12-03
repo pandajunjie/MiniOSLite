@@ -48,7 +48,7 @@
 
 ```bash
 git clone https://github.com/pandajunjie/MiniOSLite.git
-cd MiniOS
+cd MiniOSLite
 python main_os.py
 ```
 
