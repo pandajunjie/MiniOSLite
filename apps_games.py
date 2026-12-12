@@ -140,11 +140,30 @@ BOX_SPAWN_MIN, BOX_SPAWN_MAX = 30.0, 46.0
 BOX_LIFE = 30.0
 
 # ---------- 三个人机邻居 ----------
+# 邻居房间里炮台摆的位置：挑最靠门的四格，看起来才像在守门
+VIEW_GUN_SLOTS = sorted(range(len(SLOTS)),
+                        key=lambda i: (-SLOTS[i][0],
+                                       abs(SLOTS[i][1] - DOOR_Y)))[:4]
+
 AI_NAMES = [("阿强", "#ff9f6e"), ("小美", "#9fe6ff"), ("老王", "#c0a6ff")]
 AI_START_COINS = 140.0
-AI_SLEEP_MULT = 1.8          # 人机默认“躺着”，产金比自己起床高
-AI_THINK_MIN, AI_THINK_MAX = 3.0, 5.4
-AI_GUN_DPS = 4.0             # 人机每级炮台的每秒伤害（比玩家的炮弱）
+AI_SLEEP_MULT = 2.4          # 人机默认“躺着”，产金比自己起床高
+AI_THINK_MIN, AI_THINK_MAX = 2.2, 3.6
+AI_GUN_DPS = 5.2             # 人机每级炮台的每秒伤害（比玩家的炮弱）
+AI_MAX_GUNS = 4              # 人机最多摆几台炮
+AI_BED_REGEN = 0.012         # 人机床每秒自回 1.2% 上限，别一晚上被打穿
+
+# 通关目标：守住这么多夜算赢，之后可以继续无尽（每次 +5 夜）
+WIN_NIGHT = 8
+
+# 炮台每 5 级换一次外观
+GUN_TIER_COLORS = ["#00d4ff", "#7cf3ff", "#ffd24a", "#ff9f6e", "#ff6ad5"]
+GUN_TIER_NAMES = ["单管", "双管", "三联", "四联", "星环"]
+
+
+def gun_tier(lv):
+    """Lv1~4 单管，Lv5 双管，Lv10 三联，Lv15 四联，Lv20 星环"""
+    return max(0, min(len(GUN_TIER_NAMES) - 1, max(1, int(lv)) // 5))
 
 
 class DormGame:
@@ -172,6 +191,9 @@ class DormGame:
         self.spawn_cd = 0.0
         self.spawn_plan = []
         self.kills = 0
+        self.won = False               # 通关标记
+        self.win_night = WIN_NIGHT     # 通关要守到第几夜
+        self.view = 0                  # 0 = 自己房间，1~3 = 看邻居家
         self.flash = 0.0
         self.t = 0.0                   # 累计时间，给抖动/浮动动画用
         self.night_t = 0.0             # 这一夜打了多久（给鬼暴怒用）
@@ -198,6 +220,7 @@ class DormGame:
                 "bed_lv": 1, "bed_hp": float(BED_HP),
                 "door_lv": 1, "door_hp": float(DOOR_HP),
                 "guns": [],                # 每台炮台的等级
+                "mines": 0,                # 人机的矿场数量
                 "think": self.rng.uniform(1.5, 4.0),
                 "hit": 0.0, "msg": "在铺床单",
             })
@@ -293,27 +316,21 @@ class DormGame:
         return out
 
     def _ai_act(self, room):
-        """人机攒够钱就花：先补门，再升门/升床，然后添炮台"""
+        """人机攒够钱就花：先保门，再稳经济，最后才是火力"""
         if not room["alive"]:
             return
-        # 1. 门破了先补
+        night = max(1, self.night)
+        dmax = self.ai_door_max(room)
+
+        # 1. 门破了先补，别等鬼进屋
         if room["door_hp"] <= 0 and room["coins"] >= DOOR_REBUILD_COST:
             room["coins"] -= DOOR_REBUILD_COST
-            room["door_hp"] = float(self.ai_door_max(room))
+            room["door_hp"] = float(dmax)
             room["msg"] = "门被打烂了，重新装了一扇"
             return
-        # 2. 门修一下（掉太多血才修，别浪费）
-        if (room["door_hp"] > 0
-                and room["door_hp"] < self.ai_door_max(room) * 0.55):
-            cost = int(DOOR_REPAIR_COST * room["door_lv"])
-            if room["coins"] >= cost:
-                room["coins"] -= cost
-                room["door_hp"] = min(self.ai_door_max(room),
-                                      room["door_hp"] + self.ai_door_max(room) * DOOR_REPAIR_RATE)
-                room["msg"] = "在修门"
-                return
-        # 3. 升门 / 升床
-        if room["door_lv"] < MAX_DOOR_LV:
+        # 2. 门等级追着夜数涨：至少 Lv(1 + 夜数/2)。升门顺便回满血，优先干这个
+        want_door = min(MAX_DOOR_LV, 1 + night // 2)
+        if room["door_lv"] < want_door:
             cost = self.ai_door_cost(room)
             if room["coins"] >= cost:
                 room["coins"] -= cost
@@ -321,7 +338,16 @@ class DormGame:
                 room["door_hp"] = float(self.ai_door_max(room))
                 room["msg"] = f"门升到 Lv{room['door_lv']}"
                 return
-        if room["bed_lv"] < MAX_BED_LV:
+        # 3. 门掉到 62% 以下就修，别拖到破
+        if room["door_hp"] > 0 and room["door_hp"] < dmax * 0.62:
+            cost = int(DOOR_REPAIR_COST * room["door_lv"])
+            if room["coins"] >= cost:
+                room["coins"] -= cost
+                room["door_hp"] = min(dmax, room["door_hp"] + dmax * DOOR_REPAIR_RATE)
+                room["msg"] = "在修门"
+                return
+        # 4. 床落后门两级就先补经济
+        if room["bed_lv"] + 2 <= room["door_lv"] and room["bed_lv"] < MAX_BED_LV:
             cost = self.ai_bed_cost(room)
             if room["coins"] >= cost:
                 room["coins"] -= cost
@@ -329,12 +355,14 @@ class DormGame:
                 room["bed_hp"] = self.ai_bed_max(room)
                 room["msg"] = f"床升到 Lv{room['bed_lv']}"
                 return
-        # 4. 添炮台 / 升炮台
-        if len(room["guns"]) < 3 and room["coins"] >= FURN["gun"]["cost"]:
-            room["coins"] -= FURN["gun"]["cost"]
-            room["guns"].append(1)
-            room["msg"] = "装了一台炮台"
-            return
+        # 5. 火力：先凑两台，再挑等级最低的升
+        want_guns = min(AI_MAX_GUNS, 2 + night // 3)
+        if len(room["guns"]) < want_guns:
+            if room["coins"] >= FURN["gun"]["cost"]:
+                room["coins"] -= FURN["gun"]["cost"]
+                room["guns"].append(1)
+                room["msg"] = "装了一台炮台"
+                return
         if room["guns"]:
             i = min(range(len(room["guns"])), key=lambda k: room["guns"][k])
             cost = int(FURN["gun"]["cost"] * 0.7) * room["guns"][i]
@@ -343,13 +371,40 @@ class DormGame:
                 room["guns"][i] += 1
                 room["msg"] = f"炮台升到 Lv{room['guns'][i]}"
                 return
+        # 6. 余钱造矿场，慢慢滚雪球
+        if room["mines"] < 3 and room["coins"] >= MINE_COST * 1.6:
+            room["coins"] -= MINE_COST
+            room["mines"] += 1
+            room["msg"] = "挖了一座矿场"
+            return
+        # 7. 还闲就升床
+        if room["bed_lv"] < MAX_BED_LV:
+            cost = self.ai_bed_cost(room)
+            if room["coins"] >= cost:
+                room["coins"] -= cost
+                room["bed_lv"] += 1
+                room["bed_hp"] = self.ai_bed_max(room)
+                room["msg"] = f"床升到 Lv{room['bed_lv']}"
+                return
         room["msg"] = "在数金币"
+
+    def _drop_dead_view(self):
+        if not self.view:
+            return
+        # 正在看的那家没了，或者自己家门破了，都赶紧切回自己家
+        if not self.ai[self.view - 1]["alive"] or self.door_hp <= 0:
+            self.view = 0
 
     def _update_ai(self, dt):
         for room in self.ai:
             if not room["alive"]:
                 continue
-            room["coins"] += self.ai_income(room) * dt
+            room["coins"] += (self.ai_income(room)
+                              + room["mines"] * MINE_INCOME * 1.15) * dt
+            # 人机床也会慢慢修，不然被打一次就永远半血
+            bmax = self.ai_bed_max(room)
+            if room["bed_hp"] < bmax:
+                room["bed_hp"] = min(bmax, room["bed_hp"] + bmax * AI_BED_REGEN * dt)
             if room["hit"] > 0:
                 room["hit"] = max(0.0, room["hit"] - dt)
             room["think"] -= dt
@@ -525,7 +580,7 @@ class DormGame:
         return best
 
     def build_furn(self, idx, kind):
-        if self.phase == "over":
+        if self.phase in ("over", "win"):
             return False, "已经结束了"
         if not (0 <= idx < len(SLOTS)):
             return False, "位子不对"
@@ -584,7 +639,7 @@ class DormGame:
         return ("small", "small", "fast", "small", "big")[(n - 1) % 5]
 
     def start_night(self):
-        if self.phase == "over":
+        if self.phase in ("over", "win"):
             return
         self.phase = "fight"
         self.night += 1
@@ -648,7 +703,7 @@ class DormGame:
 
     # ==================== 一步 ====================
     def step(self, dt):
-        if self.phase == "over":
+        if self.phase in ("over", "win"):
             return
         dt = max(0.0, min(0.2, dt))
         self.t += dt
@@ -668,6 +723,7 @@ class DormGame:
         self.lightning += self.bolt_rate * dt     # 游戏机准备阶段也在转
         self._update_mines(dt)
         self._update_ai(dt)
+        self._drop_dead_view()
         self._update_pickups(dt)
         if self.flash > 0:
             self.flash = max(0.0, self.flash - dt)
@@ -721,10 +777,27 @@ class DormGame:
             return
 
         if self.spawn_left == 0 and not self.ghosts:
+            if self.night >= self.win_night and not self.won:
+                self.phase = "win"
+                self.won = True
+                self.msg = f"守住了第 {self.night} 夜，通关！"
+                self.events.append({"type": "win"})
+                return
             self.phase = "prep"
             self.timer = float(max(9.0, PREP_TIME - 2 * self.night))
             self.coins += CLEAR_BONUS + 3 * self.night
             self.msg = f"第 {self.night} 夜守住了！下一波 {int(self.timer)} 秒后"
+
+    def continue_endless(self):
+        """通关之后继续玩：目标再往后推 5 夜"""
+        if self.phase != "win":
+            return False, f"还没通关，先守住第 {self.win_night} 夜"
+        self.win_night += 5
+        self.won = False               # 下一段里程碑还能再触发一次通关
+        self.phase = "prep"
+        self.timer = float(PREP_TIME)
+        self.msg = f"继续冲：再守 5 夜，目标第 {self.win_night} 夜"
+        return True, self.msg
 
     def rage_mult(self):
         """一夜拖太久，鬼会越来越凶"""
@@ -786,10 +859,18 @@ class DormGame:
             gh["stun"] = 0.0
             return
 
-        dps = sum(AI_GUN_DPS * lv for lv in room["guns"])
+        dps = sum(AI_GUN_DPS * lv * (1 + 0.18 * gun_tier(lv)) for lv in room["guns"])
         if dps > 0:
             gh["hp"] -= dps * dt
 
+        # 门快破了，人机自己也会掏钱修（不再傻等「思考」那一下）
+        if room["door_hp"] > 0 and room["door_hp"] < self.ai_door_max(room) * 0.25:
+            cost = int(DOOR_REPAIR_COST * room["door_lv"])
+            if room["coins"] >= cost:
+                room["coins"] -= cost
+                room["door_hp"] = min(self.ai_door_max(room),
+                                      room["door_hp"] + self.ai_door_max(room) * DOOR_REPAIR_RATE)
+                room["msg"] = "边打边修门"
         if room["door_hp"] > 0:
             room["door_hp"] -= gh["atk"] * rage * dt
             room["hit"] = 0.15
@@ -873,7 +954,8 @@ class DormGame:
                     "spd": 430.0, "dmg": dmg, "uid": nearest["uid"],
                     "lv": b["lv"],
                     "aoe": bool(spec["aoe"]), "radius": 42.0,
-                    "color": "#ffe066" if spec["aoe"] else "#7ef0ff",
+                    "color": ("#ffe066" if spec["aoe"]
+                              else GUN_TIER_COLORS[gun_tier(b["lv"])]),
                 })
             b["cd"] = spec["cd"]
 
@@ -1161,25 +1243,69 @@ def draw_door(cv, game):
                        font=(UI_FONT, 8, "bold"), fill="#e94560")
 
 
+def draw_gun(cv, sx, sy, lv, t, r=None, color=None):
+    """炮台：每 5 级换一次外观（单管 → 双管 → 三联 → 四联 → 星环）"""
+    tier = gun_tier(lv)
+    col = color or GUN_TIER_COLORS[tier]
+    if r is None:
+        r = 17 + min(8, lv * 1.4)
+    ang = math.atan2(DOOR_Y - sy, DOOR_X - sx)
+
+    cv.create_oval(sx - r - 2, sy - r + 4, sx + r + 2, sy + r + 8,
+                   fill="#12161f", width=0)
+    cv.create_oval(sx - r, sy - r, sx + r, sy + r,
+                   fill="#141a2a", outline=col, width=2)
+    # 外圈：每高一个档次多一层
+    for k in range(tier):
+        rr = r + 3 + k * 4
+        cv.create_oval(sx - rr, sy - rr, sx + rr, sy + rr, outline=col, width=1)
+    # 炮管：数量 = 档位 + 1，越高级越长
+    n = tier + 1
+    spread = 0.16 + 0.05 * tier
+    for k in range(n):
+        a = ang + (k - (n - 1) / 2) * spread
+        ln = r + 8 + tier * 4
+        ex, ey = sx + math.cos(a) * ln, sy + math.sin(a) * ln
+        cv.create_line(sx, sy, ex, ey, fill=col,
+                       width=max(3, 7 - tier), capstyle="round")
+        cv.create_oval(ex - 2.5, ey - 2.5, ex + 2.5, ey + 2.5,
+                       fill="#ffffff", width=0)
+    cv.create_oval(sx - 6, sy - 6, sx + 6, sy + 6,
+                   fill="#0a2630", outline=col, width=1)
+    if tier >= 2:
+        cv.create_oval(sx - 2.5, sy - 2.5, sx + 2.5, sy + 2.5, fill=col, width=0)
+    if tier >= 3:
+        ph = t * 2.2
+        for k in range(3):
+            a = math.degrees(ph + k * 2.09)
+            cv.create_arc(sx - r - 6, sy - r - 6, sx + r + 6, sy + r + 6,
+                          start=a, extent=70, style="arc", outline=col, width=2)
+    if tier >= 4:
+        for k in range(8):
+            a = t * 1.6 + k * math.pi / 4
+            px = sx + math.cos(a) * (r + 9)
+            py = sy + math.sin(a) * (r + 9)
+            cv.create_oval(px - 1.6, py - 1.6, px + 1.6, py + 1.6,
+                           fill=col, width=0)
+    return r
+
+
 def draw_furn(cv, game):
     for b in game.furn.values():
         spec = FURN[b["kind"]]
         sx, sy = SLOTS[b["slot"]]
         col = spec["color"]
         r = 17 + min(6, b["lv"] * 2)
+        ty = sy + r + 12
+        if ty + 7 > ROOM_H - 3:       # 贴着地面的格子，标签改画在上方
+            ty = sy - r - 12
         cv.create_oval(sx - r - 2, sy - r + 4, sx + r + 2, sy + r + 8,
                        fill="#12161f", width=0)
         cv.create_oval(sx - r, sy - r, sx + r, sy + r,
                        fill="#2a1220" if b["hit"] > 0 else "#141a2a",
                        outline=col, width=2)
         if b["kind"] == "gun":
-            ang = math.atan2(DOOR_Y - sy, DOOR_X - sx)
-            ex = sx + math.cos(ang) * (r + 9)
-            ey = sy + math.sin(ang) * (r + 9)
-            cv.create_line(sx, sy, ex, ey, fill=col, width=7, capstyle="round")
-            cv.create_oval(ex - 4, ey - 4, ex + 4, ey + 4, fill="#ffffff", width=0)
-            cv.create_oval(sx - 6, sy - 6, sx + 6, sy + 6, fill="#0a2630",
-                           outline=col, width=1)
+            draw_gun(cv, sx, sy, b["lv"], game.t, r=r)
         elif b["kind"] == "bomb":
             cv.create_polygon([sx, sy - r, sx + r, sy + r * 0.7,
                                sx - r, sy + r * 0.7], fill=col, outline="")
@@ -1260,16 +1386,21 @@ def draw_furn(cv, game):
                                sx + r * 0.8, sy - k * 8, fill=col, width=2)
 
         if b["kind"] == "game":
-            cv.create_text(sx, sy + r + 12,
+            cv.create_text(sx, ty,
                            text=f"⚡{ARCADE_RATE * (1 + ARCADE_LV_STEP * (b['lv'] - 1)):.2f}/s",
                            font=("Consolas", 8, "bold"), fill=col)
         elif b["kind"] == "mine":
             nm, mc = MINE_TIERS[min(b["lv"], MINE_MAX_LV) - 1]
-            cv.create_text(sx, sy + r + 11,
+            cv.create_text(sx, ty,
                            text=f"{nm} {game.mine_income(b['lv']):.1f}/s",
                            font=(UI_FONT, 7, "bold"), fill=mc)
+        elif b["kind"] == "gun":
+            cv.create_text(sx, ty,
+                           text=f"Lv{b['lv']} {GUN_TIER_NAMES[gun_tier(b['lv'])]}",
+                           font=(UI_FONT, 7, "bold"),
+                           fill=GUN_TIER_COLORS[gun_tier(b['lv'])])
         else:
-            cv.create_text(sx, sy + r + 12, text=f"{b['lv']}",
+            cv.create_text(sx, ty, text=f"{b['lv']}",
                            font=("Consolas", 8, "bold"), fill=C["dim"])
         if b["hp"] < b["max"]:
             _bar(cv, sx - r, sy - r - 7, sx + r, sy - r - 3,
@@ -1373,13 +1504,14 @@ def draw_bullets(cv, game):
 
 def _draw_shot(cv, bl, game):
     """一颗子弹。lv 1~5 逐级加料：细光点 → 长尾 → 光晕 → 拖影 → 等离子"""
-    lv = max(1, min(5, bl.get("lv", 1)))
+    lv = max(1, min(9, bl.get("lv", 1)))
+    tier = gun_tier(bl.get("lv", 1))
     bx, by, dx, dy = bl["x"], bl["y"], bl["dx"], bl["dy"]
-    # 等级越高颜色越“高能”：青 → 亮蓝 → 紫
+    # 颜色跟着炮台档位走：青 → 亮蓝 → 金 → 橙 → 粉
     if bl["aoe"]:
-        col = ("#ffe066", "#ffd54a", "#ffc93c", "#ff9f1c", "#ff5a5a")[lv - 1]
+        col = ("#ffe066", "#ffd54a", "#ffc93c", "#ff9f1c", "#ff5a5a")[min(lv, 5) - 1]
     else:
-        col = ("#7ef0ff", "#7ef0ff", "#5cd2ff", "#39b6ff", "#c07bff")[lv - 1]
+        col = GUN_TIER_COLORS[tier]
     core = "#ffe066" if bl["aoe"] else "#ffffff"
 
     if bl["aoe"]:
@@ -1422,10 +1554,13 @@ def _draw_shot(cv, bl, game):
                            fill="#fff9c4", width=1)
     cv.create_oval(bx - rr, by - rr, bx + rr, by + rr,
                    fill=core, outline=col, width=2)
+    if tier >= 1:                      # 5 级起再套一圈同色光环
+        cv.create_oval(bx - rr - 6, by - rr - 6, bx + rr + 6, by + rr + 6,
+                       outline=col, width=1)
 
 
 def draw_preview(cv, game, ui):
-    if game.phase == "over":
+    if game.phase in ("over", "win"):
         return
     idx = game.nearest_slot(ui["mx"], ui["my"])
     if idx is None or idx in game.furn:
@@ -1471,17 +1606,81 @@ def draw_banner(cv, ui):
 
 
 def draw_over(cv, game):
-    if game.phase != "over":
+    if game.phase not in ("over", "win"):
         return
+    win = game.phase == "win"
     cv.create_rectangle(0, 0, ROOM_W, ROOM_H, fill="#000000",
                         stipple="gray50", width=0)
-    cv.create_text(ROOM_W // 2, ROOM_H // 2 - 30, text="宿 舍 沦 陷",
-                   font=(UI_FONT, 26, "bold"), fill=C["ghost"])
-    cv.create_text(ROOM_W // 2, ROOM_H // 2 + 10,
+    if win:
+        for k in range(12):                 # 撒一圈金色的光
+            a = game.t * 1.2 + k * math.pi / 6
+            px = ROOM_W // 2 + math.cos(a) * 210
+            py = ROOM_H // 2 + math.sin(a) * 130
+            cv.create_oval(px - 3, py - 3, px + 3, py + 3, fill="#ffd24a", width=0)
+    cv.create_text(ROOM_W // 2, ROOM_H // 2 - 34,
+                   text="通 关 !" if win else "宿 舍 沦 陷",
+                   font=(UI_FONT, 26, "bold"),
+                   fill="#ffd24a" if win else C["ghost"])
+    cv.create_text(ROOM_W // 2, ROOM_H // 2 + 8,
                    text=f"守住 {game.night} 夜 · 击杀 {game.kills} 只",
                    font=(UI_FONT, 12), fill=C["text"])
-    cv.create_text(ROOM_W // 2, ROOM_H // 2 + 40, text="点右侧「重新开始」再来一局",
+    cv.create_text(ROOM_W // 2, ROOM_H // 2 + 40,
+                   text=("点右下「无尽」再冲 5 夜"
+                         if win else "点右侧「重新开始」再来一局"),
                    font=(UI_FONT, 10), fill=C["dim"])
+
+
+class _RoomView:
+    """把邻居房间伪装成 DormGame，直接复用床/门/炮台/鬼的画法"""
+
+    def __init__(self, game, idx):
+        room = game.ai[idx - 1]
+        self.room = room
+        self.t = game.t
+        self.flash = 0.0
+        self.sleeping = True
+        self.bed_lv = room["bed_lv"]
+        self.bed_hp = room["bed_hp"]
+        self.bed_max = DormGame.ai_bed_max(room)
+        self.door_lv = room["door_lv"]
+        self.door_hp = room["door_hp"]
+        self.door_max = DormGame.ai_door_max(room)
+        self.door_alive = room["door_hp"] > 0
+        self.furn = {}
+        for i, lv in enumerate(room["guns"][:4]):
+            self.furn[i] = {"kind": "gun", "lv": lv,
+                            "slot": VIEW_GUN_SLOTS[i],
+                            "hp": FURN["gun"]["hp"], "max": FURN["gun"]["hp"],
+                            "hit": 0.0, "cd": 0.0}
+        self.ghosts = []
+        for gh in game.ghosts:
+            if gh.get("room", 0) != idx:
+                continue
+            g2 = dict(gh)
+            g2["x"] = GHOST_STOP_X + 12
+            g2["y"] = DOOR_Y + (14 if len(self.ghosts) % 2 else -14)
+            g2["stopx"] = GHOST_STOP_X
+            self.ghosts.append(g2)
+
+
+def draw_ai_room(cv, game, idx):
+    view = _RoomView(game, idx)
+    room = view.room
+    draw_room(cv, view)
+    draw_bed(cv, view)
+    draw_door(cv, view)
+    draw_furn(cv, view)
+    draw_ghosts(cv, view)
+    cv.create_text(22, 26, anchor="w", text=f"{room['name']} 的房间",
+                   font=(UI_FONT, 13, "bold"), fill=room["color"])
+    cv.create_text(ROOM_W - 26, 26, anchor="e",
+                   text=(f"💰{int(room['coins'])} · 床产 "
+                         f"{DormGame.ai_income(room):.1f}/s"
+                         + (f" · ⛏{room['mines']}" if room["mines"] else "")),
+                   font=(UI_FONT, 8), fill=C["dim"])
+    cv.create_text(ROOM_W // 2, ROOM_H - 14,
+                   text="这里是邻居家，看归看，动手得回自己房间（点上面的卡片或右侧按钮）",
+                   font=(UI_FONT, 8), fill="#9fb0cc")
 
 
 def draw_pickups(cv, game):
@@ -1506,6 +1705,11 @@ def draw_pickups(cv, game):
 
 def draw_scene(cv, game, ui, dt):
     cv.delete("all")
+    if getattr(game, "view", 0):
+        draw_ai_room(cv, game, game.view)
+        draw_banner(cv, ui)
+        draw_over(cv, game)
+        return
     draw_room(cv, game)
     draw_bed(cv, game)
     draw_door(cv, game)
@@ -1561,6 +1765,10 @@ def draw_neighbors(cv, game, width):
                            font=(UI_FONT, 10, "bold"), fill="#6a4a5a")
         # 有鬼在这家砸门：红边抖一下 + 鬼影 + 鬼的血条
         here = [gh for gh in game.ghosts if gh.get("room", 0) == i + 1]
+        if getattr(game, "view", 0) == i + 1:
+            cv.create_rectangle(x0, 0, x0 + cw, 84, outline="#4fe3ff", width=2)
+            cv.create_text(x0 + cw / 2, 66, text="正 在 看", font=(UI_FONT, 7, "bold"),
+                           fill="#4fe3ff")
         if alive and here:
             sh = math.sin(game.t * 26) * 2
             cv.create_rectangle(x0 + sh, 0, x0 + cw + sh, 84,
@@ -1667,6 +1875,8 @@ def open_dorm(main_app):
     sleep_var = tk.StringVar()
 
     def do_sleep():
+        if in_neighbor():
+            return
         ok, info = game.toggle_sleep()
         msg_var.set(info)
         refresh()
@@ -1697,6 +1907,8 @@ def open_dorm(main_app):
         b.pack(fill=tk.X, padx=12, pady=0)
 
     def do_door():
+        if in_neighbor():
+            return
         ok, info = game.repair_door()
         if not ok:
             ok, info = game.upgrade_door()
@@ -1706,6 +1918,8 @@ def open_dorm(main_app):
     door_btn()
 
     def do_bed():
+        if in_neighbor():
+            return
         ok, info = game.upgrade_bed()
         msg_var.set(info)
         refresh()
@@ -1722,7 +1936,30 @@ def open_dorm(main_app):
         msg_var.set(game.msg)
         refresh()
 
-    make_btn("↻ 重新开始", do_restart, "#4a2040")
+    def go_home():
+        game.view = 0
+        msg_var.set("回到自己房间了")
+        refresh()
+
+    def do_continue():
+        ok, info = game.continue_endless()
+        msg_var.set(info)
+        refresh()
+
+    # 三个短按钮挤一行，别把侧栏撑出窗口
+    row = tk.Frame(side, bg=C["panel"])
+    row.pack(fill=tk.X, padx=12, pady=(3, 0))
+
+    def tiny(text, cmd, color):
+        b = tk.Button(row, text=text, command=cmd, bg=color, fg=C["text"],
+                      activebackground=C["hover"], activeforeground=C["text"],
+                      relief="flat", bd=0, font=(UI_FONT, 8), cursor="hand2")
+        b.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=1)
+        return b
+
+    tiny("🏠 回家", go_home, "#123a4a")
+    tiny("🏁 无尽", do_continue, "#4a3a10")
+    tiny("↻ 重开", do_restart, "#4a2040")
 
 
     # ---------- 交互 ----------
@@ -1732,7 +1969,15 @@ def open_dorm(main_app):
     def on_leave(e):
         ui["mx"] = ui["my"] = -999
 
+    def in_neighbor():
+        if game.view:
+            msg_var.set("这是邻居家，点「🏠 回家」再动手")
+            return True
+        return False
+
     def on_click(event, right=False):
+        if in_neighbor():
+            return
         # 先看有没有点到盲盒
         if not right:
             ok, info = game.open_box(event.x, event.y)
@@ -1757,6 +2002,20 @@ def open_dorm(main_app):
         msg_var.set(info)
         refresh()
 
+    def on_nbor_click(e):
+        if game.phase in ("over", "win"):
+            return
+        w = max(1, ncv.winfo_width())
+        idx = min(3, int(e.x / (w / 3.0))) + 1
+        room = game.ai[idx - 1]
+        if not room["alive"]:
+            msg_var.set(f"{room['name']} 已经被淘汰了")
+            return
+        game.view = 0 if game.view == idx else idx
+        msg_var.set(f"正在看 {room['name']} 的房间，点同一张卡或「🏠 回家」回来")
+
+    ncv.bind("<Button-1>", on_nbor_click)
+    ncv.configure(cursor="hand2")
     cv.bind("<Button-1>", lambda e: on_click(e))
     cv.bind("<Button-3>", lambda e: on_click(e, True))
     cv.bind("<Motion>", on_move)
@@ -1764,12 +2023,19 @@ def open_dorm(main_app):
 
     # ---------- 状态刷新 ----------
     def refresh():
+        if game.view:
+            room = game.ai[game.view - 1]
+            hud.set(f"看：{room['name']} 家  金币{int(room['coins'])}  "
+                    f"门Lv{room['door_lv']} {int(room['door_hp'])}/"
+                    f"{int(DormGame.ai_door_max(room))}  床Lv{room['bed_lv']}  "
+                    f"炮台{len(room['guns'])}  矿场{room['mines']}")
+            return
         left = game.spawn_left + len(game.ghosts)
         door_txt = (f"门 {int(game.door_hp)}/{int(game.door_max)}"
                     if game.door_alive else "门已破")
-        hud.set(f"💰{int(game.coins)}  ⚡{int(game.lightning)}"
-                f"({game.bolt_rate:.2f}/s)  🌙{game.night}  👻{left}  "
-                f"👥{len(game.alive_rooms())}/4  "
+        hud.set(f"金{int(game.coins)}  电{int(game.lightning)}"
+                f"({game.bolt_rate:.2f}/s)  夜{game.night}  鬼{left}  "
+                f"活{len(game.alive_rooms())}/4  目标{game.night}/{game.win_night}  "
                 f"{door_txt}  床Lv{game.bed_lv} {game.income:.1f}/s"
                 + (f"  ⛏{game.mine_count} {game.mine_rate:.1f}/s"
                    if game.mine_count else ""))
@@ -1843,6 +2109,10 @@ def open_dorm(main_app):
                 ui["banner"] = {"title": f"第 {ev['n']} 夜",
                                 "sub": f"{nm} Lv{ev['n']} {where}",
                                 "kind": "wave", "life": 1.7}
+            elif t == "win":
+                ui["banner"] = {"title": "🏁 通 关 !",
+                                "sub": f"守住第 {game.win_night} 夜，点右侧可继续无尽",
+                                "kind": "wave", "life": 3.0}
             elif t == "door_break":
                 ui["banner"] = {"title": "门 被 砸 开", "sub": "鬼进屋了！",
                                 "kind": "door_break", "life": 1.4}
@@ -1869,7 +2139,7 @@ def open_dorm(main_app):
         draw_scene(cv, game, ui, DT)
         draw_neighbors(ncv, game, ncv.winfo_width() or ROOM_W)
         refresh()
-        if game.phase in ("fight", "over") and game.msg != msg_var.get():
+        if game.phase in ("fight", "over", "win") and game.msg != msg_var.get():
             msg_var.set(game.msg)
         ui["job"] = win.after(33, tick)
 
