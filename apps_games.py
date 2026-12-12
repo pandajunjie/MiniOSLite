@@ -118,6 +118,32 @@ GHOSTS = {
 PREP_TIME = 18
 CLEAR_BONUS = 25
 
+# ---------- 金币：床每攒一阵冒一次「金币+N」，不再一帧加一点 ----------
+COIN_BURST_EVERY = 1.6       # 每 1.6 秒结算一次
+COIN_BURST_MIN = 1           # 一次至少冒 1 个
+
+# ---------- 地上的矿石：点一下捡走换金币 ----------
+ORE_KINDS = {
+    "iron":   {"name": "铁矿", "value": 26,  "color": "#9aa7bd", "r": 9,  "w": 46},
+    "silver": {"name": "银矿", "value": 72,  "color": "#d8e2f0", "r": 9,  "w": 28},
+    "gold":   {"name": "金矿", "value": 165, "color": "#ffd24a", "r": 10, "w": 18},
+    "gem":    {"name": "钻石", "value": 420, "color": "#7ef0ff", "r": 8,  "w": 8},
+}
+ORE_SPAWN_MIN, ORE_SPAWN_MAX = 10.0, 18.0
+ORE_MAX = 3                  # 地上最多同时躺几块
+ORE_LIFE = 26.0              # 没人捡就消失
+
+# ---------- 好运盲盒：白捡，点开随机给好东西 ----------
+BOX_SPAWN_MIN, BOX_SPAWN_MAX = 30.0, 46.0
+BOX_LIFE = 30.0
+
+# ---------- 三个人机邻居 ----------
+AI_NAMES = [("阿强", "#ff9f6e"), ("小美", "#9fe6ff"), ("老王", "#c0a6ff")]
+AI_START_COINS = 140.0
+AI_SLEEP_MULT = 1.8          # 人机默认“躺着”，产金比自己起床高
+AI_THINK_MIN, AI_THINK_MAX = 3.0, 5.4
+AI_GUN_DPS = 4.0             # 人机每级炮台的每秒伤害（比玩家的炮弱）
+
 
 class DormGame:
     """纯逻辑，不 import tkinter"""
@@ -154,7 +180,27 @@ class DormGame:
         self.flashes = []              # 炮口火光
         self.uid = 1                   # 给每只鬼发个编号，子弹靠它锁定
         self.events = []
-        self.msg = "先点「躺下睡觉」攒金币，再给门和炮台升级。"
+        self.msg = "先躺下攒金币；地上矿石点一下捡，🎁盲盒白开；鬼也会去砸邻居的门。"
+        # 金币结算：攒在池子里，到点一次性冒出来
+        self.coin_cd = COIN_BURST_EVERY
+        self.coin_pool = 0.0
+        # 地上的矿石 / 盲盒
+        self.ores = []                     # [{"x","y","kind","life"}]
+        self.ore_cd = self.rng.uniform(5.0, 8.0)
+        self.box = None                    # {"x","y","life"}
+        self.box_cd = self.rng.uniform(18.0, 26.0)
+        # 三个人机邻居：各自有房间、门、床、炮台，自己会升级
+        self.ai = []
+        for i, (nm, col) in enumerate(AI_NAMES):
+            self.ai.append({
+                "name": nm, "color": col, "alive": True,
+                "coins": AI_START_COINS,
+                "bed_lv": 1, "bed_hp": float(BED_HP),
+                "door_lv": 1, "door_hp": float(DOOR_HP),
+                "guns": [],                # 每台炮台的等级
+                "think": self.rng.uniform(1.5, 4.0),
+                "hit": 0.0, "msg": "在铺床单",
+            })
 
     @property
     def bed_max(self):
@@ -197,6 +243,233 @@ class DormGame:
             if FURN[b["kind"]].get("gen"):
                 total += ARCADE_RATE * (1 + ARCADE_LV_STEP * (b["lv"] - 1))
         return total
+
+    # ==================== 人机邻居 ====================
+    @staticmethod
+    def ai_bed_max(room):
+        return BED_HP * (1 + BED_HP_STEP * (room["bed_lv"] - 1))
+
+    @staticmethod
+    def ai_door_max(room):
+        return DOOR_HP * (DOOR_HP_MULT ** (room["door_lv"] - 1))
+
+    @staticmethod
+    def ai_income(room):
+        """人机默认躺着睡，产金比玩家醒着高"""
+        return (BED_INCOME * (1 + BED_INCOME_STEP * (room["bed_lv"] - 1))
+                * AI_SLEEP_MULT)
+
+    @staticmethod
+    def ai_door_cost(room):
+        return int(DOOR_UP_COST * (DOOR_UP_COST_MULT ** (room["door_lv"] - 1)))
+
+    @staticmethod
+    def ai_bed_cost(room):
+        return int(BED_UP_COST * (BED_UP_COST_MULT ** (room["bed_lv"] - 1)))
+
+    def alive_rooms(self):
+        """[0] 是自己，1~3 是活着的邻居"""
+        out = [0]
+        for i, room in enumerate(self.ai):
+            if room["alive"]:
+                out.append(i + 1)
+        return out
+
+    def _ai_act(self, room):
+        """人机攒够钱就花：先补门，再升门/升床，然后添炮台"""
+        if not room["alive"]:
+            return
+        # 1. 门破了先补
+        if room["door_hp"] <= 0 and room["coins"] >= DOOR_REBUILD_COST:
+            room["coins"] -= DOOR_REBUILD_COST
+            room["door_hp"] = float(self.ai_door_max(room))
+            room["msg"] = "门被打烂了，重新装了一扇"
+            return
+        # 2. 门修一下（掉太多血才修，别浪费）
+        if (room["door_hp"] > 0
+                and room["door_hp"] < self.ai_door_max(room) * 0.55):
+            cost = int(DOOR_REPAIR_COST * room["door_lv"])
+            if room["coins"] >= cost:
+                room["coins"] -= cost
+                room["door_hp"] = min(self.ai_door_max(room),
+                                      room["door_hp"] + self.ai_door_max(room) * DOOR_REPAIR_RATE)
+                room["msg"] = "在修门"
+                return
+        # 3. 升门 / 升床
+        if room["door_lv"] < MAX_DOOR_LV:
+            cost = self.ai_door_cost(room)
+            if room["coins"] >= cost:
+                room["coins"] -= cost
+                room["door_lv"] += 1
+                room["door_hp"] = float(self.ai_door_max(room))
+                room["msg"] = f"门升到 Lv{room['door_lv']}"
+                return
+        if room["bed_lv"] < MAX_BED_LV:
+            cost = self.ai_bed_cost(room)
+            if room["coins"] >= cost:
+                room["coins"] -= cost
+                room["bed_lv"] += 1
+                room["bed_hp"] = self.ai_bed_max(room)
+                room["msg"] = f"床升到 Lv{room['bed_lv']}"
+                return
+        # 4. 添炮台 / 升炮台
+        if len(room["guns"]) < 3 and room["coins"] >= FURN["gun"]["cost"]:
+            room["coins"] -= FURN["gun"]["cost"]
+            room["guns"].append(1)
+            room["msg"] = "装了一台炮台"
+            return
+        if room["guns"]:
+            i = min(range(len(room["guns"])), key=lambda k: room["guns"][k])
+            cost = int(FURN["gun"]["cost"] * 0.7) * room["guns"][i]
+            if room["coins"] >= cost:
+                room["coins"] -= cost
+                room["guns"][i] += 1
+                room["msg"] = f"炮台升到 Lv{room['guns'][i]}"
+                return
+        room["msg"] = "在数金币"
+
+    def _update_ai(self, dt):
+        for room in self.ai:
+            if not room["alive"]:
+                continue
+            room["coins"] += self.ai_income(room) * dt
+            if room["hit"] > 0:
+                room["hit"] = max(0.0, room["hit"] - dt)
+            room["think"] -= dt
+            if room["think"] <= 0:
+                room["think"] = self.rng.uniform(AI_THINK_MIN, AI_THINK_MAX)
+                self._ai_act(room)
+
+    # ==================== 地上的矿石 / 好运盲盒 ====================
+    def _free_floor_spot(self, clear=40):
+        """在屋里找一块空地：不压床、不压门、不压设施和别的东西"""
+        for _ in range(40):
+            x = self.rng.uniform(215, 535)
+            y = self.rng.uniform(70, 380)
+            if math.hypot(x - BED_X, y - BED_Y) < 92:
+                continue
+            if x > DOOR_X - 70 and abs(y - DOOR_Y) < 80:
+                continue
+            bad = False
+            for b in self.furn.values():
+                sx, sy = SLOTS[b["slot"]]
+                if math.hypot(x - sx, y - sy) < clear + 8:
+                    bad = True
+                    break
+            if bad:
+                continue
+            for o in self.ores:
+                if math.hypot(x - o["x"], y - o["y"]) < clear:
+                    bad = True
+                    break
+            if bad:
+                continue
+            if self.box and math.hypot(x - self.box["x"], y - self.box["y"]) < clear:
+                continue
+            return x, y
+        return None
+
+    def _spawn_ore(self):
+        if len(self.ores) >= ORE_MAX:
+            return
+        spot = self._free_floor_spot(34)
+        if spot is None:
+            return
+        kinds, weights = [], []
+        for k, spec in ORE_KINDS.items():
+            kinds.append(k)
+            # 夜数越高，好东西越容易出
+            weights.append(spec["w"] * (1.0 + 0.04 * max(0, self.night - 1)))
+        kind = self.rng.choices(kinds, weights=weights, k=1)[0]
+        self.ores.append({"x": spot[0], "y": spot[1], "kind": kind,
+                          "life": ORE_LIFE})
+
+    def _spawn_box(self):
+        if self.box is not None:
+            return
+        spot = self._free_floor_spot(34)
+        if spot is None:
+            return
+        self.box = {"x": spot[0], "y": spot[1], "life": BOX_LIFE}
+
+    def _update_pickups(self, dt):
+        """矿石/盲盒的出现与过期"""
+        self.ore_cd -= dt
+        if self.ore_cd <= 0:
+            self._spawn_ore()
+            self.ore_cd = self.rng.uniform(ORE_SPAWN_MIN, ORE_SPAWN_MAX)
+        for o in self.ores:
+            o["life"] -= dt
+        self.ores = [o for o in self.ores if o["life"] > 0]
+
+        self.box_cd -= dt
+        if self.box_cd <= 0:
+            self._spawn_box()
+            self.box_cd = self.rng.uniform(BOX_SPAWN_MIN, BOX_SPAWN_MAX)
+        if self.box is not None:
+            self.box["life"] -= dt
+            if self.box["life"] <= 0:
+                self.box = None
+
+    def pick_ore(self, x, y, reach=26):
+        for i, o in enumerate(self.ores):
+            if math.hypot(o["x"] - x, o["y"] - y) <= reach:
+                spec = ORE_KINDS[o["kind"]]
+                del self.ores[i]
+                self.coins += spec["value"]
+                self.events.append({"type": "ore", "x": o["x"], "y": o["y"],
+                                    "value": spec["value"], "name": spec["name"]})
+                return True, f"捡到{spec['name']} +{spec['value']} 金币"
+        return False, ""
+
+    def _free_slot_near_door(self):
+        """给盲盒送的炮台找个靠近门的空位"""
+        empty = [i for i in range(len(SLOTS)) if i not in self.furn]
+        if not empty:
+            return None
+        empty.sort(key=lambda i: (SLOTS[i][1] - DOOR_Y) ** 2
+                   + (ROOM_W - 40 - SLOTS[i][0]) ** 2)
+        return empty[0]
+
+    def open_box(self, x, y, reach=30):
+        if self.box is None or math.hypot(self.box["x"] - x, self.box["y"] - y) > reach:
+            return False, ""
+        bx, by = self.box["x"], self.box["y"]
+        self.box = None
+        roll = self.rng.choices(
+            ["coins", "coins", "lightning", "door", "bed", "repair", "gun"],
+            weights=[26, 22, 14, 12, 12, 7, 7], k=1)[0]
+        if roll == "coins":
+            n = self.rng.randint(150, 420)
+            self.coins += n
+            text = f"💰 金币大礼包 +{n}"
+        elif roll == "lightning":
+            n = self.rng.randint(3, 8)
+            self.lightning += n
+            text = f"⚡ 一袋闪电 +{n}"
+        elif roll == "door" and self.door_lv < MAX_DOOR_LV:
+            self.door_lv += 1
+            self.door_hp = float(self.door_max)
+            text = f"🔑 门白嫖一级 → Lv{self.door_lv}"
+        elif roll == "bed" and self.bed_lv < MAX_BED_LV:
+            old = self.bed_max
+            self.bed_lv += 1
+            self.bed_hp = min(self.bed_max, self.bed_hp + (self.bed_max - old))
+            text = f"🛏 床白嫖一级 → Lv{self.bed_lv}"
+        elif roll == "repair":
+            self.door_hp = float(self.door_max)
+            text = "🔧 门被免费修满"
+        else:                                    # gun / 满级时的兜底
+            idx = self._free_slot_near_door()
+            if idx is not None:
+                self.furn[idx] = {"kind": "gun", "lv": 2, "hp": 160.0, "max": 160.0,
+                                  "cd": 0.0, "slot": idx, "hit": 0.0}
+                text = "🔫 白送一台 2 级炮台"
+            else:
+                self.coins += 120
+                text = "屋里摆满了，折算 💰+120"
+        self.events.append({"type": "box", "x": bx, "y": by, "text": text})
+        return True, f"好运盲盒：{text}"
 
     # ==================== 操作 ====================
     def toggle_sleep(self):
@@ -327,8 +600,12 @@ class DormGame:
         self.spawn_plan = [kind]
         self.spawn_left = 1
         self.spawn_cd = 0.5
+        rooms = self.alive_rooms()
+        # 轮流挑一家：自己 / 阿强 / 小美 / 老王
+        self._night_target = rooms[self.night % len(rooms)]
         self.events.append({"type": "wave", "n": self.night,
-                            "count": 1, "kind": kind})
+                            "count": 1, "kind": kind,
+                            "target": self._night_target})
         self.msg = (f"第 {self.night} 夜：{GHOSTS[kind]['name']} "
                     f"Lv{self.night} 来了")
 
@@ -337,10 +614,14 @@ class DormGame:
         spec = GHOSTS[kind]
         n = self.night
         hp = GHOST_HP * (GHOST_HP_MULT ** (n - 1)) * spec["hp"]
+        room = getattr(self, "_night_target", 0)
+        if room and not self.ai[room - 1]["alive"]:
+            room = 0
         self.ghosts.append({
             "kind": kind,
             "lv": n,
             "uid": self.uid,
+            "room": room,                 # 0 = 自己的房间，1~3 = 邻居家
             "x": float(ROOM_W) + self.rng.uniform(30, 110),
             "y": DOOR_Y + self.rng.uniform(-DOOR_HALF + 30, DOOR_HALF - 30),
             "stopx": GHOST_STOP_X + self.rng.uniform(-14, 4),
@@ -352,6 +633,9 @@ class DormGame:
             "hit": 0.0, "stun": 0.0,
         })
         self.spawn_left -= 1
+        if room:
+            self.msg = (f"第 {self.night} 夜的鬼去砸 {self.ai[room - 1]['name']} 的门了")
+        self.uid += 1
 
     # ==================== 一步 ====================
     def step(self, dt):
@@ -360,8 +644,21 @@ class DormGame:
         dt = max(0.0, min(0.2, dt))
         self.t += dt
 
-        self.coins += self.income * dt
+        # 金币不再一帧加一点：先攒进池子，每 COIN_BURST_EVERY 秒从床上冒一次「金币+N」
+        self.coin_pool += self.income * dt
+        self.coin_cd -= dt
+        if self.coin_cd <= 0:
+            burst = int(self.coin_pool)
+            if burst >= COIN_BURST_MIN:
+                self.coin_pool -= burst
+                self.coins += burst
+                self.events.append({"type": "coin", "value": burst})
+            else:
+                self.coin_pool = max(0.0, self.coin_pool)
+            self.coin_cd = COIN_BURST_EVERY
         self.lightning += self.bolt_rate * dt     # 游戏机准备阶段也在转
+        self._update_ai(dt)
+        self._update_pickups(dt)
         if self.flash > 0:
             self.flash = max(0.0, self.flash - dt)
 
@@ -388,9 +685,16 @@ class DormGame:
         for gh in self.ghosts:
             if gh["hp"] <= 0:
                 self.kills += 1
-                self.coins += gh["reward"]
-                self.events.append({"type": "kill", "x": gh["x"], "y": gh["y"],
-                                    "value": gh["reward"], "kind": gh["kind"]})
+                room = gh.get("room", 0)
+                if room == 0:
+                    self.coins += gh["reward"]
+                    self.events.append({"type": "kill", "x": gh["x"], "y": gh["y"],
+                                        "value": gh["reward"], "kind": gh["kind"]})
+                else:
+                    # 是邻居的炮台打死的：金币记在人家账上，玩家没份
+                    self.ai[room - 1]["coins"] += gh["reward"]
+                    self.events.append({"type": "ai_kill", "idx": room - 1,
+                                        "kind": gh["kind"]})
             else:
                 alive.append(gh)
         self.ghosts = alive
@@ -427,6 +731,11 @@ class DormGame:
                 gh["stun"] = max(0.0, gh["stun"] - dt)
                 continue
 
+            # 这一只正跑去邻居家：不在自己的画布里，单独结算
+            if gh.get("room", 0):
+                self._update_ghost_vs_ai(gh, dt, rage)
+                continue
+
             if self.door_alive and gh["x"] > gh["stopx"]:
                 gh["x"] -= gh["spd"] * dt
                 if gh["x"] < gh["stopx"]:
@@ -455,6 +764,41 @@ class DormGame:
             if math.hypot(BED_X - gh["x"], BED_Y - gh["y"]) < 52 + gh["r"]:
                 self.bed_hp -= gh["atk"] * rage * dt
                 self.flash = 0.18
+
+    def _update_ghost_vs_ai(self, gh, dt, rage):
+        """鬼在邻居家：砸那边的门，人家的炮台也还手"""
+        room = self.ai[gh["room"] - 1]
+        if not room["alive"]:
+            # 那家已经没了 → 掉头来砸自己
+            gh["room"] = 0
+            gh["x"] = float(ROOM_W) + self.rng.uniform(20, 60)
+            gh["stopx"] = GHOST_STOP_X
+            gh["stun"] = 0.0
+            return
+
+        dps = sum(AI_GUN_DPS * lv for lv in room["guns"])
+        if dps > 0:
+            gh["hp"] -= dps * dt
+
+        if room["door_hp"] > 0:
+            room["door_hp"] -= gh["atk"] * rage * dt
+            room["hit"] = 0.15
+            if room["door_hp"] <= 0:
+                room["door_hp"] = 0.0
+                self.events.append({"type": "ai_door", "idx": gh["room"] - 1,
+                                    "name": room["name"]})
+        else:
+            room["bed_hp"] -= gh["atk"] * rage * dt
+            room["hit"] = 0.2
+            if room["bed_hp"] <= 0:
+                room["bed_hp"] = 0.0
+                room["alive"] = False
+                room["msg"] = "床被拆了"
+                self.events.append({"type": "ai_dead", "idx": gh["room"] - 1,
+                                    "name": room["name"]})
+                gh["room"] = 0
+                gh["x"] = float(ROOM_W) + self.rng.uniform(20, 60)
+                gh["stopx"] = GHOST_STOP_X
 
     def _blocking_furn(self, gh):
         for b in self.furn.values():
@@ -485,7 +829,8 @@ class DormGame:
                 continue
             sx, sy = SLOTS[b["slot"]]
             hit = [gh for gh in self.ghosts
-                   if math.hypot(gh["x"] - sx, gh["y"] - sy) <= spec["range"]]
+                   if gh.get("room", 0) == 0
+                   and math.hypot(gh["x"] - sx, gh["y"] - sy) <= spec["range"]]
             if not hit:
                 continue
             dmg = spec["dmg"] * b["lv"]
@@ -544,6 +889,8 @@ class DormGame:
             if d <= step:                          # 命中
                 if bl["aoe"]:
                     for gh in self.ghosts:
+                        if gh.get("room", 0) != 0:
+                            continue
                         if math.hypot(gh["x"] - bl["tx"], gh["y"] - bl["ty"]) <= bl["radius"]:
                             gh["hp"] -= bl["dmg"]
                             gh["hit"] = 0.12
@@ -882,6 +1229,8 @@ def draw_furn(cv, game):
 
 def draw_ghosts(cv, game):
     for gh in game.ghosts:
+        if gh.get("room", 0):
+            continue                   # 在邻居家的鬼不画在这张画布上
         spec = GHOSTS[gh["kind"]]
         gx, gy = int(gh["x"]), int(gh["y"])
         r = gh["r"]
@@ -1086,12 +1435,52 @@ def draw_over(cv, game):
                    font=("微软雅黑", 10), fill=C["dim"])
 
 
+def draw_pickups(cv, game):
+    """地上的矿石与好运盲盒"""
+    for o in game.ores:
+        spec = ORE_KINDS[o["kind"]]
+        x, y = o["x"], o["y"]
+        pulse = 0.5 + 0.5 * math.sin(game.t * 4.2 + x * 0.1)
+        rr = spec["r"] + 6 + pulse * 3
+        cv.create_oval(x - rr, y - rr, x + rr, y + rr,
+                       outline=spec["color"], width=1)
+        cv.create_oval(x - spec["r"], y - spec["r"] * 0.85,
+                       x + spec["r"], y + spec["r"] * 0.85,
+                       fill="#2a3144", outline="#4a5470")
+        cv.create_polygon(x, y - spec["r"] * 0.95,
+                          x + spec["r"] * 0.6, y - spec["r"] * 0.05,
+                          x, y + spec["r"] * 0.8,
+                          x - spec["r"] * 0.6, y - spec["r"] * 0.05,
+                          fill=spec["color"], width=0)
+        cv.create_text(x, y + spec["r"] + 9,
+                       text=f"{spec['name']} {spec['value']}",
+                       font=("微软雅黑", 7, "bold"), fill=spec["color"])
+
+    b = game.box
+    if b:
+        x, y = b["x"], b["y"]
+        pulse = 0.5 + 0.5 * math.sin(game.t * 3.6)
+        rr = 20 + pulse * 6
+        cv.create_oval(x - rr, y - rr, x + rr, y + rr, outline="#ffd24a", width=2)
+        cv.create_oval(x - rr + 4, y - rr + 4, x + rr - 4, y + rr - 4,
+                       outline="#b8860b", width=1)
+        cv.create_rectangle(x - 15, y - 10, x + 15, y + 15,
+                            fill="#b8324a", outline="#ffd24a", width=2)
+        cv.create_rectangle(x - 15, y - 4, x + 15, y + 3, fill="#ffd24a", width=0)
+        cv.create_rectangle(x - 3, y - 10, x + 3, y + 15, fill="#ffd24a", width=0)
+        cv.create_oval(x - 7, y - 18, x, y - 10, fill="#ffd24a", width=0)
+        cv.create_oval(x, y - 18, x + 7, y - 10, fill="#ffd24a", width=0)
+        cv.create_text(x, y + 28, text="好运盲盒", font=("微软雅黑", 8, "bold"),
+                       fill="#ffd24a")
+
+
 def draw_scene(cv, game, ui, dt):
     cv.delete("all")
     draw_room(cv, game)
     draw_bed(cv, game)
     draw_door(cv, game)
     draw_furn(cv, game)
+    draw_pickups(cv, game)
     draw_ghosts(cv, game)
     draw_bullets(cv, game)          # 子弹画在最上层，别被鬼挡住
     draw_boss(cv, game)
@@ -1099,6 +1488,57 @@ def draw_scene(cv, game, ui, dt):
     draw_floats(cv, ui, dt)
     draw_banner(cv, ui)
     draw_over(cv, game)
+
+
+def draw_neighbors(cv, game, width):
+    """邻居面板：三张小卡片，谁家门被砸了一眼能看出来"""
+    cv.delete("all")
+    n = max(1, len(game.ai))
+    gap = 8
+    cw = (width - gap * (n - 1)) / n
+    for i, room in enumerate(game.ai):
+        x0 = i * (cw + gap)
+        alive = room["alive"]
+        cv.create_rectangle(x0, 0, x0 + cw, 84,
+                            fill="#131a2c" if alive else "#181220",
+                            outline=room["color"] if alive else "#342438", width=1)
+        cv.create_text(x0 + 8, 12, anchor="w", text=room["name"],
+                       font=("微软雅黑", 9, "bold"),
+                       fill=room["color"] if alive else "#5c4c5c")
+        cv.create_text(x0 + cw - 8, 12, anchor="e",
+                       text=f"门Lv{room['door_lv']} · 床Lv{room['bed_lv']}",
+                       font=("微软雅黑", 8),
+                       fill="#7a5a6a" if not alive else C["dim"])
+        dm = max(1.0, DormGame.ai_door_max(room))
+        bm = max(1.0, DormGame.ai_bed_max(room))
+        _bar(cv, x0 + 8, 22, x0 + cw * 0.47, 30,
+             room["door_hp"] / dm, "#ffb04a")
+        _bar(cv, x0 + cw * 0.53, 22, x0 + cw - 8, 30,
+             room["bed_hp"] / bm, "#2ecc71")
+        cv.create_text(x0 + 8, 37, anchor="w", text="门",
+                       font=("微软雅黑", 7), fill="#c08a4a")
+        cv.create_text(x0 + cw * 0.53, 37, anchor="w", text="床",
+                       font=("微软雅黑", 7), fill="#4aa878")
+        bars = "▮" * len(room["guns"]) if room["guns"] else "—"
+        cv.create_text(x0 + 8, 54, anchor="w",
+                       text=f"炮台 {len(room['guns'])} {bars}",
+                       font=("Consolas", 8), fill="#8fb8ff")
+        if alive:
+            cv.create_text(x0 + cw - 30, 54, anchor="e", text=room["msg"][:8],
+                           font=("微软雅黑", 8), fill=C["dim"])
+        else:
+            cv.create_text(x0 + cw / 2, 56, text="已 淘 汰",
+                           font=("微软雅黑", 10, "bold"), fill="#6a4a5a")
+        # 有鬼在这家砸门：红边抖一下 + 鬼影 + 鬼的血条
+        here = [gh for gh in game.ghosts if gh.get("room", 0) == i + 1]
+        if alive and here:
+            sh = math.sin(game.t * 26) * 2
+            cv.create_rectangle(x0 + sh, 0, x0 + cw + sh, 84,
+                                outline="#ff4d6d", width=2)
+            cv.create_text(x0 + cw - 15, 54, text="👻",
+                           font=("Segoe UI Emoji", 11), fill="#ffd6de")
+            _bar(cv, x0 + 8, 70, x0 + cw - 8, 76,
+                 here[0]["hp"] / max(1.0, here[0]["max"]), "#ff6b81")
 
 
 # ==================== 界面 ====================
@@ -1116,7 +1556,7 @@ def open_dorm(main_app):
     win.title(f"🏚 {APP_TITLE}")
     win.configure(bg=C["bg"])
     win.resizable(False, False)
-    win.geometry(f"{ROOM_W + 262}x{ROOM_H + 150}")
+    win.geometry(f"{ROOM_W + 262}x{ROOM_H + 262}")
 
     game = DormGame()
     ui = {"kind": "gun", "running": True, "job": None,
@@ -1135,7 +1575,18 @@ def open_dorm(main_app):
              bg=C["panel"], fg=C["gold"]).pack(side=tk.RIGHT, padx=12)
 
     body = tk.Frame(win, bg=C["bg"])
-    body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 4))
+    body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 2))
+    foot = tk.Frame(win, bg=C["panel"], height=24)
+    foot.pack(fill=tk.X, side=tk.BOTTOM)
+    foot.pack_propagate(False)
+    tk.Label(foot, text="左键摆/升级 · 右键拆 · ⛏矿石点一下捡 · 🎁盲盒白送 · 👥鬼也会砸邻居的门 · ⚡闪电靠游戏机",
+             font=("微软雅黑", 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
+
+    # ---------- 邻居条：三张小卡，谁家挨打了直接看得见 ----------
+    nbor = tk.Frame(win, bg=C["bg"])
+    nbor.pack(fill=tk.X, padx=10, pady=(6, 0), before=body)
+    ncv = tk.Canvas(nbor, height=84, bg=C["bg"], highlightthickness=0)
+    ncv.pack(fill=tk.X)
 
     cv = tk.Canvas(body, width=ROOM_W, height=ROOM_H, bg=C["wall_dark"],
                    highlightthickness=0)
@@ -1148,9 +1599,8 @@ def open_dorm(main_app):
     msg_var = tk.StringVar(value=game.msg)
     tk.Label(side, textvariable=msg_var, font=("微软雅黑", 9), bg=C["panel"],
              fg=C["dim"], wraplength=205, justify="left").pack(
-        anchor="w", padx=12, pady=(8, 6))
+        anchor="w", padx=12, pady=(6, 4))
 
-    kind_var = tk.StringVar(value="当前：🔫 单体炮台")
 
     def make_btn(text, cmd, color=C["card"]):
         b = tk.Button(side, text=text, command=cmd, bg=color, fg=C["text"],
@@ -1162,13 +1612,11 @@ def open_dorm(main_app):
 
     def pick(k):
         ui["kind"] = k
-        kind_var.set({"gun": "当前：🔫 单体炮台", "bomb": "当前：💥 范围炮台",
-                      "spike": "当前：🕸 减速陷阱", "bolt": "当前：⚡ 电磁塔",
-                      "game": "当前：🎮 游戏机（产闪电）"}[k])
-
-    tk.Label(side, textvariable=kind_var, font=("微软雅黑", 9, "bold"),
-             bg=C["panel"], fg=FURN["gun"]["color"]).pack(
-        anchor="w", padx=12, pady=(2, 3))
+        msg_var.set({"gun": "当前要摆：🔫 单体炮台（80）",
+                     "bomb": "当前要摆：💥 范围炮台（70）",
+                     "spike": "当前要摆：🕸 减速陷阱（50）",
+                     "bolt": "当前要摆：⚡ 电磁塔（110）",
+                     "game": "当前要摆：🎮 游戏机（140，产闪电）"}[k])
 
     def make_build(k):
         b = tk.Button(side, text=f"{BUILD_ICON[k]} {FURN[k]['name']} {FURN[k]['cost']}",
@@ -1193,7 +1641,7 @@ def open_dorm(main_app):
               bg="#1b6b46", fg=C["text"], activebackground="#27a862",
               activeforeground=C["text"], relief="flat", bd=0,
               font=("微软雅黑", 10), cursor="hand2", anchor="w",
-              padx=10, pady=5).pack(fill=tk.X, padx=12, pady=(8, 2))
+              padx=10, pady=4).pack(fill=tk.X, padx=12, pady=(6, 2))
 
     door_btn_text = tk.StringVar()
     bed_btn_text = tk.StringVar()
@@ -1203,16 +1651,16 @@ def open_dorm(main_app):
                       bg=C["card"], fg=C["text"], activebackground=C["hover"],
                       activeforeground=C["text"], relief="flat", bd=0,
                       font=("微软雅黑", 10), cursor="hand2", anchor="w",
-                      padx=10, pady=3)
-        b.pack(fill=tk.X, padx=12, pady=1)
+                      padx=10, pady=2)
+        b.pack(fill=tk.X, padx=12, pady=0)
 
     def bed_btn():
         b = tk.Button(side, textvariable=bed_btn_text, command=do_bed,
                       bg=C["card"], fg=C["text"], activebackground=C["hover"],
                       activeforeground=C["text"], relief="flat", bd=0,
                       font=("微软雅黑", 10), cursor="hand2", anchor="w",
-                      padx=10, pady=3)
-        b.pack(fill=tk.X, padx=12, pady=1)
+                      padx=10, pady=2)
+        b.pack(fill=tk.X, padx=12, pady=0)
 
     def do_door():
         ok, info = game.repair_door()
@@ -1242,12 +1690,6 @@ def open_dorm(main_app):
 
     make_btn("↻ 重新开始", do_restart, "#4a2040")
 
-    tk.Label(side, text="左键摆/升级 · 右键拆 · 塔离门越近越好",
-             font=("微软雅黑", 8), bg=C["panel"], fg=C["dim"],
-             justify="left", wraplength=205).pack(anchor="w", padx=12, pady=(6, 0))
-    tk.Label(side, text="⚡ 闪电只有游戏机产，门和床三级以上要用",
-             font=("微软雅黑", 8), bg=C["panel"], fg="#ffe066",
-             justify="left", wraplength=205).pack(anchor="w", padx=12, pady=(2, 0))
 
     # ---------- 交互 ----------
     def on_move(e):
@@ -1257,6 +1699,15 @@ def open_dorm(main_app):
         ui["mx"] = ui["my"] = -999
 
     def on_click(event, right=False):
+        # 先看有没有点到矿石 / 盲盒
+        if not right:
+            ok, info = game.pick_ore(event.x, event.y)
+            if not ok:
+                ok, info = game.open_box(event.x, event.y)
+            if ok:
+                msg_var.set(info)
+                refresh()
+                return
         idx = game.nearest_slot(event.x, event.y)
         if right:
             if idx is None:
@@ -1286,6 +1737,7 @@ def open_dorm(main_app):
                     if game.door_alive else "门已破")
         hud.set(f"💰{int(game.coins)}  ⚡{int(game.lightning)}"
                 f"({game.bolt_rate:.2f}/s)  🌙{game.night}  👻{left}  "
+                f"👥{len(game.alive_rooms())}/4  "
                 f"{door_txt}  床Lv{game.bed_lv} {game.income:.1f}/s")
         sleep_var.set("😴 起床（产金恢复）" if game.sleeping
                       else f"😴 躺下睡觉 ×{SLEEP_MULT:.0f}")
@@ -1319,10 +1771,42 @@ def open_dorm(main_app):
                 ui["floats"].append({"x": ev["x"], "y": ev["y"] - 10,
                                      "text": f"+{ev['value']}",
                                      "color": "#ffd700", "life": 0.9})
+            elif t == "coin":
+                # 床冒出来的一次性金币：往上飘一下
+                ui["floats"].append({"x": BED_X + 108, "y": BED_Y - 104,
+                                     "text": f"金币+{ev['value']}",
+                                     "color": "#ffdd55", "life": 1.1})
+            elif t == "ore":
+                ui["floats"].append({"x": ev["x"], "y": ev["y"] - 14,
+                                     "text": f"+{ev['value']} ⛏",
+                                     "color": ORE_KINDS["gold"]["color"], "life": 1.0})
+            elif t == "box":
+                ui["floats"].append({"x": ev["x"], "y": ev["y"] - 20,
+                                     "text": ev["text"], "color": "#ffe066",
+                                     "life": 1.6})
+                ui["banner"] = {"title": "🎁 好运盲盒", "sub": ev["text"],
+                                "kind": "wave", "life": 1.5}
+            elif t == "ai_door":
+                ui["floats"].append({"x": ROOM_W - 60, "y": 40,
+                                     "text": f"{ev['name']} 的门被砸开",
+                                     "color": "#ff8a9c", "life": 1.4})
+            elif t == "ai_dead":
+                ui["banner"] = {"title": f"{ev['name']} 被淘汰",
+                                "sub": "下一只鬼会换个目标", "kind": "door_break",
+                                "life": 1.6}
+            elif t == "ai_kill":
+                ui["floats"].append({"x": ROOM_W - 80, "y": 64,
+                                     "text": f"{game.ai[ev['idx']]['name']} 打死了鬼",
+                                     "color": "#9fe6ff", "life": 1.4})
             elif t == "wave":
                 nm = GHOSTS[ev["kind"]]["name"]
+                tgt = ev.get("target", 0)
+                if tgt:
+                    where = f"先去砸 {game.ai[tgt - 1]['name']} 的门"
+                else:
+                    where = "冲着你家来了，守住门"
                 ui["banner"] = {"title": f"第 {ev['n']} 夜",
-                                "sub": f"{nm} Lv{ev['n']} 冲过来了，守住门",
+                                "sub": f"{nm} Lv{ev['n']} {where}",
                                 "kind": "wave", "life": 1.7}
             elif t == "door_break":
                 ui["banner"] = {"title": "门 被 砸 开", "sub": "鬼进屋了！",
@@ -1348,6 +1832,7 @@ def open_dorm(main_app):
         if ui["banner"]:
             ui["banner"]["life"] -= DT
         draw_scene(cv, game, ui, DT)
+        draw_neighbors(ncv, game, ncv.winfo_width() or ROOM_W)
         refresh()
         if game.phase in ("fight", "over") and game.msg != msg_var.get():
             msg_var.set(game.msg)
@@ -1363,8 +1848,16 @@ def open_dorm(main_app):
 
     win.bind("<Destroy>", lambda e: on_close() if e.widget is win else None)
 
+    # 高度按内容算：别让底部提示条被裁
+    try:
+        win.update_idletasks()
+        win.geometry(f"{ROOM_W + 262}x{win.winfo_reqheight() + 4}")
+    except Exception:
+        pass
+
     refresh()
     draw_scene(cv, game, ui, DT)
+    draw_neighbors(ncv, game, ROOM_W)
     tick()
     return win
 
