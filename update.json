@@ -5,8 +5,8 @@
   ],
   "files": {
     "main_os.py": {
-      "sha256": "34cb15612a6047f3eed49faf8c2e80673e56b606a756e3ffacde6b9e77c7cb10",
-      "size": 192341
+      "sha256": "7fc6b6d088fd413ca8db07ad0387d8ae9c47bd9b08afe97aed37382d84b1c105",
+      "size": 194467
     },
     "apps_core.py": {
       "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
@@ -17,8 +17,8 @@
       "size": 106466
     },
     "minios_ui.py": {
-      "sha256": "b12449c956bba1d79412c19ef1d2774e77368d8a6a6939a6cbd8711de27bdf44",
-      "size": 32033
+      "sha256": "6aa4b4be1b23059a8392b3f41f015f3859b1335c2e28c1a2b6905d3817982077",
+      "size": 33631
     },
     "icons_data.py": {
       "sha256": "147fd7697bf35e79520d69e55a002d7686674d24ee02083cf7ad1596eb6f300a",
@@ -37,8 +37,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "6cab90ff287db02e8e31628f58cde8d59e85939884a04b2467aff9dfd8f90d30",
-      "size": 6671
+      "sha256": "e0edca7fe1095ab58f6d22f5784cbe159f6d931ce7016925fcde0f8b96a22364",
+      "size": 6827
     }
   }
 }

@@ -3657,7 +3657,9 @@ def run(app):
         win.title("⚙️ 设置中心")
         # 尺寸统一交给 minios_ui.fit_window：按屏幕实际高度收窄并居中偏上，
         # 不会再出现「底部按钮被切到屏幕外」的情况（1080p@125% 只剩 816 高）
-        minios_ui.fit_window(win, 680, 820, min_w=520, min_h=480)
+        # 窗口宽度跟着「字号」倍率走：字大了窗口还 680 宽，右边会被切掉
+        _w0 = max(680, int(680 * self.ui_scale()))
+        minios_ui.fit_window(win, _w0, 820, min_w=520, min_h=480)
         win.configure(bg=Theme.BG_MAIN)
         win.resizable(True, True)
 
@@ -3747,7 +3749,8 @@ def run(app):
         win.bind("<Destroy>", unbind_wheel, add="+")
 
         def make_group(title):
-            g = tk.LabelFrame(content, text=title, font=(UI_FONT, 10, "bold"),
+            # 前面留一个空格：分组标题的 emoji 贴着边框画，左边会被裁掉半个字形
+            g = tk.LabelFrame(content, text=" " + title, font=(UI_FONT, 10, "bold"),
                               bg=Theme.BG_MAIN, fg=Theme.ACCENT, bd=0,
                               relief=tk.FLAT, labelanchor="nw",
                               highlightthickness=1,
@@ -4270,6 +4273,42 @@ def run(app):
                     width=14).pack(side=tk.LEFT, padx=Theme.GAP)
         HoverButton(bar, "🗑 关闭", lambda: win._on_close(), Theme.BTN_DANGER,
                     width=14).pack(side=tk.RIGHT)
+
+        # ---------- 长文字自动换行 ----------
+        # 换成大字（字号 ×1.3）以后，原来那些「一行到底」的说明文字会超出窗口右边，
+        # 直接被切掉看不见。这里给放不下的 Label / 勾选框 / 单选框算一个换行宽度。
+        def wrap_texts(*_a):
+            def group_width(c):
+                """按所在分组（LabelFrame）的宽度算换行宽度，而不是按紧邻的小 Frame ——
+                小 Frame 只有几十像素宽，按它算会把一句话切成三四行。"""
+                w = c.master
+                while w is not None and not isinstance(w, tk.LabelFrame):
+                    w = getattr(w, "master", None)
+                return (w.winfo_width() if w is not None else content.winfo_width())
+
+            def walk(w):
+                for c in w.winfo_children():
+                    try:
+                        if (isinstance(c, (tk.Label, tk.Checkbutton, tk.Radiobutton))
+                                and str(c.cget("text") or "").strip()):
+                            avail = max(220, min(group_width(c), content.winfo_width()) - 44)
+                            cur = int(float(c.cget("wraplength") or 0))
+                            if c.winfo_reqwidth() > avail and cur != avail:
+                                c.configure(wraplength=avail)
+                            elif cur and c.winfo_reqwidth() < avail // 2:
+                                c.configure(wraplength=0)
+                    except Exception:
+                        pass
+                    walk(c)
+            walk(content)
+            try:
+                content.update_idletasks()
+            except Exception:
+                pass
+
+        content.bind("<Configure>", lambda e: wrap_texts(), add="+")
+        win.after(120, wrap_texts)
+        win.after(500, wrap_texts)
         return win
 
     def _toggle_setting(self, key, var):

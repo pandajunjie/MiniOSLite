@@ -170,8 +170,20 @@ class RoundButton(tk.Canvas):
             draw_round_rect(self, 1, off + 1, w - 2, off + h - 3, rr,
                             fill=bg, outline="")
             fg = self._fg if self._state != tk.DISABLED else shade(self._fg, -60)
-            self.create_text(w // 2, (h - 3) // 2 + off, text=self._text,
-                             fill=fg, font=self._font_spec)
+            tid = self.create_text(w // 2, (h - 3) // 2 + off, text=self._text,
+                                   fill=fg, font=self._font_spec)
+            # 字体回退的坑：文字里有 emoji 时 font.measure() 量不准（量不到回退字形），
+            # 算出来的按钮宽度会比真正画出来的窄，字就被左右切掉一截。
+            # 这里拿画布上文字的真实 bbox 兜一次，真放不下就把按钮自己撑宽。
+            bb = self.bbox(tid)
+            if bb and (bb[2] - bb[0]) > (w - 2 * self._padx - 4):
+                need = (bb[2] - bb[0]) + self._padx * 2 + 4
+                if w < need < 900 and not getattr(self, "_growing", False):
+                    self._growing = True
+                    try:
+                        tk.Canvas.configure(self, width=need)
+                    finally:
+                        self._growing = False
         except Exception:
             pass
 
@@ -428,6 +440,23 @@ class _FlatButton(tk.Button):
                          bg=color, **kwargs)
         self._color = color
         self._hover = hover_color or shade(color, 34)
+        # width 是按「平均字符宽」算的：中文、emoji 都比它宽，写死 width=20 时
+        # 字一放大就被左右切掉。这里按真实文字宽度反推要几个字符宽，只放大不缩小。
+        try:
+            f = tkfont.Font(font=self.cget("font"))
+            unit = max(1, f.measure("0"))
+            cjk = f.measure("国")
+            need = 0
+            for _ch in str(text):
+                _w = f.measure(_ch)
+                if ord(_ch) > 0x2000 and _w < cjk:
+                    _w = cjk          # emoji / 符号走字体回退，量不到就按一个汉字宽算
+                need += _w
+            need += 2 * int(self.cget("padx"))
+            if self.winfo_reqwidth() < need:
+                self.configure(width=int(need / unit) + 1)
+        except Exception:
+            pass
         self.bind("<Enter>", lambda e: self._safe_bg(self._hover))
         self.bind("<Leave>", lambda e: self._safe_bg(self._color))
 
