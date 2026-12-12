@@ -81,8 +81,18 @@ GHOST_SPD_PER_NIGHT = 2.2
 GHOST_RAGE_AFTER = 60.0      # 一夜打超过这么多秒，鬼开始暴怒
 GHOST_RAGE_STEP = 0.04       # 暴怒后每秒伤害 +6%，逼出结局，别让一夜拖几分钟
 
-# 五种设施：三种打鬼，一种控场（电磁塔），一种产闪电（游戏机）
-BUILD_ICON = {"gun": "🔫", "bomb": "💥", "spike": "🕸", "bolt": "⚡", "game": "🎮"}
+# ---------- 矿场：自己建，跟床一样躺着产金 ----------
+MINE_COST = 120              # 一级矿场造价
+MINE_INCOME = 1.6            # 一级矿场每秒金币
+MINE_LV_MULT = 1.9           # 每升一级，产量 ×1.9
+MINE_MAX_LV = 5              # 矿场封顶（铁 → 银 → 金 → 钻石 → 水晶）
+MINE_BURST_EVERY = 2.4       # 每 2.4 秒冒一次「金币+N」
+MINE_TIERS = [("铁矿", "#9aa7bd"), ("银矿", "#d8e2f0"), ("金矿", "#ffd24a"),
+              ("钻石", "#7ef0ff"), ("水晶", "#c07bff")]
+
+# 六种设施：三种打鬼，一种控场（电磁塔），一种产闪电（游戏机），一种产金币（矿场）
+BUILD_ICON = {"gun": "🔫", "bomb": "💥", "spike": "🕸", "bolt": "⚡",
+              "game": "🎮", "mine": "⛏"}
 
 FURN = {
     "gun":   {"name": "单体炮台", "cost": 80, "dmg": 13, "cd": 0.65, "range": 155,
@@ -95,6 +105,8 @@ FURN = {
               "hp": 100, "aoe": False, "stun": 0.55, "color": "#ffe066"},
     "game":  {"name": "游戏机", "cost": 140, "dmg": 0, "cd": 1.0, "range": 0,
               "hp": 150, "gen": True, "color": "#8ef0c0"},
+    "mine":  {"name": "矿场", "cost": MINE_COST, "dmg": 0, "cd": 1.0, "range": 0,
+              "hp": 120, "mine": True, "color": "#ffd24a"},
 }
 
 # 闪电：后期升级材料，只能靠游戏机产
@@ -121,17 +133,6 @@ CLEAR_BONUS = 25
 # ---------- 金币：床每攒一阵冒一次「金币+N」，不再一帧加一点 ----------
 COIN_BURST_EVERY = 1.6       # 每 1.6 秒结算一次
 COIN_BURST_MIN = 1           # 一次至少冒 1 个
-
-# ---------- 地上的矿石：点一下捡走换金币 ----------
-ORE_KINDS = {
-    "iron":   {"name": "铁矿", "value": 26,  "color": "#9aa7bd", "r": 9,  "w": 46},
-    "silver": {"name": "银矿", "value": 72,  "color": "#d8e2f0", "r": 9,  "w": 28},
-    "gold":   {"name": "金矿", "value": 165, "color": "#ffd24a", "r": 10, "w": 18},
-    "gem":    {"name": "钻石", "value": 420, "color": "#7ef0ff", "r": 8,  "w": 8},
-}
-ORE_SPAWN_MIN, ORE_SPAWN_MAX = 10.0, 18.0
-ORE_MAX = 3                  # 地上最多同时躺几块
-ORE_LIFE = 26.0              # 没人捡就消失
 
 # ---------- 好运盲盒：白捡，点开随机给好东西 ----------
 BOX_SPAWN_MIN, BOX_SPAWN_MAX = 30.0, 46.0
@@ -180,13 +181,11 @@ class DormGame:
         self.flashes = []              # 炮口火光
         self.uid = 1                   # 给每只鬼发个编号，子弹靠它锁定
         self.events = []
-        self.msg = "先躺下攒金币；地上矿石点一下捡，🎁盲盒白开；鬼也会去砸邻居的门。"
+        self.msg = "先躺下攒金币，再摆矿场躺着产金；🎁盲盒白开；鬼也会去砸邻居的门。"
         # 金币结算：攒在池子里，到点一次性冒出来
         self.coin_cd = COIN_BURST_EVERY
         self.coin_pool = 0.0
-        # 地上的矿石 / 盲盒
-        self.ores = []                     # [{"x","y","kind","life"}]
-        self.ore_cd = self.rng.uniform(5.0, 8.0)
+        # 地上的好运盲盒
         self.box = None                    # {"x","y","life"}
         self.box_cd = self.rng.uniform(18.0, 26.0)
         # 三个人机邻居：各自有房间、门、床、炮台，自己会升级
@@ -210,6 +209,23 @@ class DormGame:
     def income(self):
         return (BED_INCOME * (1 + BED_INCOME_STEP * (self.bed_lv - 1))
                 * (SLEEP_MULT if self.sleeping else 1.0))
+
+    @staticmethod
+    def mine_income(lv):
+        return MINE_INCOME * (MINE_LV_MULT ** (max(1, lv) - 1))
+
+    @staticmethod
+    def mine_up_cost(lv):
+        return int(MINE_COST * 0.9 * (1.45 ** (max(1, lv) - 1)))
+
+    @property
+    def mine_rate(self):
+        return sum(self.mine_income(b["lv"]) for b in self.furn.values()
+                   if FURN[b["kind"]].get("mine"))
+
+    @property
+    def mine_count(self):
+        return sum(1 for b in self.furn.values() if FURN[b["kind"]].get("mine"))
 
     @property
     def door_max(self):
@@ -358,31 +374,10 @@ class DormGame:
                     break
             if bad:
                 continue
-            for o in self.ores:
-                if math.hypot(x - o["x"], y - o["y"]) < clear:
-                    bad = True
-                    break
-            if bad:
-                continue
             if self.box and math.hypot(x - self.box["x"], y - self.box["y"]) < clear:
                 continue
             return x, y
         return None
-
-    def _spawn_ore(self):
-        if len(self.ores) >= ORE_MAX:
-            return
-        spot = self._free_floor_spot(34)
-        if spot is None:
-            return
-        kinds, weights = [], []
-        for k, spec in ORE_KINDS.items():
-            kinds.append(k)
-            # 夜数越高，好东西越容易出
-            weights.append(spec["w"] * (1.0 + 0.04 * max(0, self.night - 1)))
-        kind = self.rng.choices(kinds, weights=weights, k=1)[0]
-        self.ores.append({"x": spot[0], "y": spot[1], "kind": kind,
-                          "life": ORE_LIFE})
 
     def _spawn_box(self):
         if self.box is not None:
@@ -393,15 +388,7 @@ class DormGame:
         self.box = {"x": spot[0], "y": spot[1], "life": BOX_LIFE}
 
     def _update_pickups(self, dt):
-        """矿石/盲盒的出现与过期"""
-        self.ore_cd -= dt
-        if self.ore_cd <= 0:
-            self._spawn_ore()
-            self.ore_cd = self.rng.uniform(ORE_SPAWN_MIN, ORE_SPAWN_MAX)
-        for o in self.ores:
-            o["life"] -= dt
-        self.ores = [o for o in self.ores if o["life"] > 0]
-
+        """盲盒的出现与过期"""
         self.box_cd -= dt
         if self.box_cd <= 0:
             self._spawn_box()
@@ -410,17 +397,6 @@ class DormGame:
             self.box["life"] -= dt
             if self.box["life"] <= 0:
                 self.box = None
-
-    def pick_ore(self, x, y, reach=26):
-        for i, o in enumerate(self.ores):
-            if math.hypot(o["x"] - x, o["y"] - y) <= reach:
-                spec = ORE_KINDS[o["kind"]]
-                del self.ores[i]
-                self.coins += spec["value"]
-                self.events.append({"type": "ore", "x": o["x"], "y": o["y"],
-                                    "value": spec["value"], "name": spec["name"]})
-                return True, f"捡到{spec['name']} +{spec['value']} 金币"
-        return False, ""
 
     def _free_slot_near_door(self):
         """给盲盒送的炮台找个靠近门的空位"""
@@ -568,6 +544,18 @@ class DormGame:
         if not b:
             return False, "这里什么都没有"
         spec = FURN[b["kind"]]
+        if spec.get("mine"):
+            if b["lv"] >= MINE_MAX_LV:
+                return False, f"矿场已经满级（Lv{MINE_MAX_LV}）"
+            cost = self.mine_up_cost(b["lv"])
+            if self.coins < cost:
+                return False, f"金币不够（要 {cost}）"
+            self.coins -= cost
+            b["lv"] += 1
+            b["max"] += 25
+            b["hp"] = b["max"]
+            tier = MINE_TIERS[b["lv"] - 1][0]
+            return True, (f"矿场升级成{tier}：{self.mine_income(b['lv']):.1f}/秒")
         cost = int(spec["cost"] * 0.7) * b["lv"]
         if self.coins < cost:
             return False, f"金币不够（要 {cost}）"
@@ -637,6 +625,22 @@ class DormGame:
             self.msg = (f"第 {self.night} 夜的鬼去砸 {self.ai[room - 1]['name']} 的门了")
         self.uid += 1
 
+    def _update_mines(self, dt):
+        """矿场：自己慢慢攒，每 2.4 秒冒一次「金币+N」，跟床一样是整笔进账"""
+        for b in self.furn.values():
+            if not FURN[b["kind"]].get("mine"):
+                continue
+            b["acc"] = b.get("acc", 0.0) + self.mine_income(b["lv"]) * dt
+            b["mcd"] = b.get("mcd", MINE_BURST_EVERY * 0.5) - dt
+            if b["mcd"] <= 0:
+                n = int(b["acc"])
+                if n >= 1:
+                    b["acc"] -= n
+                    self.coins += n
+                    self.events.append({"type": "mine", "slot": b["slot"],
+                                        "value": n})
+                b["mcd"] = MINE_BURST_EVERY
+
     # ==================== 一步 ====================
     def step(self, dt):
         if self.phase == "over":
@@ -657,6 +661,7 @@ class DormGame:
                 self.coin_pool = max(0.0, self.coin_pool)
             self.coin_cd = COIN_BURST_EVERY
         self.lightning += self.bolt_rate * dt     # 游戏机准备阶段也在转
+        self._update_mines(dt)
         self._update_ai(dt)
         self._update_pickups(dt)
         if self.flash > 0:
@@ -1187,6 +1192,40 @@ def draw_furn(cv, game):
                 cv.create_line(sx + k * 5, sy - r * 0.75,
                                sx + k * 10 + math.sin(ph + k) * 5, sy - r * 1.25,
                                fill="#fff6b0", width=2)
+        elif b["kind"] == "mine":
+            # 矿场：一堆石头，里面长晶体；等级越高晶体越多越大
+            name, mcol = MINE_TIERS[min(b["lv"], MINE_MAX_LV) - 1]
+            cv.create_oval(sx - r - 1, sy + r * 0.2, sx + r + 1, sy + r,
+                           fill="#2b3247", width=0)                 # 石堆影子
+            cv.create_oval(sx - r * 0.95, sy + r * 0.05, sx + r * 0.1,
+                           sy + r * 0.75, fill="#49536e", width=0)
+            cv.create_oval(sx - r * 0.2, sy + r * 0.12, sx + r * 0.95,
+                           sy + r * 0.8, fill="#3d4760", width=0)
+            cv.create_oval(sx - r * 0.55, sy - r * 0.1, sx + r * 0.35,
+                           sy + r * 0.42, fill="#586382", width=0)
+            # 晶体簇：中间一根最高的，两边依次变矮
+            spikes = [(-0.45, 0.62), (0.42, 0.66), (0.0, 1.0)]
+            if b["lv"] >= 3:
+                spikes += [(-0.15, 0.8), (0.18, 0.78)]
+            if b["lv"] >= 5:
+                spikes += [(-0.62, 0.45), (0.6, 0.48)]
+            for fx, fh in spikes:
+                h = (7 + b["lv"] * 2.6) * fh
+                cx = sx + fx * r
+                w = 3.4 + b["lv"] * 0.35
+                cv.create_polygon(cx, sy + 2 - h,
+                                  cx + w, sy - h * 0.32,
+                                  cx + w * 0.75, sy + 5,
+                                  cx - w * 0.75, sy + 5,
+                                  cx - w, sy - h * 0.32,
+                                  fill=mcol, outline="#ffffff", width=1)
+                cv.create_line(cx, sy + 2 - h, cx - w * 0.3, sy - h * 0.1,
+                               fill="#ffffff")
+            if b["lv"] >= 4:                       # 高级矿场自带呼吸光晕
+                gl = 0.5 + 0.5 * math.sin(game.t * 3.4 + sx)
+                cv.create_oval(sx - r - 3 - gl * 4, sy - r - 1 - gl * 4,
+                               sx + r + 3 + gl * 4, sy + r + 2,
+                               outline=mcol, width=1)
         elif b["kind"] == "game":
             # 游戏机：机柜 + 屏幕 + 摇杆 + 顶上的灯条
             cv.create_rectangle(sx - 14, sy - r - 6, sx + 14, sy + r + 4,
@@ -1219,6 +1258,11 @@ def draw_furn(cv, game):
             cv.create_text(sx, sy + r + 12,
                            text=f"⚡{ARCADE_RATE * (1 + ARCADE_LV_STEP * (b['lv'] - 1)):.2f}/s",
                            font=("Consolas", 8, "bold"), fill=col)
+        elif b["kind"] == "mine":
+            nm, mc = MINE_TIERS[min(b["lv"], MINE_MAX_LV) - 1]
+            cv.create_text(sx, sy + r + 11,
+                           text=f"{nm} {game.mine_income(b['lv']):.1f}/s",
+                           font=("微软雅黑", 7, "bold"), fill=mc)
         else:
             cv.create_text(sx, sy + r + 12, text=f"{b['lv']}",
                            font=("Consolas", 8, "bold"), fill=C["dim"])
@@ -1436,26 +1480,7 @@ def draw_over(cv, game):
 
 
 def draw_pickups(cv, game):
-    """地上的矿石与好运盲盒"""
-    for o in game.ores:
-        spec = ORE_KINDS[o["kind"]]
-        x, y = o["x"], o["y"]
-        pulse = 0.5 + 0.5 * math.sin(game.t * 4.2 + x * 0.1)
-        rr = spec["r"] + 6 + pulse * 3
-        cv.create_oval(x - rr, y - rr, x + rr, y + rr,
-                       outline=spec["color"], width=1)
-        cv.create_oval(x - spec["r"], y - spec["r"] * 0.85,
-                       x + spec["r"], y + spec["r"] * 0.85,
-                       fill="#2a3144", outline="#4a5470")
-        cv.create_polygon(x, y - spec["r"] * 0.95,
-                          x + spec["r"] * 0.6, y - spec["r"] * 0.05,
-                          x, y + spec["r"] * 0.8,
-                          x - spec["r"] * 0.6, y - spec["r"] * 0.05,
-                          fill=spec["color"], width=0)
-        cv.create_text(x, y + spec["r"] + 9,
-                       text=f"{spec['name']} {spec['value']}",
-                       font=("微软雅黑", 7, "bold"), fill=spec["color"])
-
+    """地上的好运盲盒"""
     b = game.box
     if b:
         x, y = b["x"], b["y"]
@@ -1579,7 +1604,7 @@ def open_dorm(main_app):
     foot = tk.Frame(win, bg=C["panel"], height=24)
     foot.pack(fill=tk.X, side=tk.BOTTOM)
     foot.pack_propagate(False)
-    tk.Label(foot, text="左键摆/升级 · 右键拆 · ⛏矿石点一下捡 · 🎁盲盒白送 · 👥鬼也会砸邻居的门 · ⚡闪电靠游戏机",
+    tk.Label(foot, text="左键摆/升级 · 右键拆 · ⛏矿场自己建、躺着产金 · 🎁盲盒白送 · 👥鬼也会砸邻居的门 · ⚡闪电靠游戏机",
              font=("微软雅黑", 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
 
     # ---------- 邻居条：三张小卡，谁家挨打了直接看得见 ----------
@@ -1616,7 +1641,9 @@ def open_dorm(main_app):
                      "bomb": "当前要摆：💥 范围炮台（70）",
                      "spike": "当前要摆：🕸 减速陷阱（50）",
                      "bolt": "当前要摆：⚡ 电磁塔（110）",
-                     "game": "当前要摆：🎮 游戏机（140，产闪电）"}[k])
+                     "game": "当前要摆：🎮 游戏机（140，产闪电）",
+                     "mine": f"当前要摆：⛏ 矿场（{MINE_COST}，"
+                             f"躺着产金 {MINE_INCOME:.1f}/秒）"}[k])
 
     def make_build(k):
         b = tk.Button(side, text=f"{BUILD_ICON[k]} {FURN[k]['name']} {FURN[k]['cost']}",
@@ -1627,7 +1654,7 @@ def open_dorm(main_app):
         b.pack(fill=tk.X, padx=12, pady=0)
         return b
 
-    for k in ("gun", "bomb", "spike", "bolt", "game"):
+    for k in ("gun", "bomb", "spike", "bolt", "game", "mine"):
         make_build(k)
 
     sleep_var = tk.StringVar()
@@ -1699,11 +1726,9 @@ def open_dorm(main_app):
         ui["mx"] = ui["my"] = -999
 
     def on_click(event, right=False):
-        # 先看有没有点到矿石 / 盲盒
+        # 先看有没有点到盲盒
         if not right:
-            ok, info = game.pick_ore(event.x, event.y)
-            if not ok:
-                ok, info = game.open_box(event.x, event.y)
+            ok, info = game.open_box(event.x, event.y)
             if ok:
                 msg_var.set(info)
                 refresh()
@@ -1738,7 +1763,9 @@ def open_dorm(main_app):
         hud.set(f"💰{int(game.coins)}  ⚡{int(game.lightning)}"
                 f"({game.bolt_rate:.2f}/s)  🌙{game.night}  👻{left}  "
                 f"👥{len(game.alive_rooms())}/4  "
-                f"{door_txt}  床Lv{game.bed_lv} {game.income:.1f}/s")
+                f"{door_txt}  床Lv{game.bed_lv} {game.income:.1f}/s"
+                + (f"  ⛏{game.mine_count} {game.mine_rate:.1f}/s"
+                   if game.mine_count else ""))
         sleep_var.set("😴 起床（产金恢复）" if game.sleeping
                       else f"😴 躺下睡觉 ×{SLEEP_MULT:.0f}")
         # 按钮上直接写清「花多少、得到多少」
@@ -1776,10 +1803,11 @@ def open_dorm(main_app):
                 ui["floats"].append({"x": BED_X + 108, "y": BED_Y - 104,
                                      "text": f"金币+{ev['value']}",
                                      "color": "#ffdd55", "life": 1.1})
-            elif t == "ore":
-                ui["floats"].append({"x": ev["x"], "y": ev["y"] - 14,
-                                     "text": f"+{ev['value']} ⛏",
-                                     "color": ORE_KINDS["gold"]["color"], "life": 1.0})
+            elif t == "mine":
+                mx, my = SLOTS[ev["slot"]]
+                ui["floats"].append({"x": mx + 4, "y": my - 26,
+                                     "text": f"金币+{ev['value']}",
+                                     "color": "#ffd24a", "life": 1.1})
             elif t == "box":
                 ui["floats"].append({"x": ev["x"], "y": ev["y"] - 20,
                                      "text": ev["text"], "color": "#ffe066",

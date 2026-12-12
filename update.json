@@ -13,8 +13,8 @@
       "size": 174909
     },
     "apps_games.py": {
-      "sha256": "71bb5d28825d851fdfa65afa78d541048c4cb9e6b4d10b8c9afbd229a6fa9621",
-      "size": 104544
+      "sha256": "60ce0f918414c3d5dec40774a0fc6b2fddb7426f0d4f208a82ac116f5b970d60",
+      "size": 106341
     },
     "minios_ui.py": {
       "sha256": "771e4b730aefe93efa42ff79fe9367cb7a1144778e7ce5eda188ccfac9c2ae1b",
@@ -37,8 +37,8 @@
       "size": 46787
     },
     "CHANGELOG.md": {
-      "sha256": "80956e8aca3919e34a3ff69dce03f46660c338b5352c17fea577dec676c2f922",
-      "size": 5516
+      "sha256": "3812ba4efc88d42df856c3bae1587265b9718e469ca1da242625e7c5a69b824d",
+      "size": 5651
     }
   }
 }
