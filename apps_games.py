@@ -1908,10 +1908,11 @@ if __name__ == "__main__":
     _root.mainloop()
 
 
+# ======================================================================
+# 植物大战僵尸（原 pvz.py，重写版：10 植物 / 8 僵尸 / 8 关 + 无尽）
+# ======================================================================
+import tkinter.font as tkfont
 
-# ======================================================================
-# 来自 pvz.py
-# ======================================================================
 try:
     from main_os import Theme
 except ImportError:                      # 单独跑时用同一套配色
@@ -1931,86 +1932,156 @@ except ImportError:                      # 单独跑时用同一套配色
         BTN_DEFAULT = "#533483"
         TEXT = "#ffffff"
         TEXT_DIM = "#a0a8b8"
-        TASKBAR = "#0d0d1a"
-        TASKBAR_HOVER = "#2a2a4a"
-        START_BG = "#0d0d1a"
-        START_HOVER = "#1e4d8c"
 
-# ---------------- 节奏参数（单位：tick，1 tick = TICK_MS 毫秒） ----------------
+# ---------------- 节奏参数（1 tick = TICK_MS 毫秒） ----------------
 TICK_MS = 50
-SUN_INTERVAL = 140          # 每 7 秒天上掉一朵阳光
-SUNFLOWER_INTERVAL = 160    # 向日葵每 8 秒产一朵
-WAVE_INTERVAL = 380         # 两波之间约 19 秒
+SUN_INTERVAL = 130          # 天上每 6.5 秒掉一朵阳光
+WAVE_INTERVAL = 340         # 两波之间约 17 秒
 EAT_TICKS = 8               # 僵尸每 0.4 秒咬一口
-SHOOT_INTERVAL = 40         # 豌豆射手每 2 秒一发
-CHERRY_FUSE = 30            # 樱桃 1.5 秒后爆炸
+SHOOT_INTERVAL = 40         # 射手每 2 秒一发
+CHERRY_FUSE = 30            # 樱桃 / 辣椒 1.5 秒后生效
 PEA_SPEED = 7
-PEA_DAMAGE = 25
-ICE_DAMAGE = 18
-SLOW_TICKS = 300            # 寒冰减速持续 15 秒
+SLOW_TICKS = 300            # 寒冰减速 15 秒
+POTATO_ARM = 100            # 土豆雷埋 5 秒才能炸
+CHOMP_CHEW = 240            # 大嘴花嚼 12 秒
+SPIKE_TICK = 20             # 地刺每 1 秒结算一次
 
 PLANTS = {
-    "sunflower": {"name": "向日葵", "icon": "🌻", "cost": 50, "hp": 30,
-                  "color": "#FFD700", "desc": "定时产出阳光"},
-    "peashooter": {"name": "豌豆射手", "icon": "🌱", "cost": 100, "hp": 40,
+    "sunflower": {"name": "向日葵", "icon": "🌻", "cost": 50, "hp": 30, "cd": 200,
+                  "kind": "sun", "every": 150, "amount": 25,
+                  "color": "#FFD700", "desc": "定时产阳光"},
+    "peashooter": {"name": "豌豆射手", "icon": "🌱", "cost": 100, "hp": 40, "cd": 200,
+                   "kind": "shoot", "peas": 1, "damage": 25, "interval": 40,
                    "color": "#2ECC71", "desc": "向前发射豌豆"},
-    "ice": {"name": "寒冰射手", "icon": "❄️", "cost": 150, "hp": 40,
+    "wall": {"name": "坚果墙", "icon": "🥜", "cost": 75, "hp": 320, "cd": 420,
+             "kind": "wall", "color": "#D2A679", "desc": "血厚，替后排挡伤害"},
+    "repeater": {"name": "双发射手", "icon": "🌿", "cost": 200, "hp": 40, "cd": 260,
+                 "kind": "shoot", "peas": 2, "damage": 25, "interval": 40,
+                 "color": "#27AE60", "desc": "一次打两发"},
+    "ice": {"name": "寒冰射手", "icon": "❄️", "cost": 175, "hp": 40, "cd": 280,
+            "kind": "shoot", "peas": 1, "damage": 18, "interval": 44, "ice": True,
             "color": "#66D9FF", "desc": "豌豆附带减速"},
-    "wall": {"name": "坚果墙", "icon": "🥜", "cost": 75, "hp": 240,
-             "color": "#D2A679", "desc": "高血量肉盾"},
-    "cherry": {"name": "樱桃炸弹", "icon": "🍒", "cost": 200, "hp": 1,
-               "color": "#E74C3C", "desc": "放下即爆，清一圈僵尸"},
+    "potato": {"name": "土豆雷", "icon": "🥔", "cost": 25, "hp": 1, "cd": 500,
+               "kind": "mine", "arm": POTATO_ARM,
+               "color": "#C49A6C", "desc": "埋 5 秒，踩上就炸"},
+    "chomper": {"name": "大嘴花", "icon": "🌺", "cost": 150, "hp": 40, "cd": 420,
+                "kind": "chomp", "chew": CHOMP_CHEW,
+                "color": "#E67E22", "desc": "一口吞一只，再嚼 12 秒"},
+    "spike": {"name": "地刺", "icon": "🪴", "cost": 100, "hp": 1, "cd": 320,
+              "kind": "spike", "damage": 12,
+              "color": "#8E9BAE", "desc": "僵尸踩过持续掉血"},
+    "cherry": {"name": "樱桃炸弹", "icon": "🍒", "cost": 200, "hp": 1, "cd": 700,
+               "kind": "boom", "fuse": CHERRY_FUSE, "radius": 1.45,
+               "color": "#E74C3C", "desc": "1.5 秒后炸一圈"},
+    "jalapeno": {"name": "火爆辣椒", "icon": "🌶️", "cost": 150, "hp": 1, "cd": 700,
+                 "kind": "rowboom", "fuse": CHERRY_FUSE,
+                 "color": "#C0392B", "desc": "烧掉整行僵尸"},
 }
-PLANT_ORDER = ("sunflower", "peashooter", "ice", "wall", "cherry")
+PLANT_ORDER = ("sunflower", "peashooter", "wall", "repeater", "ice",
+               "potato", "chomper", "spike", "cherry", "jalapeno")
 
 ZOMBIES = {
-    "normal": {"icon": "🧟", "hp": 100, "speed": 1.5, "damage": 12, "name": "普通僵尸"},
-    "fast": {"icon": "🏃", "hp": 80, "speed": 2.6, "damage": 10, "name": "快速僵尸"},
-    "bucket": {"icon": "🪣", "hp": 280, "speed": 1.2, "damage": 18, "name": "铁桶僵尸"},
+    "normal": {"name": "普通僵尸", "icon": "🧟", "hp": 100, "speed": 1.5, "damage": 12},
+    "flag": {"name": "旗帜僵尸", "icon": "🚩", "hp": 110, "speed": 1.7, "damage": 12},
+    "cone": {"name": "路障僵尸", "icon": "🚧", "hp": 250, "speed": 1.4, "damage": 14},
+    "fast": {"name": "快速僵尸", "icon": "🏃", "hp": 80, "speed": 2.8, "damage": 10},
+    "pole": {"name": "撑杆跳僵尸", "icon": "🤾", "hp": 120, "speed": 2.6,
+             "damage": 12, "jump": True},
+    "bucket": {"name": "铁桶僵尸", "icon": "🪣", "hp": 340, "speed": 1.2, "damage": 18},
+    "door": {"name": "铁门僵尸", "icon": "🚪", "hp": 480, "speed": 1.0, "damage": 20},
+    "paper": {"name": "报纸僵尸", "icon": "📰", "hp": 160, "speed": 1.1,
+              "damage": 16, "rage": True},
 }
 
-# 每关解锁一种新植物：第 1 关只有豌豆射手，越往后越多
+# 每关解锁新植物 / 新僵尸，8 关之后进无尽
 LEVELS = [
     {"waves": [1], "hp": 1.0, "speed": 0.9, "types": ["normal"],
      "plants": ["peashooter"], "sun": 100},
-    {"waves": [2, 3], "hp": 1.0, "speed": 1.0, "types": ["normal"],
+    {"waves": [2, 2], "hp": 1.0, "speed": 1.0, "types": ["normal"],
      "plants": ["peashooter", "sunflower"], "sun": 150},
-    {"waves": [3, 4, 4], "hp": 1.05, "speed": 1.0,
-     "types": ["normal", "fast"],
-     "plants": ["peashooter", "sunflower", "wall"], "sun": 160},
-    {"waves": [3, 4, 4, 5], "hp": 1.15, "speed": 1.05,
-     "types": ["normal", "fast"],
-     "plants": ["peashooter", "sunflower", "wall", "ice"], "sun": 170},
-    {"waves": [4, 4, 5, 5], "hp": 1.3, "speed": 1.1,
-     "types": ["normal", "fast", "bucket"],
-     "plants": ["peashooter", "sunflower", "wall", "ice", "cherry"],
-     "sun": 180},
+    {"waves": [2, 3, 3], "hp": 1.0, "speed": 1.0, "types": ["normal", "cone"],
+     "plants": ["peashooter", "sunflower", "wall"], "sun": 175},
+    {"waves": [3, 3, 4], "hp": 1.05, "speed": 1.0,
+     "types": ["normal", "cone", "flag"],
+     "plants": ["peashooter", "sunflower", "wall", "repeater"], "sun": 200},
+    {"waves": [3, 4, 4], "hp": 1.1, "speed": 1.05,
+     "types": ["normal", "cone", "fast"],
+     "plants": ["peashooter", "sunflower", "wall", "repeater", "ice"], "sun": 200},
+    {"waves": [3, 4, 4], "hp": 1.1, "speed": 1.0,
+     "types": ["cone", "fast", "flag"],
+     "plants": ["peashooter", "sunflower", "wall", "repeater", "ice", "potato"],
+     "sun": 250},
+    {"waves": [4, 4, 5], "hp": 1.2, "speed": 1.08,
+     "types": ["cone", "bucket", "pole", "flag"],
+     "plants": ["peashooter", "sunflower", "wall", "repeater", "ice", "potato",
+                "chomper", "spike"], "sun": 275},
+    {"waves": [5, 5, 6], "hp": 1.25, "speed": 1.12,
+     "types": ["cone", "bucket", "door", "paper", "pole"],
+     "plants": list(PLANT_ORDER), "sun": 300},
 ]
+
+
+# Tk 8.6 的 Canvas 文字只能把 emoji 画成黑白轮廓，这里用 Pillow 先渲染成彩色小图
+_PVZ_SPRITES = {}
+
+
+def _pvz_sprite(emoji, px):
+    key = (emoji, int(px))
+    if key in _PVZ_SPRITES:
+        return _PVZ_SPRITES[key]
+    img = None
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageTk
+        size = max(10, int(px))
+        font = ImageFont.truetype(r"C:\Windows\Fonts\seguiemj.ttf", size)
+        sheet = Image.new("RGBA", (size * 3, size * 3), (0, 0, 0, 0))
+        ImageDraw.Draw(sheet).text((size // 2, size // 2), emoji,
+                                   font=font, embedded_color=True)
+        box = sheet.getbbox()
+        if box:
+            img = ImageTk.PhotoImage(sheet.crop((max(0, box[0] - 1), max(0, box[1] - 1),
+                                                 box[2] + 1, box[3] + 1)))
+    except Exception:
+        img = None
+    _PVZ_SPRITES[key] = img
+    return img
 
 
 class PlantVsZombieGame:
     COLS, ROWS = 9, 5
-    CELL_W, CELL_H = 80, 90
-    OFF_X, OFF_Y = 100, 50
 
     def __init__(self, main_app, parent):
         self.main_app = main_app
         self.parent = parent
 
         self.running = True
-        self.afters = []
+        self.afters = set()
         self.tick = 0
         self.round_on = False
+        self.level_index = 0
+        self._ending = False
 
-        self.settings = dict(self._default_settings())
+        self.sun = 0
+        self.sun_timer = 0
+        self.wave_queue = []
+        self.wave_done = 0
+        self.waves_total = 0
+        self.wave_timer = 110
+        self._next_row = 0
 
         self.plants = []
         self.zombies = []
         self.suns = []
         self.projectiles = []
+        self.mowers = []
+        self.cooldowns = {}
+        self.cards = {}
 
-        # 跟着界面缩放走：130% 时棋盘和窗口一起放大，字号本来就会跟着 tk scaling 变大，
-        # 但窗口尺寸写死 900x600 就会把顶栏和底部状态条切掉。
+        self.drag = {"on": False, "plant": None, "ghost": None}
+        self.shovel = False
+        self._status_after = None
+
+        # 跟着界面缩放走：窗口、棋盘、卡片、状态条一起放大
         try:
             z = float(main_app.zoom())
         except Exception:
@@ -2020,39 +2091,46 @@ class PlantVsZombieGame:
         self.CELL_H = int(90 * self.S)
         self.OFF_X = int(100 * self.S)
         self.OFF_Y = int(50 * self.S)
+        self.C_W = int(900 * self.S)
+        # 底部留一点草地边，不然第五行贴着状态栏像被切了
+        self.C_H = self.OFF_Y + self.ROWS * self.CELL_H + int(20 * self.S)
 
         self.win = main_app.register_window(tk.Toplevel(parent))
         self.win.title("🌻 植物大战僵尸")
         self.win.configure(bg=Theme.BG_MAIN)
         self.win.resizable(False, False)
 
-        self.sun_var = tk.StringVar(value="☀️ 150")
+        self.sun_var = tk.StringVar(value="☀️ 0")
         self.info_var = tk.StringVar(value="第 1 关")
-        self.status_var = tk.StringVar(value="把卡片拖到草坪上种植")
-
-        self.cards = {}
-        self.drag = {"on": False, "plant": None, "ghost": None}
+        self.status_var = tk.StringVar(value="拖动卡片到草坪上种植")
 
         self._build_ui()
-        self._start_round()
+        self._start_level(0)
         self._loop()
 
     # ====================== 基础 ======================
-    @staticmethod
-    def _default_settings():
-        return {"level": 0, "sun": 150, "sun_timer": 0, "wave_timer": 0,
-                "wave_queue": [], "wave_index": 0, "total_waves": 0}
+    def _sprite(self, emoji, px):
+        return _pvz_sprite(emoji, px)
 
     def _later(self, ms, fn):
         if not self.running:
             return None
-        aid = self.win.after(ms, fn)
-        self.afters.append(aid)
-        return aid
+
+        def run():
+            self.afters.discard(aid)
+            if self.running:
+                fn()
+
+        try:
+            aid = self.win.after(ms, run)
+            self.afters.add(aid)
+            return aid
+        except Exception:
+            return None
 
     def close(self):
         self.running = False
-        for aid in self.afters:
+        for aid in list(self.afters):
             try:
                 self.win.after_cancel(aid)
             except Exception:
@@ -2069,38 +2147,41 @@ class PlantVsZombieGame:
 
     # ====================== 界面 ======================
     def _build_ui(self):
-        # 顶栏/底栏高度按字体真实行高算：字号放大后写死 78 / 26 会把卡片和说明切掉
         try:
-            import tkinter.font as _tkfont
-            _card_h = (_tkfont.Font(font=("Segoe UI Emoji", 15)).metrics("linespace")
-                       + 2 * _tkfont.Font(font=(UI_FONT, 7)).metrics("linespace") + 14)
-            _bar_h = _tkfont.Font(font=(UI_FONT, 9)).metrics("linespace") + 14
+            card_h = (tkfont.Font(font=("Segoe UI Emoji", 15)).metrics("linespace")
+                      + 2 * tkfont.Font(font=(UI_FONT, 7)).metrics("linespace") + 14)
+            bar_h = tkfont.Font(font=(UI_FONT, 9)).metrics("linespace") + 16
         except Exception:
-            _card_h, _bar_h = 78, 26
-        top_h = max(int(78 * self.S), _card_h + 8)
-        bar_h = max(int(26 * self.S), _bar_h)
+            card_h, bar_h = 78, 28
+        top_h = max(int(78 * self.S), card_h + 18)
 
         top = tk.Frame(self.win, bg=Theme.BG_PANEL, height=top_h)
         top.pack(fill=tk.X)
         top.pack_propagate(False)
 
         left = tk.Frame(top, bg=Theme.BG_PANEL)
-        left.pack(side=tk.LEFT, padx=(14, 4), pady=8)
+        left.pack(side=tk.LEFT, padx=(14, 6), pady=8)
         tk.Label(left, textvariable=self.sun_var, font=(UI_FONT, 15, "bold"),
                  bg=Theme.BG_PANEL, fg=Theme.GOLD).pack(anchor="w")
         tk.Label(left, textvariable=self.info_var, font=(UI_FONT, 9),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w")
 
-        self.card_row = tk.Frame(top, bg=Theme.BG_PANEL)
-        self.card_row.pack(side=tk.LEFT, padx=8, pady=6)
-        self._refresh_cards()
+        self.shovel_btn = tk.Button(top, text="🧹 铲子", font=(UI_FONT, 9),
+                                    bg=Theme.BG_CARD, fg=Theme.TEXT, bd=0,
+                                    relief=tk.FLAT, cursor="hand2",
+                                    activebackground=Theme.BTN_DANGER,
+                                    command=self._toggle_shovel)
+        self.shovel_btn.pack(side=tk.RIGHT, padx=(6, 12))
 
-        self.canvas = tk.Canvas(self.win, width=int(900 * self.S),
-                                height=int(500 * self.S), bg="#4CAF50",
-                                highlightthickness=0)
+        self.card_row = tk.Frame(top, bg=Theme.BG_PANEL)
+        self.card_row.pack(side=tk.LEFT, padx=4, pady=6)
+
+        self.canvas = tk.Canvas(self.win, width=self.C_W, height=self.C_H,
+                                bg="#4CAF50", highlightthickness=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
+        self.canvas.bind("<Button-1>", self._on_canvas_click)
         try:
-            self.win.geometry(f"{int(900 * self.S)}x{top_h + int(500 * self.S) + bar_h}")
+            self.win.geometry(f"{self.C_W}x{top_h + self.C_H + bar_h}")
         except Exception:
             pass
 
@@ -2109,96 +2190,122 @@ class PlantVsZombieGame:
         bar.pack_propagate(False)
         tk.Label(bar, textvariable=self.status_var, font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=12)
-        tk.Label(bar, text="拖动卡片到草坪种植 · 点阳光收集", font=(UI_FONT, 9),
-                 bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=12)
+        tk.Label(bar, text="拖卡片种植 · 点阳光收 · 铲子铲植物 · 僵尸进房会触发割草机",
+                 font=(UI_FONT, 9), bg=Theme.BG_CARD,
+                 fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=12)
 
+    def _toggle_shovel(self):
+        self.shovel = not self.shovel
+        try:
+            self.shovel_btn.configure(bg=Theme.BTN_DANGER if self.shovel else Theme.BG_CARD)
+        except Exception:
+            pass
+        self._status("点一下植物就铲掉（不退阳光）" if self.shovel else "拖动卡片到草坪上种植")
+
+    def _status(self, text, hold_ms=1600):
+        self.status_var.set(text)
+        if self._status_after is not None:
+            try:
+                self.win.after_cancel(self._status_after)
+            except Exception:
+                pass
+        token = object()
+        self._status_token = token
+
+        def restore():
+            if getattr(self, "_status_token", None) is token and self.round_on:
+                self.status_var.set("拖动卡片到草坪上种植")
+        try:
+            self._status_after = self.win.after(hold_ms, restore)
+        except Exception:
+            pass
+
+    # ====================== 卡片 ======================
     def _unlocked_plants(self):
-        """本关允许种哪些植物（按卡片固定顺序返回）"""
-        allowed = self._level_cfg().get("plants")
-        if allowed is None:
-            return list(PLANT_ORDER)
-        return [k for k in PLANT_ORDER if k in allowed]
-
-    def _unlock_level(self, key):
-        """这种植物在第几关解锁"""
-        for i, lv in enumerate(LEVELS):
-            if key in lv.get("plants", []):
-                return i + 1
-        return len(LEVELS) + 1
+        if self.level_index < len(LEVELS):
+            return list(LEVELS[self.level_index]["plants"])
+        return list(PLANT_ORDER)
 
     def _refresh_cards(self):
-        """重画卡片槽：没解锁的植物显示成灰锁"""
         for w in self.card_row.winfo_children():
             w.destroy()
         self.cards = {}
         for key in self._unlocked_plants():
             self.cards[key] = self._make_card(self.card_row, key)
+        self._refresh_card_states()
 
     def _make_card(self, parent, key):
-        info = PLANTS[key]
-        locked = key not in self._unlocked_plants()
-        bg = "#232336" if locked else Theme.BG_CARD
-        fg = "#5a5a70" if locked else Theme.TEXT
-        tip = "arrow" if locked else "hand2"
-        card = tk.Frame(parent, bg=bg, cursor=tip, highlightthickness=2,
-                        highlightbackground="#2b2b44" if locked else info["color"])
-        card.pack(side=tk.LEFT, padx=3)
+        spec = PLANTS[key]
+        frame = tk.Frame(parent, bg=Theme.BG_CARD, cursor="hand2",
+                         highlightthickness=2, highlightbackground=spec["color"])
+        frame.pack(side=tk.LEFT, padx=3)
 
-        icon = tk.Label(card, text="🔒" if locked else info["icon"],
-                        font=("Segoe UI Emoji", 15), bg=bg, fg=fg, cursor=tip)
-        icon.pack(pady=(4, 0))
-        name = tk.Label(card, text=info["name"], font=(UI_FONT, 7),
-                        bg=bg, fg=fg, cursor=tip)
+        icon_img = self._sprite(spec["icon"], 26)
+        if icon_img is not None:
+            icon = tk.Label(frame, image=icon_img, bg=Theme.BG_CARD, cursor="hand2")
+        else:
+            icon = tk.Label(frame, text=spec["icon"], font=("Segoe UI Emoji", 15),
+                            bg=Theme.BG_CARD, fg=Theme.TEXT, cursor="hand2")
+        icon.pack(padx=(6, 6), pady=(4, 0))
+        name = tk.Label(frame, text=spec["name"], font=(UI_FONT, 7),
+                        bg=Theme.BG_CARD, fg=Theme.TEXT, cursor="hand2")
         name.pack()
-        price = tk.Label(card, text="未解锁" if locked else f"{info['cost']}☀️",
-                         font=(UI_FONT, 7), bg=bg,
-                         fg=fg if locked else Theme.GOLD, cursor=tip)
+        price = tk.Label(frame, text=f"{spec['cost']}☀️", font=(UI_FONT, 7),
+                         bg=Theme.BG_CARD, fg=Theme.GOLD, cursor="hand2")
         price.pack(pady=(0, 4))
 
-        if locked:
-            for wg in (card, icon, name, price):
-                wg.bind("<Button-1>", lambda e, k=key: self._flash_status(
-                    f"{PLANTS[k]['name']}要在第 {self._unlock_level(k)} 关解锁"))
-        else:
-            for wg in (card, icon, name, price):
-                wg.bind("<ButtonPress-1>", lambda e, k=key: self._drag_start(e, k))
-                wg.bind("<B1-Motion>", self._drag_move)
-                wg.bind("<ButtonRelease-1>", self._drag_end)
-        card.price_label = price
-        return card
+        for wg in (frame, icon, name, price):
+            wg.bind("<ButtonPress-1>", lambda e, k=key: self._drag_start(e, k))
+            wg.bind("<B1-Motion>", self._drag_move)
+            wg.bind("<ButtonRelease-1>", self._drag_end)
 
-    def _draw_grid(self):
-        self.canvas.delete("all")
-        for r in range(self.ROWS):
-            for c in range(self.COLS):
-                x1 = self.OFF_X + c * self.CELL_W
-                y1 = self.OFF_Y + r * self.CELL_H
-                fill = "#5CD65C" if (r + c) % 2 == 0 else "#4CAF50"
-                self.canvas.create_rectangle(x1, y1, x1 + self.CELL_W,
-                                             y1 + self.CELL_H,
-                                             fill=fill, outline="#388E3C")
+        return {"frame": frame, "icon": icon, "name": name, "price": price}
 
-    # ====================== 拖拽种植 ======================
+    def _refresh_card_states(self):
+        if not getattr(self, "cards", None):
+            return
+        for key, card in self.cards.items():
+            spec = PLANTS[key]
+            left = self.cooldowns.get(key, 0) - self.tick
+            can = left <= 0 and self.sun >= spec["cost"]
+            bg = Theme.BG_CARD if can else "#232336"
+            try:
+                card["frame"].configure(bg=bg,
+                                        highlightbackground=spec["color"] if can else "#2b2b44")
+                card["icon"].configure(bg=bg, fg=Theme.TEXT if can else "#6b6b85")
+                card["name"].configure(bg=bg, fg=Theme.TEXT if can else "#6b6b85")
+                if left > 0:
+                    card["price"].configure(text=f"冷却{max(1, int(left * TICK_MS / 1000) + 1)}s",
+                                            bg=bg, fg="#6b6b85")
+                else:
+                    card["price"].configure(text=f"{spec['cost']}☀️", bg=bg,
+                                            fg=Theme.GOLD if can else "#6b6b85")
+            except Exception:
+                pass
+
+    # ====================== 拖拽 / 点击 ======================
     def _to_canvas(self, event):
         return (event.x_root - self.canvas.winfo_rootx(),
                 event.y_root - self.canvas.winfo_rooty())
 
     def _drag_start(self, event, key):
-        if not self.running:
+        if not self.round_on or key not in self._unlocked_plants():
             return
-        if key not in self._unlocked_plants():
-            self._flash_status(f"{PLANTS[key]['name']}还没解锁")
+        if self.cooldowns.get(key, 0) > self.tick:
+            self._status("这张卡还在冷却")
             return
         self.drag["on"] = True
         self.drag["plant"] = key
         x, y = self._to_canvas(event)
-        try:
-            self.canvas.delete(self.drag["ghost"])
-        except Exception:
-            pass
-        self.drag["ghost"] = self.canvas.create_text(
-            x, y, text=PLANTS[key]["icon"], font=("Segoe UI Emoji", 28),
-            tags=("ghost",))
+        self._clear_ghost()
+        ghost_img = self._sprite(PLANTS[key]["icon"], 30 * self.S)
+        if ghost_img is not None:
+            self.drag["ghost"] = self.canvas.create_image(x, y, image=ghost_img,
+                                                          tags=("ghost",))
+        else:
+            self.drag["ghost"] = self.canvas.create_text(
+                x, y, text=PLANTS[key]["icon"],
+                font=("Segoe UI Emoji", -int(28 * self.S)), tags=("ghost",))
 
     def _drag_move(self, event):
         if not self.drag["on"] or self.drag["ghost"] is None:
@@ -2212,53 +2319,101 @@ class PlantVsZombieGame:
     def _drag_end(self, event):
         if not self.drag["on"]:
             return
-        self.drag["on"] = False
         key = self.drag["plant"]
+        self.drag["on"] = False
         self.drag["plant"] = None
+        self._clear_ghost()
+        if key is None:
+            return
+        x, y = self._to_canvas(event)
+        rc = self._cell_at(x, y)
+        if rc is None:
+            return
+        self._plant(rc[0], rc[1], key)
+
+    def _clear_ghost(self):
         try:
             self.canvas.delete(self.drag["ghost"])
         except Exception:
             pass
         self.drag["ghost"] = None
 
-        x, y = self._to_canvas(event)
+    def _cell_at(self, x, y):
         if x < self.OFF_X or y < self.OFF_Y:
-            return
+            return None
         c = int((x - self.OFF_X) // self.CELL_W)
         r = int((y - self.OFF_Y) // self.CELL_H)
-        if not (0 <= r < self.ROWS and 0 <= c < self.COLS):
+        if 0 <= r < self.ROWS and 0 <= c < self.COLS:
+            return (r, c)
+        return None
+
+    def _on_canvas_click(self, event):
+        if not self.round_on:
             return
-        self._plant(r, c, key)
+        x, y = self._to_canvas(event)
+        # 先看是不是点在阳光上，别把同一格的植物铲了
+        try:
+            for item in self.canvas.find_overlapping(x - 6, y - 6, x + 6, y + 6):
+                if "sun_obj" in self.canvas.gettags(item):
+                    return
+        except Exception:
+            pass
+        rc = self._cell_at(x, y)
+        if rc is None:
+            return
+        if self.shovel:
+            for p in list(self.plants):
+                if p["row"] == rc[0] and p["col"] == rc[1]:
+                    self._remove_plant(p)
+                    self._status(f"铲掉了 {PLANTS[p['type']]['name']}")
+                    return
+            self._status("这一格没有植物")
 
     # ====================== 种植 ======================
     def _cell_center(self, r, c):
         return (self.OFF_X + c * self.CELL_W + self.CELL_W / 2,
                 self.OFF_Y + r * self.CELL_H + self.CELL_H / 2)
 
+    def _row_y(self, r):
+        return self.OFF_Y + r * self.CELL_H + self.CELL_H / 2
+
+    def _plant_x(self, p):
+        return self.OFF_X + p["col"] * self.CELL_W + self.CELL_W / 2
+
     def _plant(self, r, c, key):
         if not self.round_on:
-            return
+            return False
+        spec = PLANTS[key]
         if key not in self._unlocked_plants():
-            self._flash_status(f"{PLANTS[key]['name']}还没解锁")
-            return
+            self._status(f"{spec['name']}还没解锁")
+            return False
+        if self.cooldowns.get(key, 0) > self.tick:
+            self._status(f"{spec['name']}还在冷却")
+            return False
         if any(p["row"] == r and p["col"] == c for p in self.plants):
-            self._flash_status("这一格已经有植物了")
-            return
-        info = PLANTS[key]
-        if self.settings["sun"] < info["cost"]:
-            self._flash_status("阳光不够，先收集金色阳光")
-            return
+            self._status("这一格已经有植物了")
+            return False
+        if self.sun < spec["cost"]:
+            self._status("阳光不够，先收阳光")
+            return False
 
-        self.settings["sun"] -= info["cost"]
+        self.sun -= spec["cost"]
         x, y = self._cell_center(r, c)
-        cid = self.canvas.create_text(x, y, text=info["icon"],
-                                      font=("Segoe UI Emoji", 32))
-        self.plants.append({
-            "type": key, "row": r, "col": c, "cid": cid,
-            "hp": info["hp"], "max_hp": info["hp"],
-            "born": self.tick, "last": self.tick,
-        })
-        self._update_sun_label()
+        img = self._sprite(spec["icon"], 32 * self.S)
+        if img is not None:
+            cid = self.canvas.create_image(x, y, image=img)
+        else:
+            cid = self.canvas.create_text(x, y, text=spec["icon"],
+                                          font=("Segoe UI Emoji", -int(30 * self.S)))
+        p = {"type": key, "row": r, "col": c, "cid": cid,
+             "hp": spec["hp"], "max_hp": spec["hp"],
+             "born": self.tick, "last": self.tick, "chew": 0,
+             "arm": self.tick + int(spec.get("arm", 0))}
+        self.plants.append(p)
+        self.cooldowns[key] = self.tick + int(spec["cd"])
+        self._refresh_card_states()
+        self._update_hud()
+        return True
 
     def _remove_plant(self, plant):
         if plant in self.plants:
@@ -2270,71 +2425,113 @@ class PlantVsZombieGame:
 
     # ====================== 阳光 ======================
     def _drop_sun(self, x, y):
-        _r = 20 * self.S
-        sid = self.canvas.create_oval(x - _r, y - _r, x + _r, y + _r,
+        r = 20 * self.S
+        sid = self.canvas.create_oval(x - r, y - r, x + r, y + r,
                                       fill="#FFD700", outline="#FF8C00",
-                                      tags=("sun_obj",))
+                                      width=2, tags=("sun_obj",))
         self.canvas.tag_bind(sid, "<Button-1>",
                              lambda e, s=sid: self._collect_sun(s))
         self.suns.append({"cid": sid, "born": self.tick})
 
     def _collect_sun(self, cid):
-        self.settings["sun"] += 25
-        self._update_sun_label()
+        if not self.round_on:
+            return
+        self.sun += 25
+        self._update_hud()
+        self._refresh_card_states()
         try:
             self.canvas.delete(cid)
         except Exception:
             pass
         self.suns = [s for s in self.suns if s["cid"] != cid]
 
-    def _update_sun_label(self):
-        self.sun_var.set(f"☀️ {self.settings['sun']}")
+    def _update_suns(self):
+        self.sun_timer += 1
+        if self.sun_timer >= SUN_INTERVAL:
+            self.sun_timer = 0
+            m = int(30 * self.S)
+            x = random.randint(self.OFF_X + m, self.OFF_X + self.COLS * self.CELL_W - m)
+            y = random.randint(self.OFF_Y + m, self.OFF_Y + self.ROWS * self.CELL_H - m)
+            self._drop_sun(x, y)
+        for s in list(self.suns):
+            if self.tick - s["born"] >= 240:
+                try:
+                    self.canvas.delete(s["cid"])
+                except Exception:
+                    pass
+                self.suns.remove(s)
 
     # ====================== 僵尸 ======================
     def _level_cfg(self):
-        lv = self.settings["level"]
-        if lv < len(LEVELS):
-            return dict(LEVELS[lv], extra=0)
-        extra = lv - len(LEVELS) + 1
-        return {"waves": [5 + extra + i for i in range(5)],
-                "hp": 1.3 + extra * 0.25,
-                "speed": 1.1 + extra * 0.08,
-                "types": ["normal", "fast", "bucket"],
-                "plants": list(PLANT_ORDER), "sun": 180,
-                "extra": extra}
+        i = self.level_index
+        if i < len(LEVELS):
+            return dict(LEVELS[i])
+        extra = i - len(LEVELS) + 1
+        return {"waves": [5 + extra + min(k, 3) for k in range(5)],
+                "hp": 1.35 + extra * 0.2,
+                "speed": 1.15 + extra * 0.06,
+                "types": ["cone", "bucket", "door", "paper", "pole", "fast"],
+                "plants": list(PLANT_ORDER),
+                "sun": 275 + min(extra, 4) * 25}
 
-    def _spawn_wave(self, count):
+    def _spawn_wave(self, count, final=False):
         cfg = self._level_cfg()
+        if final and self.waves_total >= 2:
+            count += 1
+            self._banner("一大波僵尸正在接近！")
         for i in range(count):
             kind = random.choice(cfg["types"])
             base = ZOMBIES[kind]
-            r = random.randint(0, self.ROWS - 1)
-            y = self.OFF_Y + r * self.CELL_H + self.CELL_H / 2
-            x = int(890 * self.S) + i * random.randint(int(15 * self.S), int(55 * self.S))
-            zid = self.canvas.create_text(x, y, text=base["icon"],
-                                          font=("Segoe UI Emoji", 38),
-                                          tags=("zombie",))
+            r = self._next_row % self.ROWS
+            self._next_row += 1
+            y = self._row_y(r)
+            x = self.C_W + int(20 * self.S) + i * int(random.randint(18, 52) * self.S)
+            zimg = self._sprite(base["icon"], 40 * self.S)
+            if zimg is not None:
+                zid = self.canvas.create_image(x, y, image=zimg, tags=("zombie",))
+            else:
+                zid = self.canvas.create_text(x, y, text=base["icon"],
+                                              font=("Segoe UI Emoji", -int(34 * self.S)),
+                                              tags=("zombie",))
+            bar = self.canvas.create_rectangle(x - 16 * self.S, y + 20 * self.S,
+                                               x + 16 * self.S, y + 24 * self.S,
+                                               fill="#e74c3c", outline="")
             self.zombies.append({
-                "id": zid, "row": r, "kind": kind,
-                "hp": base["hp"] * cfg["hp"],
-                "damage": base["damage"],
-                "speed": base["speed"] * cfg["speed"],
-                "eat": 0, "slow_until": 0,
+                "id": zid, "bar": bar, "row": r, "kind": kind,
+                "hp": base["hp"] * cfg["hp"], "max_hp": base["hp"] * cfg["hp"],
+                "damage": base["damage"], "speed": base["speed"] * cfg["speed"],
+                "eat": 0, "slow_until": 0, "jumped": False, "raged": False,
             })
+
+    def _banner(self, text):
+        old = getattr(self, "_banner_cid", None)
+        if old:
+            self._safe_delete(old)
+        cid = self.canvas.create_text(self.C_W // 2, self.C_H * 0.32, text=text,
+                                      font=(UI_FONT, -int(30 * self.S), "bold"),
+                                      fill="#fff2a8")
+        self._banner_cid = cid
+        self._later(2200, lambda: self._clear_banner(cid))
+
+    def _clear_banner(self, cid):
+        self._safe_delete(cid)
+        if getattr(self, "_banner_cid", None) == cid:
+            self._banner_cid = None
 
     def _zombie_x(self, z):
         coords = self.canvas.coords(z["id"])
         return coords[0] if coords else None
 
-    def _plant_under_zombie(self, row, x):
-        """僵尸前面（同一行、紧贴左侧）的那株植物"""
+    def _eat_target(self, z, x):
         best = None
         for p in self.plants:
-            if p["row"] != row:
+            if p["row"] != z["row"]:
                 continue
-            px = self.OFF_X + p["col"] * self.CELL_W + self.CELL_W / 2
-            if 0 < x - px <= int(48 * self.S):
-                if best is None or px > self.OFF_X + best["col"] * self.CELL_W:
+            if PLANTS[p["type"]]["kind"] in ("mine", "spike", "boom", "rowboom"):
+                continue
+            px = self._plant_x(p)
+            if 0 <= x - px <= int(46 * self.S):
+                if best is None or px > self._plant_x(best):
                     best = p
         return best
 
@@ -2344,9 +2541,27 @@ class PlantVsZombieGame:
             if x is None:
                 self.zombies.remove(z)
                 continue
+            y = self.canvas.coords(z["id"])[1]
 
-            target = self._plant_under_zombie(z["row"], x)
+            # 报纸僵尸：血过半就发飙
+            if ZOMBIES[z["kind"]].get("rage") and not z["raged"] \
+                    and z["hp"] <= z["max_hp"] * 0.5:
+                z["raged"] = True
+                z["speed"] *= 1.9
+                z["damage"] += 6
+                self._flash_text(x, y, "😡")
+
+            target = self._eat_target(z, x)
             if target:
+                # 撑杆跳僵尸：遇到第一株植物直接跳过去
+                if ZOMBIES[z["kind"]].get("jump") and not z["jumped"]:
+                    z["jumped"] = True
+                    z["speed"] = max(1.2, z["speed"] * 0.4)
+                    self.canvas.coords(z["id"], self._plant_x(target) - int(42 * self.S), y)
+                    self.canvas.coords(z["bar"],
+                                       self._plant_x(target) - int(58 * self.S), y + 20 * self.S,
+                                       self._plant_x(target) - int(26 * self.S), y + 24 * self.S)
+                    continue
                 z["eat"] += 1
                 if z["eat"] >= EAT_TICKS:
                     z["eat"] = 0
@@ -2362,20 +2577,49 @@ class PlantVsZombieGame:
                 step *= 0.45
             self.canvas.move(z["id"], -step * self.S, 0)
             nx = self._zombie_x(z)
-            if nx is not None and nx < self.OFF_X - 12 * self.S:
-                self._restart_level("🧟 僵尸吃掉了你的脑子！")
-                return
+            if nx is None:
+                continue
+            self._move_bar(z, nx, y)
 
-    def _flash_plant(self, plant):
-        """被啃的时候变红一下，方便看出它在掉血"""
+            if nx < self.OFF_X + int(4 * self.S):
+                m = self._mower(z["row"])
+                if m is not None and not m["used"]:
+                    if not m["on"]:
+                        m["on"] = True
+                    continue
+                if nx < self.OFF_X - int(14 * self.S):
+                    self._game_over("🧟 僵尸进屋了！")
+                    return
+
+    def _move_bar(self, z, x, y):
         try:
-            self.canvas.itemconfig(plant["cid"], fill="#FF5252")
-            self._later(120, lambda c=plant["cid"]:
-                        self._restore_plant_color(c))
+            self.canvas.coords(z["bar"], x - 16 * self.S, y + 20 * self.S,
+                               x + 16 * self.S, y + 24 * self.S)
         except Exception:
             pass
 
-    def _restore_plant_color(self, cid):
+    def _update_bars(self):
+        for z in list(self.zombies):
+            coords = self.canvas.coords(z["id"])
+            if not coords:
+                continue
+            x, y = coords[0], coords[1]
+            ratio = max(0.0, min(1.0, z["hp"] / z["max_hp"]))
+            w = 16 * self.S * ratio
+            try:
+                self.canvas.coords(z["bar"], x - 16 * self.S, y + 20 * self.S,
+                                   x - 16 * self.S + 2 * w, y + 24 * self.S)
+            except Exception:
+                pass
+
+    def _flash_plant(self, plant):
+        try:
+            self.canvas.itemconfig(plant["cid"], fill="#FF5252")
+            self._later(120, lambda c=plant["cid"]: self._restore_color(c))
+        except Exception:
+            pass
+
+    def _restore_color(self, cid):
         for p in self.plants:
             if p["cid"] == cid:
                 try:
@@ -2383,15 +2627,72 @@ class PlantVsZombieGame:
                 except Exception:
                     pass
 
+    def _flash_text(self, x, y, text, size=26, life=500):
+        cid = self.canvas.create_text(x, y - int(30 * self.S), text=text,
+                                      font=("Segoe UI Emoji", -int(size * self.S)))
+        self._later(life, lambda: self._safe_delete(cid))
+
+    def _kill_zombie(self, z):
+        try:
+            self.canvas.delete(z["id"])
+            self.canvas.delete(z["bar"])
+        except Exception:
+            pass
+        if z in self.zombies:
+            self.zombies.remove(z)
+
+    # ====================== 割草机 ======================
+    def _make_mowers(self):
+        self.mowers = []
+        for r in range(self.ROWS):
+            x = self.OFF_X - int(46 * self.S)
+            y = self._row_y(r)
+            mimg = self._sprite("🚜", 28 * self.S)
+            if mimg is not None:
+                cid = self.canvas.create_image(x, y, image=mimg)
+            else:
+                cid = self.canvas.create_text(x, y, text="🚜",
+                                              font=("Segoe UI Emoji", -int(24 * self.S)))
+            self.mowers.append({"row": r, "cid": cid, "x": x, "used": False, "on": False})
+
+    def _mower(self, row):
+        for m in self.mowers:
+            if m["row"] == row:
+                return m
+        return None
+
+    def _update_mowers(self):
+        for m in self.mowers:
+            if not m["on"]:
+                continue
+            m["x"] += 14 * self.S
+            try:
+                self.canvas.coords(m["cid"], m["x"], self._row_y(m["row"]))
+            except Exception:
+                pass
+            for z in list(self.zombies):
+                if z["row"] != m["row"]:
+                    continue
+                zx = self._zombie_x(z)
+                if zx is not None and abs(zx - m["x"]) < 40 * self.S:
+                    self._kill_zombie(z)
+            if m["x"] > self.C_W + 20:
+                m["on"] = False
+                m["used"] = True
+                try:
+                    self.canvas.delete(m["cid"])
+                except Exception:
+                    pass
+
     # ====================== 植物行为 ======================
     def _zombie_ahead(self, plant):
-        px = self.OFF_X + plant["col"] * self.CELL_W + self.CELL_W / 2
+        px = self._plant_x(plant)
         best = None
         for z in self.zombies:
             if z["row"] != plant["row"]:
                 continue
             x = self._zombie_x(z)
-            if x is None or x <= px:
+            if x is None or x <= px or x > self.C_W - int(6 * self.S):
                 continue
             if best is None or x < self._zombie_x(best):
                 best = z
@@ -2399,41 +2700,117 @@ class PlantVsZombieGame:
 
     def _update_plants(self):
         for p in list(self.plants):
-            kind = p["type"]
-            if kind == "sunflower":
-                if self.tick - p["last"] >= SUNFLOWER_INTERVAL:
+            spec = PLANTS[p["type"]]
+            kind = spec["kind"]
+
+            if kind == "sun":
+                if self.tick - p["last"] >= spec["every"]:
                     p["last"] = self.tick
                     x, y = self._cell_center(p["row"], p["col"])
-                    self._drop_sun(x, y + 20 * self.S)
-            elif kind in ("peashooter", "ice"):
-                if self._zombie_ahead(p) and self.tick - p["last"] >= SHOOT_INTERVAL:
-                    p["last"] = self.tick
-                    self._shoot(p, kind)
-            elif kind == "cherry":
-                if self.tick - p["born"] >= CHERRY_FUSE:
-                    self._explode(p)
+                    self._drop_sun(x, y + 22 * self.S)
 
-    def _shoot(self, plant, kind):
+            elif kind == "shoot":
+                if self._zombie_ahead(p) and self.tick - p["last"] >= spec["interval"]:
+                    p["last"] = self.tick
+                    self._shoot(p, spec)
+
+            elif kind == "boom":
+                if self.tick - p["born"] >= spec["fuse"]:
+                    self._explode(p, spec.get("radius", 1.4))
+
+            elif kind == "rowboom":
+                if self.tick - p["born"] >= spec["fuse"]:
+                    self._row_burn(p)
+
+            elif kind == "mine":
+                if self.tick >= p["arm"] and self._mine_target(p):
+                    self._explode(p, 0.9)
+
+            elif kind == "chomp":
+                if p["chew"] and self.tick < p["chew"]:
+                    continue
+                target = self._chomp_target(p)
+                if target:
+                    self._kill_zombie(target)
+                    p["chew"] = self.tick + spec["chew"]
+                    x, y = self._cell_center(p["row"], p["col"])
+                    self._flash_text(x, y - int(16 * self.S), "😋", 30, 700)
+                    self._status("大嘴花吞掉了一只僵尸，正在咀嚼")
+
+            elif kind == "spike":
+                if self.tick % SPIKE_TICK == 0:
+                    px = self._plant_x(p)
+                    for z in list(self.zombies):
+                        if z["row"] != p["row"]:
+                            continue
+                        zx = self._zombie_x(z)
+                        if zx is not None and abs(zx - px) <= self.CELL_W / 2:
+                            z["hp"] -= spec["damage"]
+                            if z["hp"] <= 0:
+                                self._kill_zombie(z)
+
+    def _mine_target(self, p):
+        px = self._plant_x(p)
+        for z in self.zombies:
+            if z["row"] != p["row"]:
+                continue
+            zx = self._zombie_x(z)
+            if zx is not None and abs(zx - px) <= self.CELL_W * 0.6:
+                return z
+        return None
+
+    def _chomp_target(self, p):
+        px = self._plant_x(p)
+        for z in self.zombies:
+            if z["row"] != p["row"]:
+                continue
+            zx = self._zombie_x(z)
+            if zx is not None and 0 < zx - px <= self.CELL_W * 1.1:
+                return z
+        return None
+
+    def _shoot(self, plant, spec):
         x, y = self._cell_center(plant["row"], plant["col"])
+        for i in range(int(spec.get("peas", 1))):
+            if i == 0:
+                self._spawn_pea(x, y, spec)
+            else:
+                self._later(220, lambda x=x, y=y, spec=spec: self._spawn_pea(x, y, spec))
+
+    def _spawn_pea(self, x, y, spec):
+        if not self.running or not self.round_on:
+            return
         px = x + 26 * self.S
         pid = self.canvas.create_oval(px, y - 6 * self.S, px + 14 * self.S, y + 6 * self.S,
-                                      fill="#00FF00" if kind == "peashooter" else "#7FE7FF",
-                                      tags=("pea",))
-        self.projectiles.append({"id": pid, "row": plant["row"], "kind": kind})
+                                      fill="#7FE7FF" if spec.get("ice") else "#00FF3C",
+                                      outline="#ffffff", width=1, tags=("pea",))
+        self.projectiles.append({"id": pid, "spec": spec})
 
-    def _explode(self, plant):
+    def _explode(self, plant, radius):
         cx, cy = self._cell_center(plant["row"], plant["col"])
-        x1, y1 = cx - self.CELL_W, cy - self.CELL_H
-        x2, y2 = cx + self.CELL_W, cy + self.CELL_H
-        boom = self.canvas.create_text(cx, cy, text="💥",
-                                       font=("Segoe UI Emoji", 54))
-        self._later(400, lambda: self._safe_delete(boom))
+        r = self.CELL_W * radius
+        boom = self._sprite("💥", 58 * self.S)
+        if boom is not None:
+            cid = self.canvas.create_image(cx, cy, image=boom)
+        else:
+            cid = self.canvas.create_text(cx, cy, text="💥",
+                                          font=("Segoe UI Emoji", -int(54 * self.S)))
+        self._later(400, lambda: self._safe_delete(cid))
         for z in list(self.zombies):
             zx = self._zombie_x(z)
-            zy = self.canvas.coords(z["id"])
-            if zx is None or not zy:
+            if zx is None:
                 continue
-            if x1 <= zx <= x2 and y1 <= zy[1] <= y2:
+            zy = self.canvas.coords(z["id"])[1]
+            if abs(zx - cx) <= r and abs(zy - cy) <= self.CELL_H * radius:
+                self._kill_zombie(z)
+        self._remove_plant(plant)
+
+    def _row_burn(self, plant):
+        cy = self._row_y(plant["row"])
+        cid = self.canvas.create_line(0, cy, self.C_W, cy, fill="#FF9800", width=10)
+        self._later(500, lambda: self._safe_delete(cid))
+        for z in list(self.zombies):
+            if z["row"] == plant["row"]:
                 self._kill_zombie(z)
         self._remove_plant(plant)
 
@@ -2443,14 +2820,7 @@ class PlantVsZombieGame:
         except Exception:
             pass
 
-    def _kill_zombie(self, z):
-        try:
-            self.canvas.delete(z["id"])
-        except Exception:
-            pass
-        if z in self.zombies:
-            self.zombies.remove(z)
-
+    # ====================== 豌豆 ======================
     def _update_projectiles(self):
         for pea in list(self.projectiles):
             coords = self.canvas.coords(pea["id"])
@@ -2462,19 +2832,24 @@ class PlantVsZombieGame:
             if not pc:
                 self.projectiles.remove(pea)
                 continue
-            if pc[0] > int(905 * self.S):
+            if pc[0] > self.C_W + int(80 * self.S):
                 self._safe_delete(pea["id"])
                 self.projectiles.remove(pea)
                 continue
+            # 用豌豆右边缘去撞僵尸中心，之前用左边缘，视觉上"穿过去了才掉血"
+            pea_x = pc[2]
+            pea_y = (pc[1] + pc[3]) / 2
             for z in list(self.zombies):
                 zc = self.canvas.coords(z["id"])
-                if not zc or z["row"] != pea["row"]:
+                if not zc:
                     continue
-                if abs(zc[0] - pc[0]) < int(34 * self.S):
-                    dmg = PEA_DAMAGE if pea["kind"] == "peashooter" else ICE_DAMAGE
-                    if pea["kind"] == "ice":
+                if abs(zc[1] - pea_y) > self.CELL_H * 0.42:
+                    continue
+                if abs(zc[0] - pea_x) < int(24 * self.S):
+                    spec = pea["spec"]
+                    if spec.get("ice"):
                         z["slow_until"] = self.tick + SLOW_TICKS
-                    z["hp"] -= dmg
+                    z["hp"] -= spec["damage"]
                     self._safe_delete(pea["id"])
                     if pea in self.projectiles:
                         self.projectiles.remove(pea)
@@ -2482,87 +2857,91 @@ class PlantVsZombieGame:
                         self._kill_zombie(z)
                     break
 
-    def _update_suns(self):
-        self.settings["sun_timer"] += 1
-        if self.settings["sun_timer"] >= SUN_INTERVAL:
-            self.settings["sun_timer"] = 0
-            _m = int(30 * self.S)
-            x = random.randint(self.OFF_X + _m,
-                               self.OFF_X + self.COLS * self.CELL_W - _m)
-            y = random.randint(self.OFF_Y + _m,
-                               self.OFF_Y + self.ROWS * self.CELL_H - _m)
-            self._drop_sun(x, y)
-        for s in list(self.suns):
-            if self.tick - s["born"] >= 240:
-                self._safe_delete(s["cid"])
-                self.suns.remove(s)
-
-    # ====================== 波次与关卡 ======================
+    # ====================== 波次 / 关卡 ======================
     def _update_waves(self):
         if not self.round_on:
             return
-        if self.settings["wave_queue"]:
-            self.settings["wave_timer"] -= 1
-            if self.settings["wave_timer"] <= 0:
-                count = self.settings["wave_queue"].pop(0)
-                self.settings["wave_index"] += 1
-                self._spawn_wave(count)
-                self.settings["wave_timer"] = WAVE_INTERVAL
+        if self.wave_queue:
+            self.wave_timer -= 1
+            if self.wave_timer <= 0:
+                count = self.wave_queue.pop(0)
+                self.wave_done += 1
+                self._spawn_wave(count, final=not self.wave_queue)
+                self.wave_timer = WAVE_INTERVAL
         elif not self.zombies:
             self._level_clear()
 
-    def _update_info(self):
-        lv = self.settings["level"]
+    def _update_hud(self):
+        lv = self.level_index
         name = f"第 {lv + 1} 关" if lv < len(LEVELS) else f"无尽 {lv - len(LEVELS) + 1}"
-        wave = self.settings["wave_index"]
-        total = self.settings["total_waves"]
-        self.info_var.set(f"{name} · 第 {min(wave, total)}/{total} 波 · 僵尸 {len(self.zombies)}")
+        self.sun_var.set(f"☀️ {self.sun}")
+        self.info_var.set(f"{name} · 第 {min(self.wave_done, self.waves_total)}/"
+                          f"{self.waves_total} 波 · 僵尸 {len(self.zombies)} · "
+                          f"割草机 {sum(1 for m in self.mowers if not m['used'])}")
 
-    def _start_round(self):
-        cfg = self._level_cfg()
-        self._draw_grid()
+    def _start_level(self, idx):
+        self.level_index = idx
         self.plants.clear()
         self.zombies.clear()
         self.suns.clear()
         self.projectiles.clear()
-        self.drag["on"] = False
-        self.drag["plant"] = None
-        self.drag["ghost"] = None
+        self.cooldowns.clear()
+        self.drag = {"on": False, "plant": None, "ghost": None}
+        self.canvas.delete("all")
 
-        self.settings["sun"] = cfg.get("sun", 180)
-        self.settings["sun_timer"] = 0
-        self.settings["wave_queue"] = list(cfg["waves"])
-        self.settings["total_waves"] = len(self.settings["wave_queue"])
-        self.settings["wave_index"] = 0
-        self.settings["wave_timer"] = 110
+        cfg = self._level_cfg()
+        self.sun = cfg.get("sun", 150)
+        self.sun_timer = 0
+        self.wave_queue = list(cfg["waves"])
+        self.waves_total = len(self.wave_queue)
+        self.wave_done = 0
+        # 开局给一段布置时间：越靠后的关僵尸越多，准备时间也长一点
+        self.wave_timer = 200 + min(idx, 6) * 25
+        self._next_row = 0
+        self._ending = False
         self.round_on = True
-        self._refresh_cards()
-        self._update_sun_label()
-        self._update_info()
-        self.status_var.set("拖动卡片到草坪上种植")
 
-    def _restart_level(self, reason=""):
+        self._draw_grid()
+        self._make_mowers()
+        self._refresh_cards()
+        self._update_hud()
+        self.status_var.set("拖动卡片到草坪上种植")
+        lv = idx + 1
+        self._banner(f"第 {lv} 关 · 准备迎战" if idx < len(LEVELS) else f"无尽第 {lv - len(LEVELS)} 关")
+
+    def _draw_grid(self):
+        for r in range(self.ROWS):
+            for c in range(self.COLS):
+                x1 = self.OFF_X + c * self.CELL_W
+                y1 = self.OFF_Y + r * self.CELL_H
+                fill = "#5CD65C" if (r + c) % 2 == 0 else "#4CAF50"
+                self.canvas.create_rectangle(x1, y1, x1 + self.CELL_W, y1 + self.CELL_H,
+                                             fill=fill, outline="#388E3C")
+
+    def _game_over(self, reason):
+        if self._ending:
+            return
+        self._ending = True
         self.round_on = False
-        if reason:
-            messagebox.showerror("游戏结束", reason + "\n\n本关重新开始。", parent=self.win)
-        self._start_round()
+        self._clear_ghost()
+        messagebox.showerror("游戏结束", reason + "\n\n本关重新开始。", parent=self.win)
+        self._start_level(self.level_index)
 
     def _level_clear(self):
+        if self._ending:
+            return
+        self._ending = True
         self.round_on = False
-        lv = self.settings["level"]
-        if lv < len(LEVELS):
-            title = "🎉 过关！"
-            msg = f"第 {lv + 1} 关通过，进入第 {lv + 2} 关。"
+        self._clear_ghost()
+        lv = self.level_index
+        if lv < len(LEVELS) - 1:
+            title, msg = "🎉 过关！", f"第 {lv + 1} 关通过，进入第 {lv + 2} 关。"
+        elif lv == len(LEVELS) - 1:
+            title, msg = "🎉 通关！", "默认关卡全部通过，接下来是无尽模式。"
         else:
-            title = "🎉 又撑过一关！"
-            msg = "无尽模式继续，难度递增。"
+            title, msg = "🎉 又撑过一关！", "无尽模式继续，僵尸会越来越硬。"
         messagebox.showinfo(title, msg, parent=self.win)
-        self.settings["level"] += 1
-        self._start_round()
-
-    def _flash_status(self, text):
-        self.status_var.set(text)
-        self._later(1500, lambda: self.status_var.set("拖动卡片到草坪上种植"))
+        self._start_level(lv + 1)
 
     # ====================== 主循环 ======================
     def _loop(self):
@@ -2575,8 +2954,14 @@ class PlantVsZombieGame:
                 self._update_suns()
                 self._update_plants()
                 self._update_zombies()
+            if self.round_on:
                 self._update_projectiles()
-                self._update_info()
+                self._update_mowers()
+            if self.tick % 10 == 0:
+                self._refresh_card_states()
+            if self.tick % 5 == 0:
+                self._update_bars()
+                self._update_hud()
         if self.running:
             self._later(TICK_MS, self._loop)
 
