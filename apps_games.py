@@ -107,7 +107,7 @@ FURN = {
     "game":  {"name": "游戏机", "cost": 140, "dmg": 0, "cd": 1.0, "range": 0,
               "hp": 150, "gen": True, "color": "#8ef0c0"},
     "mine":  {"name": "矿场", "cost": MINE_COST, "dmg": 0, "cd": 1.0, "range": 0,
-              "hp": 120, "mine": True, "color": "#ffd24a"},
+              "hp": 120, "mine": True, "color": "#ffd24a", "bolt": 2},
 }
 
 # 闪电：后期升级材料，只能靠游戏机产
@@ -534,7 +534,11 @@ class DormGame:
         spec = FURN[kind]
         if self.coins < spec["cost"]:
             return False, f"金币不够（要 {spec['cost']}）"
+        bolt = spec.get("bolt", 0)
+        if bolt and self.lightning < bolt:
+            return False, f"闪电不够（要 {bolt} 道，先造游戏机）"
         self.coins -= spec["cost"]
+        self.lightning -= bolt
         self.furn[idx] = {"kind": kind, "lv": 1, "hp": float(spec["hp"]),
                           "max": float(spec["hp"]), "cd": 0.0, "slot": idx,
                           "hit": 0.0}
@@ -1643,11 +1647,13 @@ def open_dorm(main_app):
                      "spike": "当前要摆：🕸 减速陷阱（50）",
                      "bolt": "当前要摆：⚡ 电磁塔（110）",
                      "game": "当前要摆：🎮 游戏机（140，产闪电）",
-                     "mine": f"当前要摆：⛏ 矿场（{MINE_COST}，"
+                     "mine": f"当前要摆：⛏ 矿场（{MINE_COST} 金币 + ⚡2 闪电，"
                              f"躺着产金 {MINE_INCOME:.1f}/秒）"}[k])
 
     def make_build(k):
-        b = tk.Button(side, text=f"{BUILD_ICON[k]} {FURN[k]['name']} {FURN[k]['cost']}",
+        _bolt = FURN[k].get("bolt", 0)
+        _bt = f" +⚡{_bolt}" if _bolt else ""
+        b = tk.Button(side, text=f"{BUILD_ICON[k]} {FURN[k]['name']} {FURN[k]['cost']}{_bt}",
                       command=lambda kk=k: pick(kk), bg=C["card"], fg=C["text"],
                       activebackground=C["hover"], activeforeground=C["text"],
                       relief="flat", bd=0, font=(UI_FONT, 9), cursor="hand2",

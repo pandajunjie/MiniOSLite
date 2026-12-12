@@ -168,6 +168,7 @@ DEFAULT_SETTINGS = {
     "theme": "dark",         # 主题：dark / light / contrast / neon
     "ui_font": "微软雅黑",     # 界面字体（设置中心可换）
     "ui_scale": 1.0,         # 字号缩放：0.85~1.35
+    "ui_zoom": 1.0,          # 界面缩放：整个桌面外壳按比例放大/缩小
     "dpi_aware": False,      # 高 DPI 清晰渲染（声明 DPI 感知，重启生效）
 }
 
@@ -714,7 +715,64 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         return login_win
 
     # ====================== 桌面与动态刷新 ======================
+    def zoom(self):
+        try:
+            return max(0.8, min(1.35, float(self.prefs.get("ui_zoom", 1.0) or 1.0)))
+        except Exception:
+            return 1.0
+
+    def desktop_size(self):
+        """1100x720 是 100% 尺寸；缩放后按屏幕再收一下，别超出显示器"""
+        z = self.zoom()
+        w, h = int(1100 * z), int(720 * z)
+        try:
+            w = min(w, self.root.winfo_screenwidth() - 20)
+            h = min(h, self.root.winfo_screenheight() - 60)
+        except Exception:
+            pass
+        return w, h
+
+    def set_ui_zoom(self, z, save=True):
+        """整个界面放大 / 缩小：改窗口尺寸 -> 拆掉旧桌面 -> 按新尺寸重建"""
+        z = max(0.8, min(1.35, float(z)))
+        self.prefs["ui_zoom"] = round(z, 2)
+        w, h = self.desktop_size()
+        try:
+            self.root.geometry(f"{w}x{h}")
+        except Exception:
+            pass
+        # 旧桌面整块拆掉（任务栏、图标、小组件、壁纸层都是它的孩子）
+        old = getattr(self, "bg", None)
+        if old is not None:
+            try:
+                old.destroy()
+            except Exception:
+                pass
+        sm = getattr(self, "start_menu", None)
+        if sm is not None:
+            try:
+                sm.destroy()
+            except Exception:
+                pass
+            self.start_menu = None
+        self._start_menu_ready = False
+        self._icon_cache = {}
+        self.build_desktop()
+        self.apply_ui_look(refont=True, save=False)
+        if save:
+            self.save_settings()
+        return z
+
+    def _size_fix(self):
+        """桌面窗口按「界面缩放」给尺寸；缩放要重排，所以放在每次建桌面时算"""
+        try:
+            w, h = self.desktop_size()
+            self.root.geometry(f"{w}x{h}")
+        except Exception:
+            pass
+
     def build_desktop(self):
+        self._size_fix()
         self.bg = tk.Frame(self.root, bg=self.current_wallpaper)
         self.bg.pack(fill=tk.BOTH, expand=True)
 
@@ -1492,7 +1550,10 @@ def run(app):
 
     # ====================== 工作区快捷键 ======================
     def _ws_bind(self):
-        """Ctrl+1/2/3 直接跳，Ctrl+←/→ 轮换"""
+        """Ctrl+1/2/3 直接跳，Ctrl+←/→ 轮换（重排桌面时只绑一次，别叠处理器）"""
+        if getattr(self, "_ws_bound", False):
+            return
+        self._ws_bound = True
         for i in range(1, self.WORKSPACES + 1):
             self.root.bind_all(
                 f"<Control-Key-{i}>",
@@ -1508,7 +1569,10 @@ def run(app):
     EGG_EMOJI = ("🎉", "✨", "🎊", "🐼", "⭐", "💖", "🍬", "🎈")
 
     def _egg_bind(self):
-        """键盘敲到 EGG_WORD 就整活。输入框里的输入不算"""
+        """键盘敲到 EGG_WORD 就整活。输入框里的输入不算（只绑一次）"""
+        if getattr(self, "_egg_bound", False):
+            return
+        self._egg_bound = True
         self._egg_buf = ""
         self.root.bind_all("<Key>", self._egg_key, add="+")
 
@@ -1845,33 +1909,36 @@ def run(app):
 
     # ====================== 桌面右键菜单 ======================
     def _build_desktop_right_click(self):
-        """桌面右键菜单：刷新 / 换壁纸 / 终端 / 宠物 / 设置"""
-        menu = tk.Menu(self.root, tearoff=0, bg=Theme.BG_PANEL, fg=Theme.TEXT,
-                       activebackground=Theme.BG_HOVER,
-                       activeforeground=Theme.TEXT)
-        menu.add_command(label="🔄 刷新桌面", command=self._desktop_menu_refresh)
-        menu.add_command(label="🎨 更换壁纸", command=self.change_wallpaper)
-        menu.add_command(label="🖼 导入图片当壁纸", command=lambda: self.import_wallpaper_image(self.root))
-        menu.add_separator()
-        menu.add_command(label="💻 打开终端", command=self._open_terminal_stub)
-        menu.add_separator()
-        menu.add_command(label="🐾 宠物：收起 / 叫回", command=self._pet_toggle)
-        menu.add_command(label="⚙️ 设置中心", command=self.settings)
-        menu.add_command(label="🔄 检查更新", command=self.system_update)
-        menu.add_command(label="📜 更新日志", command=self.changelog)
-        menu.add_command(label="ℹ️ 关于 MiniOS", command=self.about)
-        menu.add_command(label="📊 进程管理器", command=self.task_manager)
+        """桌面右键菜单：刷新 / 换壁纸 / 终端 / 宠物 / 设置（菜单挂在 root 上，只建一次）"""
+        if getattr(self, "desktop_menu", None) is None:
+            menu = tk.Menu(self.root, tearoff=0, bg=Theme.BG_PANEL, fg=Theme.TEXT,
+                           activebackground=Theme.BG_HOVER,
+                           activeforeground=Theme.TEXT)
+            menu.add_command(label="🔄 刷新桌面", command=self._desktop_menu_refresh)
+            menu.add_command(label="🎨 更换壁纸", command=self.change_wallpaper)
+            menu.add_command(label="🖼 导入图片当壁纸", command=lambda: self.import_wallpaper_image(self.root))
+            menu.add_separator()
+            menu.add_command(label="💻 打开终端", command=self._open_terminal_stub)
+            menu.add_separator()
+            menu.add_command(label="🐾 宠物：收起 / 叫回", command=self._pet_toggle)
+            menu.add_command(label="⚙️ 设置中心", command=self.settings)
+            menu.add_command(label="🔄 检查更新", command=self.system_update)
+            menu.add_command(label="📜 更新日志", command=self.changelog)
+            menu.add_command(label="ℹ️ 关于 MiniOS", command=self.about)
+            menu.add_command(label="📊 进程管理器", command=self.task_manager)
 
-        def show_menu(event):
-            try:
-                menu.tk_popup(event.x_root, event.y_root)
-            finally:
-                menu.grab_release()
+            def show_menu(event):
+                try:
+                    menu.tk_popup(event.x_root, event.y_root)
+                finally:
+                    menu.grab_release()
 
-        self.desktop_menu = menu
-        # 图标容器盖住了 bg 的大部分区域，两处都绑上才点得到
+            self.desktop_menu = menu
+            self._desktop_menu_show = show_menu
+        # 图标容器盖住了 bg 的大部分区域，两处都绑上才点得到；
+        # 缩放重排后 bg / 容器都是新的，这里重新绑一次
         for w in (self.bg, self.icons_container):
-            w.bind("<Button-3>", show_menu)
+            w.bind("<Button-3>", self._desktop_menu_show)
 
     def _desktop_menu_refresh(self):
         """右键刷新：绕过内容指纹缓存，强制重建一遍图标"""
@@ -2019,17 +2086,31 @@ def run(app):
         b64 = _ICON_DATA.get(name)
         if not b64:
             return None
+        z = self.zoom()
+        key = (name, z)
         cache = getattr(self, "_icon_cache", None)
         if cache is None:
             cache = self._icon_cache = {}
-        img = cache.get(name)
+        img = cache.get(key)
         if img is not None:
             return img
-        try:
-            img = tk.PhotoImage(data=b64)
-        except Exception:
-            return None
-        cache[name] = img
+        img = None
+        if abs(z - 1.0) > 0.01:
+            try:                              # 有 Pillow：按缩放重采样，边缘不至于糊
+                import base64 as _b64
+                import io as _io
+                from PIL import Image as _Im, ImageTk as _ImTk
+                raw = _Im.open(_io.BytesIO(_b64.b64decode(b64)))
+                size = max(16, int(raw.width * z))
+                img = _ImTk.PhotoImage(raw.resize((size, size), _Im.LANCZOS))
+            except Exception:
+                img = None
+        if img is None:
+            try:
+                img = tk.PhotoImage(data=b64)
+            except Exception:
+                return None
+        cache[key] = img
         return img
 
     # ---------- 桌面图标：一格一块 Canvas，底色/悬停/点击都画在画布上 ----------
@@ -2126,14 +2207,16 @@ def run(app):
         if not apps:
             return
 
+        z = self.zoom()
+        cw, ch = int(ICON_CELL_W * z), int(ICON_CELL_H * z)
         # 这一块区域横向最多能放几列
         try:
             avail_w = parent.winfo_width()
             if avail_w <= 1:                     # 布局还没算完（窗口还没 map），按默认窗口宽度估
-                avail_w = 1020
+                avail_w = int(1020 * z)
         except Exception:
-            avail_w = 1020
-        max_cols = max(1, avail_w // (ICON_CELL_W + 20))
+            avail_w = int(1020 * z)
+        max_cols = max(1, avail_w // (cw + 20))
 
         rows = max(1, rows or ICON_ROWS)
         if -(-len(apps) // rows) > max_cols:     # 列太多会超出右侧 → 每列多放几个
@@ -2148,35 +2231,35 @@ def run(app):
 
             # 一格一块 Canvas：底、图标、名字都画上去，悬停只改 item 颜色，
             # 不重建控件，动画也顺（原来一格是 3 个控件）
-            cell_cv = tk.Canvas(parent, width=ICON_CELL_W, height=ICON_CELL_H,
+            cell_cv = tk.Canvas(parent, width=cw, height=ch,
                                 bg=base, highlightthickness=0, bd=0,
                                 cursor="hand2")
             cell_cv.grid(row=row, column=col, padx=8, pady=8, sticky="nw")
 
             tile = minios_ui.draw_round_rect(
-                cell_cv, 1, 1, ICON_CELL_W - 1, ICON_CELL_H - 1, 12,
+                cell_cv, 1, 1, cw - 1, ch - 1, int(12 * z),
                 fill=base, outline="", tags="tile")
 
             img = self._icon_image(name)
-            gy = 34
+            gy = int(34 * z)
             if img is not None:
-                glyph = cell_cv.create_image(ICON_CELL_W // 2, gy, image=img,
+                glyph = cell_cv.create_image(cw // 2, gy, image=img,
                                              tags="glyph")
                 kind = "img"
                 cell_cv.image = img          # 保住引用，否则图标会被回收成空白
             else:
-                glyph = cell_cv.create_text(ICON_CELL_W // 2, gy, text=icon,
-                                            font=("Segoe UI Emoji", 20),
+                glyph = cell_cv.create_text(cw // 2, gy, text=icon,
+                                            font=("Segoe UI Emoji", int(20 * z)),
                                             fill=text, tags="glyph")
                 kind = "text"
 
-            cap = cell_cv.create_text(ICON_CELL_W // 2, 62, text=name,
-                                      font=(UI_FONT, 9), fill=text,
-                                      width=ICON_CELL_W - 8, justify="center",
+            cap = cell_cv.create_text(cw // 2, int(62 * z), text=name,
+                                      font=(UI_FONT, max(8, int(9 * z))), fill=text,
+                                      width=cw - 8, justify="center",
                                       anchor="n", tags="cap")
 
             cell = {"cv": cell_cv, "tile": tile, "glyph": glyph, "cap": cap,
-                    "gy": gy, "cy": 62, "glyph_kind": kind, "name": name}
+                    "gy": gy, "cy": int(62 * z), "glyph_kind": kind, "name": name}
             self._icon_cells.append(cell)
 
             cell_cv.bind("<Enter>", lambda e, c=cell: self._icon_hover(c, True))
@@ -2192,7 +2275,8 @@ def run(app):
             cell_cv.bind("<Button-1>", _on_click)
 
     def _build_taskbar(self):
-        self.taskbar = tk.Frame(self.bg, bg=Theme.TASKBAR, height=50)
+        self.taskbar = tk.Frame(self.bg, bg=Theme.TASKBAR,
+                                height=int(50 * self.zoom()))
         self.taskbar.pack(fill=tk.X, side=tk.BOTTOM)
         self.taskbar.pack_propagate(False)
         # 任务栏顶部一条淡强调线：把栏和桌面分开，视觉上更"成品"
@@ -2844,7 +2928,8 @@ def run(app):
 
         self.start_menu = tk.Toplevel(self.root)
         self.start_menu.title("开始菜单")
-        self.start_menu.geometry("320x500")
+        _z = self.zoom()
+        self.start_menu.geometry(f"{int(320 * _z)}x{int(500 * _z)}")
         self.start_menu.configure(bg=Theme.START_BG)
         self.start_menu.overrideredirect(True)
         self.start_menu.withdraw()
@@ -3758,6 +3843,36 @@ def run(app):
                     width=11).pack(side=tk.LEFT)
         HoverButton(brow, "↺ 恢复默认", do_reset_font, Theme.BTN_DEFAULT,
                     width=11).pack(side=tk.LEFT, padx=(8, 0))
+
+        # ---- 界面整体缩放 ----
+        rowz = tk.Frame(gg, bg=Theme.BG_MAIN)
+        rowz.pack(anchor="w", padx=12, pady=(0, 2))
+        tk.Label(rowz, text="界面", font=(UI_FONT, 10), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT).pack(side=tk.LEFT, padx=(0, 8))
+        zoom_lbl = tk.Label(rowz, text=f"{self.zoom() * 100:.0f}%",
+                            font=("Consolas", 10, "bold"), bg=Theme.BG_MAIN,
+                            fg=Theme.GOLD, width=6, anchor="w")
+        zoom_lbl.pack(side=tk.LEFT, padx=(10, 0))
+
+        def do_zoom(v):
+            z = self.set_ui_zoom(v)
+            zoom_lbl.config(text=f"{z * 100:.0f}%")
+            zoom_tip.config(fg=Theme.BTN_SUCCESS,
+                            text=f"界面已缩放到 {z * 100:.0f}%：窗口、图标、任务栏一起变")
+            self.toast(f"界面缩放 {z * 100:.0f}%", icon="🖥")
+
+        for text, val in (("小", 0.85), ("标准", 1.0), ("大", 1.15), ("特大", 1.3)):
+            tk.Button(rowz, text=f"{text} {val * 100:.0f}%",
+                      command=lambda v=val: do_zoom(v),
+                      bg=Theme.BG_CARD, fg=Theme.TEXT, activebackground=Theme.BG_HOVER,
+                      activeforeground=Theme.TEXT, relief="flat", bd=0,
+                      font=(UI_FONT, 9), cursor="hand2", padx=8, pady=2
+                      ).pack(side=tk.LEFT, padx=(0, 6))
+        zoom_tip = tk.Label(gg, text="整个桌面外壳按比例缩放（窗口、桌面图标、任务栏、开始菜单）；"
+                                     "应用窗口本身尺寸不变，里面的字用上面的「字号」调",
+                            font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+                            justify="left", wraplength=580)
+        zoom_tip.pack(anchor="w", padx=12, pady=(0, 6))
 
         # ---- 高 DPI 清晰渲染 ----
         rowc = tk.Frame(gg, bg=Theme.BG_MAIN)

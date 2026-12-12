@@ -5,16 +5,16 @@
   ],
   "files": {
     "main_os.py": {
-      "sha256": "a804f5dbc5a94426ff974610a5417a550ffab50d07ee61ad789446274f01c450",
-      "size": 184508
+      "sha256": "e5c4184d7f16e186da5cc995e680782697d4cafdf573b099a7a49a6448642c60",
+      "size": 189704
     },
     "apps_core.py": {
       "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
       "size": 170166
     },
     "apps_games.py": {
-      "sha256": "a91a276e900296af9e864f5e17063a6c651d48147088dc16560a5fbc36e1e076",
-      "size": 106154
+      "sha256": "82c0b93b855b5383947e682c8c88b544c9f6f0d6dee14c11de60425849dd6a24",
+      "size": 106466
     },
     "minios_ui.py": {
       "sha256": "b12449c956bba1d79412c19ef1d2774e77368d8a6a6939a6cbd8711de27bdf44",
@@ -37,8 +37,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "567d29d807692087074a58b065de8a4fa6ee9599dc822577dc8bfd4dc3540170",
-      "size": 6163
+      "sha256": "0f476f3a8327dd5a1e6f43e183c12bec97c05fff2bc79db4e3cd5ca3e0503f67",
+      "size": 6415
     }
   }
 }
