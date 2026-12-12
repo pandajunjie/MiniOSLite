@@ -2009,9 +2009,20 @@ class PlantVsZombieGame:
         self.suns = []
         self.projectiles = []
 
+        # 跟着界面缩放走：130% 时棋盘和窗口一起放大，字号本来就会跟着 tk scaling 变大，
+        # 但窗口尺寸写死 900x600 就会把顶栏和底部状态条切掉。
+        try:
+            z = float(main_app.zoom())
+        except Exception:
+            z = 1.0
+        self.S = max(1.0, min(1.3, z))
+        self.CELL_W = int(80 * self.S)
+        self.CELL_H = int(90 * self.S)
+        self.OFF_X = int(100 * self.S)
+        self.OFF_Y = int(50 * self.S)
+
         self.win = main_app.register_window(tk.Toplevel(parent))
         self.win.title("🌻 植物大战僵尸")
-        self.win.geometry("900x600")
         self.win.configure(bg=Theme.BG_MAIN)
         self.win.resizable(False, False)
 
@@ -2058,7 +2069,18 @@ class PlantVsZombieGame:
 
     # ====================== 界面 ======================
     def _build_ui(self):
-        top = tk.Frame(self.win, bg=Theme.BG_PANEL, height=78)
+        # 顶栏/底栏高度按字体真实行高算：字号放大后写死 78 / 26 会把卡片和说明切掉
+        try:
+            import tkinter.font as _tkfont
+            _card_h = (_tkfont.Font(font=("Segoe UI Emoji", 15)).metrics("linespace")
+                       + 2 * _tkfont.Font(font=(UI_FONT, 7)).metrics("linespace") + 14)
+            _bar_h = _tkfont.Font(font=(UI_FONT, 9)).metrics("linespace") + 14
+        except Exception:
+            _card_h, _bar_h = 78, 26
+        top_h = max(int(78 * self.S), _card_h + 8)
+        bar_h = max(int(26 * self.S), _bar_h)
+
+        top = tk.Frame(self.win, bg=Theme.BG_PANEL, height=top_h)
         top.pack(fill=tk.X)
         top.pack_propagate(False)
 
@@ -2073,11 +2095,16 @@ class PlantVsZombieGame:
         self.card_row.pack(side=tk.LEFT, padx=8, pady=6)
         self._refresh_cards()
 
-        self.canvas = tk.Canvas(self.win, width=900, height=500, bg="#4CAF50",
+        self.canvas = tk.Canvas(self.win, width=int(900 * self.S),
+                                height=int(500 * self.S), bg="#4CAF50",
                                 highlightthickness=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
+        try:
+            self.win.geometry(f"{int(900 * self.S)}x{top_h + int(500 * self.S) + bar_h}")
+        except Exception:
+            pass
 
-        bar = tk.Frame(self.win, bg=Theme.BG_CARD, height=26)
+        bar = tk.Frame(self.win, bg=Theme.BG_CARD, height=bar_h)
         bar.pack(fill=tk.X)
         bar.pack_propagate(False)
         tk.Label(bar, textvariable=self.status_var, font=(UI_FONT, 9),
@@ -2243,7 +2270,8 @@ class PlantVsZombieGame:
 
     # ====================== 阳光 ======================
     def _drop_sun(self, x, y):
-        sid = self.canvas.create_oval(x - 20, y - 20, x + 20, y + 20,
+        _r = 20 * self.S
+        sid = self.canvas.create_oval(x - _r, y - _r, x + _r, y + _r,
                                       fill="#FFD700", outline="#FF8C00",
                                       tags=("sun_obj",))
         self.canvas.tag_bind(sid, "<Button-1>",
@@ -2282,7 +2310,7 @@ class PlantVsZombieGame:
             base = ZOMBIES[kind]
             r = random.randint(0, self.ROWS - 1)
             y = self.OFF_Y + r * self.CELL_H + self.CELL_H / 2
-            x = 890 + i * random.randint(15, 55)
+            x = int(890 * self.S) + i * random.randint(int(15 * self.S), int(55 * self.S))
             zid = self.canvas.create_text(x, y, text=base["icon"],
                                           font=("Segoe UI Emoji", 38),
                                           tags=("zombie",))
@@ -2305,7 +2333,7 @@ class PlantVsZombieGame:
             if p["row"] != row:
                 continue
             px = self.OFF_X + p["col"] * self.CELL_W + self.CELL_W / 2
-            if 0 < x - px <= 48:
+            if 0 < x - px <= int(48 * self.S):
                 if best is None or px > self.OFF_X + best["col"] * self.CELL_W:
                     best = p
         return best
@@ -2332,9 +2360,9 @@ class PlantVsZombieGame:
             step = z["speed"]
             if self.tick < z.get("slow_until", 0):
                 step *= 0.45
-            self.canvas.move(z["id"], -step, 0)
+            self.canvas.move(z["id"], -step * self.S, 0)
             nx = self._zombie_x(z)
-            if nx is not None and nx < self.OFF_X - 12:
+            if nx is not None and nx < self.OFF_X - 12 * self.S:
                 self._restart_level("🧟 僵尸吃掉了你的脑子！")
                 return
 
@@ -2376,7 +2404,7 @@ class PlantVsZombieGame:
                 if self.tick - p["last"] >= SUNFLOWER_INTERVAL:
                     p["last"] = self.tick
                     x, y = self._cell_center(p["row"], p["col"])
-                    self._drop_sun(x, y + 20)
+                    self._drop_sun(x, y + 20 * self.S)
             elif kind in ("peashooter", "ice"):
                 if self._zombie_ahead(p) and self.tick - p["last"] >= SHOOT_INTERVAL:
                     p["last"] = self.tick
@@ -2387,8 +2415,8 @@ class PlantVsZombieGame:
 
     def _shoot(self, plant, kind):
         x, y = self._cell_center(plant["row"], plant["col"])
-        px = x + 26
-        pid = self.canvas.create_oval(px, y - 6, px + 14, y + 6,
+        px = x + 26 * self.S
+        pid = self.canvas.create_oval(px, y - 6 * self.S, px + 14 * self.S, y + 6 * self.S,
                                       fill="#00FF00" if kind == "peashooter" else "#7FE7FF",
                                       tags=("pea",))
         self.projectiles.append({"id": pid, "row": plant["row"], "kind": kind})
@@ -2429,12 +2457,12 @@ class PlantVsZombieGame:
             if not coords:
                 self.projectiles.remove(pea)
                 continue
-            self.canvas.move(pea["id"], PEA_SPEED, 0)
+            self.canvas.move(pea["id"], PEA_SPEED * self.S, 0)
             pc = self.canvas.coords(pea["id"])
             if not pc:
                 self.projectiles.remove(pea)
                 continue
-            if pc[0] > 905:
+            if pc[0] > int(905 * self.S):
                 self._safe_delete(pea["id"])
                 self.projectiles.remove(pea)
                 continue
@@ -2442,7 +2470,7 @@ class PlantVsZombieGame:
                 zc = self.canvas.coords(z["id"])
                 if not zc or z["row"] != pea["row"]:
                     continue
-                if abs(zc[0] - pc[0]) < 34:
+                if abs(zc[0] - pc[0]) < int(34 * self.S):
                     dmg = PEA_DAMAGE if pea["kind"] == "peashooter" else ICE_DAMAGE
                     if pea["kind"] == "ice":
                         z["slow_until"] = self.tick + SLOW_TICKS
@@ -2458,10 +2486,11 @@ class PlantVsZombieGame:
         self.settings["sun_timer"] += 1
         if self.settings["sun_timer"] >= SUN_INTERVAL:
             self.settings["sun_timer"] = 0
-            x = random.randint(self.OFF_X + 30,
-                               self.OFF_X + self.COLS * self.CELL_W - 30)
-            y = random.randint(self.OFF_Y + 30,
-                               self.OFF_Y + self.ROWS * self.CELL_H - 30)
+            _m = int(30 * self.S)
+            x = random.randint(self.OFF_X + _m,
+                               self.OFF_X + self.COLS * self.CELL_W - _m)
+            y = random.randint(self.OFF_Y + _m,
+                               self.OFF_Y + self.ROWS * self.CELL_H - _m)
             self._drop_sun(x, y)
         for s in list(self.suns):
             if self.tick - s["born"] >= 240:
