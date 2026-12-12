@@ -200,6 +200,7 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         self._wallpaper_photo = None              # 图片壁纸的 PhotoImage，必须留引用
         self._wallpaper_lum = None                # 图片平均亮度，决定桌面图标文字黑白
         self.load_settings()
+        self._zoom_now = self.zoom()
         self.apply_ui_look(save=False, refont=False)
         self._wallpaper_known.add(self.current_wallpaper)
         self.login_user = ""
@@ -735,6 +736,19 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
     def set_ui_zoom(self, z, save=True):
         """整个界面放大 / 缩小：改窗口尺寸 -> 拆掉旧桌面 -> 按新尺寸重建"""
         z = max(0.8, min(1.35, float(z)))
+        old_z = getattr(self, "_zoom_now", self.zoom()) or 1.0
+        ratio = z / old_z
+        ws = self.prefs.get("widgets")
+        if isinstance(ws, dict) and abs(ratio - 1.0) > 0.001:
+            for spec in ws.values():
+                if not isinstance(spec, dict):
+                    continue
+                for key in ("x", "y"):
+                    v = spec.get(key)
+                    # 负数是「从右边/底边量」，本身会随窗口自适应，不用动
+                    if isinstance(v, int) and v > 0:
+                        spec[key] = int(round(v * ratio))
+        self._zoom_now = z
         self.prefs["ui_zoom"] = round(z, 2)
         w, h = self.desktop_size()
         try:
@@ -788,7 +802,8 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         
         # 创建存放图标的容器
         self.icons_container = tk.Frame(self.bg, bg=self.current_wallpaper)
-        self.icons_container.pack(expand=True, fill=tk.BOTH, padx=40)
+        self.icons_container.pack(expand=True, fill=tk.BOTH,
+                                  padx=int(40 * self.zoom()))
         
         # 首次生成桌面图标
         self.refresh_desktop_icons()
@@ -2157,8 +2172,9 @@ def run(app):
                 outline = minios_ui.mix(base, Theme.ACCENT, 1 - prog) if prog < 0.98 else ""
             cv.itemconfigure(cell["tile"], fill=fill, outline=outline)
             lift = int(round(2 * prog)) if hot else int(round(2 * (1 - prog)))
-            cv.coords(cell["glyph"], ICON_CELL_W // 2, cell["gy"] - lift)
-            cv.coords(cell["cap"], ICON_CELL_W // 2, cell["cy"] - lift)
+            cx = cell.get("cx") or (cell["cv"].winfo_width() // 2) or (ICON_CELL_W // 2)
+            cv.coords(cell["glyph"], cx, cell["gy"] - lift)
+            cv.coords(cell["cap"], cx, cell["cy"] - lift)
         except Exception:
             pass
 
@@ -2234,7 +2250,8 @@ def run(app):
             cell_cv = tk.Canvas(parent, width=cw, height=ch,
                                 bg=base, highlightthickness=0, bd=0,
                                 cursor="hand2")
-            cell_cv.grid(row=row, column=col, padx=8, pady=8, sticky="nw")
+            _pad = max(4, int(8 * z))
+            cell_cv.grid(row=row, column=col, padx=_pad, pady=_pad, sticky="nw")
 
             tile = minios_ui.draw_round_rect(
                 cell_cv, 1, 1, cw - 1, ch - 1, int(12 * z),
@@ -2259,7 +2276,8 @@ def run(app):
                                       anchor="n", tags="cap")
 
             cell = {"cv": cell_cv, "tile": tile, "glyph": glyph, "cap": cap,
-                    "gy": gy, "cy": int(62 * z), "glyph_kind": kind, "name": name}
+                    "gy": gy, "cy": int(62 * z), "cx": cw // 2,
+                    "glyph_kind": kind, "name": name}
             self._icon_cells.append(cell)
 
             cell_cv.bind("<Enter>", lambda e, c=cell: self._icon_hover(c, True))
@@ -2563,7 +2581,8 @@ def run(app):
                             relief=tk.FLAT, bd=0, cursor="hand2",
                             padx=8, pady=2)
         btn.pack_forget()
-        btn.place(x=0, y=9, width=100, height=30)
+        _z = self.zoom()
+        btn.place(x=0, y=int(9 * _z), width=int(100 * _z), height=int(30 * _z))
         btn.bind("<Button-1>", lambda e, w=win: self._taskbar_toggle(w))
         self._win_btns[win] = btn
         # 窗口拿到焦点 → 底下那条指示滑过去
@@ -2633,8 +2652,10 @@ def run(app):
 
             def frame(p):
                 try:
-                    self._task_ind.place(x=x0 + (tx - x0) * p, y=37,
-                                         width=max(4, tw * p), height=3)
+                    self._task_ind.place(x=x0 + (tx - x0) * p,
+                                         y=int(37 * self.zoom()),
+                                         width=max(4, tw * p),
+                                         height=max(2, int(3 * self.zoom())))
                 except Exception:
                     pass
 
@@ -2689,7 +2710,9 @@ def run(app):
             try:
                 if not b.winfo_exists():
                     continue
-                b.place(x=i * w + 2, y=9, width=w - 4, height=30)
+                _z = self.zoom()
+                b.place(x=i * w + 2, y=int(9 * _z), width=w - 4,
+                        height=int(30 * _z))
             except Exception:
                 pass
         # 排完版把指示条重新贴到活动窗口下面（不播动画，直接对齐）
@@ -2700,8 +2723,9 @@ def run(app):
             try:
                 if b.winfo_ismapped():
                     self._ind_x = b.winfo_x() + 8
-                    ind.place(x=self._ind_x, y=37,
-                              width=max(8, b.winfo_width() - 16), height=3)
+                    ind.place(x=self._ind_x, y=int(37 * self.zoom()),
+                              width=max(8, b.winfo_width() - 16),
+                              height=max(2, int(3 * self.zoom())))
                     ind.lift()
                 else:
                     ind.place_forget()

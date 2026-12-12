@@ -5,8 +5,8 @@
   ],
   "files": {
     "main_os.py": {
-      "sha256": "e5c4184d7f16e186da5cc995e680782697d4cafdf573b099a7a49a6448642c60",
-      "size": 189704
+      "sha256": "9ae21a7dd0876faecdc2277e4af3016104b74a86cbfac535fa8e2b3e90ebafad",
+      "size": 190887
     },
     "apps_core.py": {
       "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
@@ -37,8 +37,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "0f476f3a8327dd5a1e6f43e183c12bec97c05fff2bc79db4e3cd5ca3e0503f67",
-      "size": 6415
+      "sha256": "5502524bb5661c09845c013cd71a0fce1d658b8a36ecf216a12637b576281111",
+      "size": 6502
     }
   }
 }
