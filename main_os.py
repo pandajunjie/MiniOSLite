@@ -1,5 +1,5 @@
 """
-MiniOS Lite v2.6 - 完整核心主系统
+MiniOS Lite v2.7 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import json
+import math
 import random
 import datetime
 import importlib.util
@@ -21,10 +22,8 @@ from tkinter import font as tkfont
 from minios_ui import (Theme, HoverButton, accent_bar,
                        apply_global_styles)
 import minios_ui
-from apps_basic import AppMixin
-from apps_web import WeatherMixin, NetMixin
-from apps_tools import (PyEditorMixin, DefenderMixin,
-                        ChangelogMixin, BrowserMixin)
+from apps_core import (AppMixin, WeatherMixin, NetMixin, PyEditorMixin,
+                       DefenderMixin, ChangelogMixin, BrowserMixin)
 try:
     # 界面动画现在并进了 minios_ui：直接把它当动画模块用
     import minios_ui as anim
@@ -39,14 +38,37 @@ except Exception:
     _ICON_DATA = {}
     _PET_DATA = {}
 
-SYS_NAME = "MiniOS Lite v2.6"
+SYS_NAME = "MiniOS Lite v2.7"
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DISK_PATH = os.path.join(BASE_DIR, "mini_system_disk")
-USER_DB_PATH = os.path.join(BASE_DIR, "userdata.txt")
-SETTINGS_PATH = os.path.join(BASE_DIR, "settings.json")
+# 用户数据（设置、账号、商店安装表、天气缓存、待办）统一收进 data\，
+# 程序目录里就只剩代码；老版本把它们散在根目录，第一次跑新版会自动搬过去。
+DATA_DIR = os.path.join(BASE_DIR, "data")
+USER_DB_PATH = os.path.join(DATA_DIR, "userdata.txt")
+SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
+
+
+def _migrate_data_dir():
+    """把老版本散在根目录的 5 个数据文件搬进 data\（只搬一次，已有新文件就不动）"""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+    except Exception:
+        return
+    for name in ("settings.json", "userdata.txt", "installed_apps.json",
+                 "weather_cache.json", "todo_data.json"):
+        old = os.path.join(BASE_DIR, name)
+        new = os.path.join(DATA_DIR, name)
+        try:
+            if os.path.isfile(old) and not os.path.exists(new):
+                shutil.move(old, new)
+        except Exception:
+            pass
+
+
+_migrate_data_dir()
 
 # 壁纸预设：名称 + 色值。深色系，但彼此差异明显，不再是"五个几乎一样的深蓝黑"
 WALLPAPER_THEMES = [
@@ -67,9 +89,70 @@ WALLPAPERS = [c for _, c in WALLPAPER_THEMES]
 THEME_WALLPAPER = {"dark": "#1a1a2e", "light": "#e9eff8",
                    "contrast": "#000000", "neon": "#0a0714"}
 
+# ====================== 图片壁纸 ======================
+# 导入的图片会拷一份到 MiniOS\wallpapers\，settings.json 里只存路径。
+# 有 Pillow 就能吃 jpg/bmp/webp 并做等比裁切（cover，不拉伸变形）；
+# 没装 Pillow 时退回 Tk 自带的 PNG/GIF 解码，效果差一点但能用。
+WALLPAPER_DIR = os.path.join(BASE_DIR, "wallpapers")
+WALLPAPER_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
+
+
+def _pil_module():
+    """返回 (Image, ImageTk)，没装 Pillow 就返回 (None, None)"""
+    try:
+        from PIL import Image, ImageTk
+        return Image, ImageTk
+    except Exception:
+        return None, None
+
+
+def build_wallpaper_photo(path, width, height, holder=None):
+    """把图片等比裁切铺满 width×height。
+
+    返回 (PhotoImage, 平均亮度 0~255)；失败返回 (None, None)。
+    holder 传个 dict 进来，会把缩好的 PIL.Image 存进去（方便再导出/调试）。
+    """
+    width, height = max(1, int(width)), max(1, int(height))
+    Image, ImageTk = _pil_module()
+
+    if Image is not None:
+        try:
+            im = Image.open(path)
+            im.load()
+            im = im.convert("RGB")
+            # 平均亮度：缩到 1×1 取那个像素，比全图遍历快
+            px = im.resize((1, 1), Image.LANCZOS).getpixel((0, 0))
+            lum = (px[0] * 299 + px[1] * 587 + px[2] * 114) / 1000.0
+            # cover：先按"填满"算缩放比，再把多出来的部分居中裁掉
+            sw, sh = im.size
+            scale = max(width / sw, height / sh)
+            nw, nh = max(width, int(sw * scale + 0.5)), max(height, int(sh * scale + 0.5))
+            im = im.resize((nw, nh), Image.LANCZOS)
+            left, top = (nw - width) // 2, (nh - height) // 2
+            im = im.crop((left, top, left + width, top + height))
+            if holder is not None:
+                holder["scaled"] = im
+            return ImageTk.PhotoImage(im), lum
+        except Exception:
+            return None, None
+
+    # 没有 Pillow：Tk 8.6 只认 PNG / GIF，整数倍 zoom 后居中，超出部分由控件裁掉
+    try:
+        img = tk.PhotoImage(file=path)
+        z = 1
+        while img.width() * z < width and z < 8:
+            z += 1
+        if z > 1:
+            img = img.zoom(z)
+        return img, 128.0
+    except Exception:
+        return None, None
+
+
 # 所有可持久化的设置项（新增项只要往这里加，读写逻辑会自动跟上）
 DEFAULT_SETTINGS = {
     "wallpaper": WALLPAPERS[0],
+    "wallpaper_image": "",   # 图片壁纸路径，空字符串表示用纯色
     "clock_24h": True,
     "show_seconds": False,
     "show_desktop_icons": True,
@@ -86,8 +169,8 @@ DEFAULT_SETTINGS = {
 
 # 桌面图标：每列从上往下放几个，满了自动换到右边一列（同 Windows 桌面）
 ICON_ROWS = 5
-ICON_CELL_W = 96
-ICON_CELL_H = 92
+ICON_CELL_W = 100
+ICON_CELL_H = 94
 
 # 初始化目录和用户文件
 if not os.path.exists(DISK_PATH):
@@ -109,6 +192,8 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
 
         self.prefs = dict(DEFAULT_SETTINGS)
         self._wallpaper_known = set(WALLPAPERS)   # 用于识别"哪些控件的背景属于壁纸层"
+        self._wallpaper_photo = None              # 图片壁纸的 PhotoImage，必须留引用
+        self._wallpaper_lum = None                # 图片平均亮度，决定桌面图标文字黑白
         self.load_settings()
         self._wallpaper_known.add(self.current_wallpaper)
         self.login_user = ""
@@ -177,7 +262,7 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             except Exception:
                 pass
         try:
-            accent_bar(win, color=Theme.ACCENT, height=3)
+            win._accent_bar = accent_bar(win, color=Theme.ACCENT, height=3)
         except Exception:
             pass
         return win
@@ -245,6 +330,11 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         prog.pack(pady=(62, 0))
         prog.create_rectangle(0, 0, bar_w, bar_h, fill=Theme.BORDER, outline="")
         fill = prog.create_rectangle(0, 0, 0, bar_h, fill=Theme.ACCENT, outline="")
+        # 进度条里跑一道白光，静态条一下子"活"了
+        spark = prog.create_rectangle(0, 0, 0, bar_h, fill="#ffffff",
+                                      outline="", stipple="gray50")
+        prog.tag_raise(spark)
+        self._boot_spark = [prog, spark, 0.0]
 
         status = tk.Label(sp, text=steps[0], font=("微软雅黑", 9),
                           bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
@@ -293,7 +383,14 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
                 return
             state["p"] += 2.2
             p = min(100.0, state["p"])
-            prog.coords(fill, 0, 0, bar_w * p / 100.0, bar_h)
+            filled = bar_w * p / 100.0
+            prog.coords(fill, 0, 0, filled, bar_h)
+            # 白光在已填充的区间里来回扫，扫到右端就折回来
+            if filled > 36:
+                pos = (p * 2.4) % (filled - 36)
+                prog.coords(spark, pos + 8, 0, pos + 36, bar_h)
+            else:
+                prog.coords(spark, 0, 0, 0, bar_h)
             pct_label.config(text=f"{int(p)}%")
             idx = min(len(steps) - 1, int(p // 20))
             status.config(text=steps[idx])
@@ -339,13 +436,19 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         win._after_ids = set()
         win._on_close = on_close      # 暴露出来，供进程管理器优雅关闭用
         try:
-            accent_bar(win)           # 统一外观：每个窗口顶上一条强调线
+            win._accent_bar = accent_bar(win)   # 统一外观：每个窗口顶上一条强调线
         except Exception:
             pass
         try:
             self._taskbar_register(win)
         except Exception:
             pass
+        # 顶部强调线扫一道光：窗口"亮起来"的那一下，比直接出现有精神
+        if self.anim_on():
+            try:
+                win._accent_bar.sweep(520)
+            except Exception:
+                pass
         if self.anim_on() and anim is not None:
             # 等调用方把 geometry 设好再播，否则会从 (0,0) 滑过来
             win.after(60, lambda w=win: self._anim_pop(w))
@@ -603,6 +706,11 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         self.bg = tk.Frame(self.root, bg=self.current_wallpaper)
         self.bg.pack(fill=tk.BOTH, expand=True)
 
+        # 图片壁纸层：贴在桌面最底层铺满，图标容器和小组件都盖在它上面
+        self.bg_img = tk.Label(self.bg, bd=0, highlightthickness=0,
+                               bg=self.current_wallpaper)
+        self.bg_img.place(x=0, y=0, relwidth=1, relheight=1)
+
         self._setup_styles()
         self._build_taskbar()
         self.net_start()
@@ -615,11 +723,19 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         # 首次生成桌面图标
         self.refresh_desktop_icons()
         
-        self._build_start_menu()
+        # 开始菜单不急着建：它一建就要排 20 多行（emoji+中文首次排版很贵），
+        # 放到桌面画出来之后再慢慢建，登录这一段就不会卡。
+        self._start_menu_ready = False
+        self.root.after(400, self._ensure_start_menu)
         self._build_widgets()
         self._build_pet()
         self._build_desktop_right_click()
         self._egg_bind()
+
+        # 上次用的是图片壁纸：登录后自动铺回去
+        saved = self.prefs.get("wallpaper_image") or ""
+        if saved and os.path.isfile(saved):
+            self.apply_wallpaper_image(saved, save=False)
 
     # ====================== 第三方应用（插件） ======================
     # 约定：把 .py 丢进 MiniOS\apps\，里面写 NAME / ICON / run(app) 三样东西，
@@ -1001,9 +1117,14 @@ def run(app):
                 fmt = "%H:%M" if self.prefs.get("clock_24h", True) else "%I:%M"
                 if self.prefs.get("show_seconds", False):
                     fmt += ":%S"
-                card._w_time.configure(text=now.strftime(fmt))
-                week = "一二三四五六日"[now.weekday()]
-                card._w_date.configure(text=f"{now.month} 月 {now.day} 日 · 周{week}")
+                t = now.strftime(fmt)
+                d = f"{now.month} 月 {now.day} 日 · 周{'一二三四五六日'[now.weekday()]}"
+                # 没变化就别 configure：每秒都重设一遍文字，白掉帧
+                if getattr(card, "_last_clock", None) == t:
+                    return
+                card._last_clock = t
+                card._w_time.configure(text=t)
+                card._w_date.configure(text=d)
             elif kind == "disk":
                 files = 0
                 size = 0
@@ -1035,7 +1156,7 @@ def run(app):
     def _widget_weather_text(self):
         """天气小组件：有缓存就读缓存，没有就提示去开天气应用"""
         try:
-            path = os.path.join(BASE_DIR, "weather_cache.json")
+            path = os.path.join(DATA_DIR, "weather_cache.json")
             if not os.path.exists(path):
                 return "还没取到数据\n打开天气应用会顺手更新"
             with open(path, "r", encoding="utf-8") as f:
@@ -1057,12 +1178,17 @@ def run(app):
             return "还没取到数据\n打开天气应用会顺手更新"
 
     def _widget_tick(self):
-        """时钟每秒钟自己走，顺便刷一下磁盘"""
+        """时钟每秒走一格；磁盘那种要读目录的，十秒才刷一次（原来每秒都读盘）"""
         try:
             self._widget_refresh("clock")
-            self._widget_refresh("disk")
         except Exception:
             pass
+        self._widget_tick_n = getattr(self, "_widget_tick_n", 0) + 1
+        if self._widget_tick_n % 10 == 1:
+            try:
+                self._widget_refresh("disk")
+            except Exception:
+                pass
         try:
             self.safe_after(1000, self._widget_tick)
         except Exception:
@@ -1600,7 +1726,9 @@ def run(app):
         except Exception:
             return
         try:
-            f = tkfont.Font(family="微软雅黑", size=10)
+            f = getattr(self, "_toast_font", None)
+            if f is None:
+                f = self._toast_font = tkfont.Font(family="微软雅黑", size=10)
             tw = int(min(460, max(210, f.measure(str(text)) + 96)))
         except Exception:
             tw = 320
@@ -1621,14 +1749,22 @@ def run(app):
             win.configure(bg=Theme.BG_CARD)
 
             box = tk.Frame(win, bg=Theme.BG_CARD, highlightthickness=1,
-                           highlightbackground=Theme.ACCENT)
+                           highlightbackground=Theme.BORDER)
             box.pack(fill=tk.BOTH, expand=True)
+            # 左边一根强调色竖条：比整圈描边更轻，也更像"系统通知"
+            tk.Frame(box, bg=Theme.ACCENT, width=4).pack(side=tk.LEFT, fill=tk.Y)
             tk.Label(box, text=icon, font=("Segoe UI Emoji", 16),
-                     bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=(14, 9))
+                     bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=(11, 9))
             tk.Label(box, text=str(text), font=("微软雅黑", 10),
                      bg=Theme.BG_CARD, fg=Theme.TEXT,
                      anchor="w", justify="left").pack(
                 side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 12))
+            # 底部倒计时条：还剩多久一眼可见，比突然消失友好
+            countdown = tk.Canvas(win, height=2, bg=Theme.BG_CARD,
+                                  highlightthickness=0, bd=0)
+            countdown.place(x=1, rely=1.0, y=-3, width=tw - 2, height=2)
+            fill = countdown.create_rectangle(0, 0, 0, 2, fill=Theme.ACCENT,
+                                             outline="")
         except Exception:
             return
 
@@ -1642,6 +1778,20 @@ def run(app):
                 win.attributes("-alpha", 0.94)
             except Exception:
                 pass
+
+        # 倒计时条匀速缩短
+        def tick_bar(left_ms):
+            if not self._alive(win):
+                return
+            try:
+                k = max(0.0, left_ms / float(max(1, duration)))
+                countdown.coords(fill, 0, 0, (tw - 4) * k, 2)
+            except Exception:
+                return
+            if left_ms > 0:
+                win.after(90, lambda: tick_bar(left_ms - 90))
+
+        win.after(60, lambda: tick_bar(duration))
 
         def fade(alpha=0.94):
             if not self._alive(win):
@@ -1675,6 +1825,7 @@ def run(app):
                        activeforeground=Theme.TEXT)
         menu.add_command(label="🔄 刷新桌面", command=self._desktop_menu_refresh)
         menu.add_command(label="🎨 更换壁纸", command=self.change_wallpaper)
+        menu.add_command(label="🖼 导入图片当壁纸", command=lambda: self.import_wallpaper_image(self.root))
         menu.add_separator()
         menu.add_command(label="💻 打开终端", command=self._open_terminal_stub)
         menu.add_separator()
@@ -1745,6 +1896,9 @@ def run(app):
 
     def _wallpaper_text_color(self, bg=None):
         """桌面图标文字颜色跟着壁纸明暗走：浅壁纸配深字，深壁纸配白字"""
+        # 图片壁纸没有色值，用渲染时算出的平均亮度
+        if bg is None and self._wallpaper_lum is not None:
+            return "#1f2937" if self._wallpaper_lum > 145 else "#ffffff"
         color = bg or self.current_wallpaper or "#1a1a2e"
         try:
             c = color.lstrip("#")
@@ -1812,39 +1966,6 @@ def run(app):
         # 强制刷新，防止界面卡住不渲染
         self.icons_container.update_idletasks()
 
-    def _create_group(self, parent, title, apps, row):
-        if not apps: return
-        group = tk.Frame(parent, bg=Theme.BG_PANEL,
-                         highlightbackground=Theme.BG_CARD,
-                         highlightthickness=1)
-        group.grid(row=row, column=0, sticky="ew", pady=8)
-        parent.grid_columnconfigure(0, weight=1)
-
-        tk.Label(group, text=title, font=("微软雅黑", 12, "bold"),
-                 bg=Theme.BG_PANEL, fg=Theme.ACCENT,
-                 anchor="w").pack(fill=tk.X, padx=15, pady=(8, 4))
-
-        icon_row = tk.Frame(group, bg=Theme.BG_PANEL)
-        icon_row.pack(fill=tk.X, padx=15, pady=(0, 10))
-
-        for icon, name, cmd in apps:
-            card = tk.Frame(icon_row, bg=Theme.BG_PANEL)
-            card.pack(side=tk.LEFT, padx=6)
-
-            btn = tk.Button(
-                card, text=icon, command=cmd,
-                font=("Segoe UI Emoji", 22),
-                bg=Theme.BG_CARD, fg=Theme.TEXT,
-                activebackground=Theme.BG_HOVER,
-                relief=tk.FLAT, cursor="hand2",
-                width=3, height=1, bd=0
-            )
-            btn.pack()
-            btn.bind("<Enter>", lambda e, b=btn: b.config(bg=Theme.BG_HOVER))
-            btn.bind("<Leave>", lambda e, b=btn: b.config(bg=Theme.BG_CARD))
-
-            tk.Label(card, text=name, font=("微软雅黑", 9),
-                     bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(pady=2)
 
     # ====================== Windows 风格图标网格 ======================
     @staticmethod
@@ -1885,6 +2006,94 @@ def run(app):
         cache[name] = img
         return img
 
+    # ---------- 桌面图标：一格一块 Canvas，底色/悬停/点击都画在画布上 ----------
+    def _icon_small(self, name, factor=2):
+        """同一张图标缩一半的小号版本（任务栏用），按 (名字, 倍数) 缓存"""
+        cache = getattr(self, "_icon_small_cache", None)
+        if cache is None:
+            cache = self._icon_small_cache = {}
+        key = (name, factor)
+        if key in cache:
+            return cache[key]
+        big = self._icon_image(name)
+        if big is None:
+            return None
+        try:
+            small = big.subsample(factor, factor)
+        except Exception:
+            return None
+        cache[key] = small
+        return small
+
+    def _icon_palette(self):
+        """(底色, 悬停色, 文字色)：悬停色按壁纸明暗往白/黑调，深桌面亮一点、浅桌面暗一点"""
+        if self._wallpaper_lum is not None:
+            # 图片壁纸：图标格子只能是实心底（Tk 画布没真透明），
+            # 那就取一个跟照片明暗接近的底色，别糊一块突兀的深蓝
+            base = "#0e1016" if self._wallpaper_lum <= 145 else "#eef1f6"
+        else:
+            base = self.current_wallpaper or Theme.BG_MAIN
+        text = self._wallpaper_text_color()
+        veil = "#ffffff" if text == "#ffffff" else "#000000"
+        return base, minios_ui.mix(base, veil, 0.13), text
+
+    def _paint_icon_cell(self, cell, hot, prog=1.0):
+        """把一格的悬停状态画出来。prog 是动画进度：0=完全普通，1=完全悬停"""
+        try:
+            cv = cell["cv"]
+            base, hotc, _ = self._icon_palette()
+            if hot:
+                fill = minios_ui.mix(base, hotc, prog)
+                outline = minios_ui.mix(fill, Theme.ACCENT, prog) if prog > 0.02 else ""
+            else:
+                fill = minios_ui.mix(hotc, base, prog)
+                outline = minios_ui.mix(base, Theme.ACCENT, 1 - prog) if prog < 0.98 else ""
+            cv.itemconfigure(cell["tile"], fill=fill, outline=outline)
+            lift = int(round(2 * prog)) if hot else int(round(2 * (1 - prog)))
+            cv.coords(cell["glyph"], ICON_CELL_W // 2, cell["gy"] - lift)
+            cv.coords(cell["cap"], ICON_CELL_W // 2, cell["cy"] - lift)
+        except Exception:
+            pass
+
+    def _icon_hover(self, cell, on):
+        def frame(p):
+            self._paint_icon_cell(cell, on, p)
+
+        try:
+            minios_ui.tween(cell["cv"], 130, frame, fps=60)
+        except Exception:
+            self._paint_icon_cell(cell, on, 1.0)
+
+    def _icon_press(self, cell):
+        """点下去整格下沉 1px 再弹回来，手感上"按到了\""""
+        cv = cell["cv"]
+        try:
+            cv.move("glyph", 0, 1)
+            cv.move("cap", 0, 1)
+
+            def back():
+                try:
+                    cv.move("glyph", 0, -1)
+                    cv.move("cap", 0, -1)
+                except Exception:
+                    pass
+            cv.after(90, back)
+        except Exception:
+            pass
+
+    def _repaint_icon_cells(self):
+        """只重涂，不销毁重建控件（换壁纸、换图片壁纸时用）"""
+        base, _hot, text = self._icon_palette()
+        for cell in getattr(self, "_icon_cells", []):
+            try:
+                cell["cv"].configure(bg=base)
+                if cell["glyph_kind"] == "text":
+                    cell["cv"].itemconfigure(cell["glyph"], fill=text)
+                cell["cv"].itemconfigure(cell["cap"], fill=text)
+                self._paint_icon_cell(cell, False, 1.0)
+            except Exception:
+                pass
+
     def _create_icon_grid(self, parent, apps, rows=ICON_ROWS):
         """像 Windows 桌面那样：先从上往下填满一列，再往右边起新的一列。
         列数超过窗口宽度时，自动往每列里多塞几个，避免图标跑出屏幕。"""
@@ -1894,8 +2103,8 @@ def run(app):
         # 这一块区域横向最多能放几列
         try:
             avail_w = parent.winfo_width()
-            if avail_w <= 1:                     # 布局还没算完，按窗口宽度估
-                avail_w = self.root.winfo_width() - 80
+            if avail_w <= 1:                     # 布局还没算完（窗口还没 map），按默认窗口宽度估
+                avail_w = 1020
         except Exception:
             avail_w = 1020
         max_cols = max(1, avail_w // (ICON_CELL_W + 20))
@@ -1904,67 +2113,57 @@ def run(app):
         if -(-len(apps) // rows) > max_cols:     # 列太多会超出右侧 → 每列多放几个
             rows = -(-len(apps) // max_cols)
 
+        self._icon_cells = []
+        base, _hot, text = self._icon_palette()
+
         for idx, (icon, name, cmd) in enumerate(apps):
             row = idx % rows          # 先填满当前列
             col = idx // rows         # 满了才换列
 
-            cell = tk.Frame(parent, bg=self.current_wallpaper, cursor="hand2",
-                            width=ICON_CELL_W, height=ICON_CELL_H)
-            cell.grid(row=row, column=col, padx=10, pady=10, sticky="nw")
-            cell.pack_propagate(False)
-            cell.grid_propagate(False)
+            # 一格一块 Canvas：底、图标、名字都画上去，悬停只改 item 颜色，
+            # 不重建控件，动画也顺（原来一格是 3 个控件）
+            cell_cv = tk.Canvas(parent, width=ICON_CELL_W, height=ICON_CELL_H,
+                                bg=base, highlightthickness=0, bd=0,
+                                cursor="hand2")
+            cell_cv.grid(row=row, column=col, padx=8, pady=8, sticky="nw")
 
-            # 优先用彩色图标；拿不到就退回 emoji 文本（虽然会显示成单色）
+            tile = minios_ui.draw_round_rect(
+                cell_cv, 1, 1, ICON_CELL_W - 1, ICON_CELL_H - 1, 12,
+                fill=base, outline="", tags="tile")
+
             img = self._icon_image(name)
-            on_wall = self._wallpaper_text_color()
+            gy = 34
             if img is not None:
-                glyph = tk.Label(cell, image=img, bg=self.current_wallpaper,
-                                 cursor="hand2", bd=0)
-                glyph.pack(pady=(8, 0))
+                glyph = cell_cv.create_image(ICON_CELL_W // 2, gy, image=img,
+                                             tags="glyph")
+                kind = "img"
+                cell_cv.image = img          # 保住引用，否则图标会被回收成空白
             else:
-                glyph = tk.Label(cell, text=icon, font=("Segoe UI Emoji", 21),
-                                 bg=self.current_wallpaper, fg=on_wall,
-                                 cursor="hand2", bd=0)
-                glyph.pack(pady=(9, 1))
+                glyph = cell_cv.create_text(ICON_CELL_W // 2, gy, text=icon,
+                                            font=("Segoe UI Emoji", 20),
+                                            fill=text, tags="glyph")
+                kind = "text"
 
-            caption = tk.Label(cell, text=name, font=("微软雅黑", 9),
-                               bg=self.current_wallpaper, fg=on_wall,
-                               cursor="hand2", bd=0,
-                               wraplength=ICON_CELL_W - 6, justify="center")
-            caption.pack()
+            cap = cell_cv.create_text(ICON_CELL_W // 2, 62, text=name,
+                                      font=("微软雅黑", 9), fill=text,
+                                      width=ICON_CELL_W - 8, justify="center",
+                                      anchor="n", tags="cap")
 
-            def _paint(bg, c=cell, g=glyph, t=caption):
-                for w in (c, g, t):
-                    try:
-                        w.config(bg=bg)
-                    except Exception:
-                        pass
+            cell = {"cv": cell_cv, "tile": tile, "glyph": glyph, "cap": cap,
+                    "gy": gy, "cy": 62, "glyph_kind": kind, "name": name}
+            self._icon_cells.append(cell)
 
-            def _on_enter(event, paint=_paint):
-                paint(Theme.BG_HOVER)
+            cell_cv.bind("<Enter>", lambda e, c=cell: self._icon_hover(c, True))
+            cell_cv.bind("<Leave>", lambda e, c=cell: self._icon_hover(c, False))
 
-            def _on_leave(event, c=cell, paint=_paint):
-                # 光标只是从图标挪到名字上时，不该闪一下
-                try:
-                    px, py = c.winfo_pointerxy()
-                    x, y = c.winfo_rootx(), c.winfo_rooty()
-                    w, h = c.winfo_width(), c.winfo_height()
-                    if x <= px < x + w and y <= py < y + h:
-                        return
-                except Exception:
-                    pass
-                paint(self.current_wallpaper)
-
-            def _on_click(event, action=cmd):
+            def _on_click(event, action=cmd, c=cell):
+                self._icon_press(c)
                 try:
                     action()
                 except Exception as e:
                     messagebox.showerror("启动失败", str(e), parent=self.root)
 
-            for widget in (cell, glyph, caption):
-                widget.bind("<Enter>", _on_enter)
-                widget.bind("<Leave>", _on_leave)
-                widget.bind("<Button-1>", _on_click)
+            cell_cv.bind("<Button-1>", _on_click)
 
     def _build_taskbar(self):
         self.taskbar = tk.Frame(self.bg, bg=Theme.TASKBAR, height=50)
@@ -1987,11 +2186,35 @@ def run(app):
 
         self.time_label = tk.Label(tray, bg=Theme.TASKBAR, fg=Theme.TEXT,
                                    font=("微软雅黑", 10))
-        self.time_label.pack(side=tk.RIGHT, padx=5)
+        self.time_label.pack(side=tk.RIGHT, padx=(2, 6))
+        # 时钟图标单独一个 Label。注意别用 🕐/🕒 这一组"钟面"符号：
+        # Tk 第一次给它们找字体要 450ms（实测），登录后会明显顿一下；
+        # ⏰ 只要 20ms，看着也清楚。
+        self.clock_icon = tk.Label(tray, text="⏰", font=("Segoe UI Emoji", 10),
+                                   bg=Theme.TASKBAR, fg=Theme.ACCENT)
+        self.clock_icon.pack(side=tk.RIGHT, padx=(8, 0))
         self.date_label = tk.Label(tray, bg=Theme.TASKBAR, fg=Theme.TEXT_DIM,
                                    font=("微软雅黑", 8))
         self.date_label.pack(side=tk.RIGHT, padx=(8, 0))
         self._refresh_time()
+
+        # 锁屏按钮
+        self.lock_btn = tk.Label(tray, text="🔒", font=("Segoe UI Emoji", 12),
+                                 bg=Theme.TASKBAR, fg=Theme.TEXT,
+                                 cursor="hand2", padx=6)
+        self.lock_btn.pack(side=tk.RIGHT, padx=(6, 2))
+        self.lock_btn.bind("<Button-1>", lambda e: self.lock_screen())
+        self.lock_btn.bind("<Enter>",
+                           lambda e: self.lock_btn.config(bg=Theme.TASKBAR_HOVER))
+        self.lock_btn.bind("<Leave>",
+                           lambda e: self.lock_btn.config(bg=Theme.TASKBAR))
+
+        # 账号：先 pack 名字、再 pack 图标，右边才是"👤 名字"的顺序
+        tk.Label(tray, text=self.login_user, bg=Theme.TASKBAR,
+                 fg=Theme.TEXT_DIM, font=("微软雅黑", 9)).pack(side=tk.RIGHT, padx=(0, 4))
+        self.user_icon = tk.Label(tray, text="👤", font=("Segoe UI Emoji", 11),
+                                  bg=Theme.TASKBAR, fg=Theme.TEXT_DIM)
+        self.user_icon.pack(side=tk.RIGHT, padx=(6, 0))
 
         # 宠物窝：宠物藏起来之后，从这里把它叫回来
         self.pet_dock = tk.Label(tray, text="🐾", font=("Segoe UI Emoji", 13),
@@ -2005,20 +2228,6 @@ def run(app):
         self.pet_dock.bind("<Leave>",
                            lambda e: self.pet_dock.config(bg=Theme.TASKBAR))
 
-        tk.Label(tray, text=f"👤 {self.login_user}", bg=Theme.TASKBAR,
-                 fg=Theme.TEXT_DIM, font=("微软雅黑", 9)).pack(side=tk.RIGHT, padx=8)
-
-        # 锁屏按钮（固定在托盘里，不参与左侧排布）
-        self.lock_btn = tk.Label(tray, text="🔒", font=("Segoe UI Emoji", 12),
-                                 bg=Theme.TASKBAR, fg=Theme.TEXT,
-                                 cursor="hand2", padx=6)
-        self.lock_btn.pack(side=tk.RIGHT, padx=(2, 4))
-        self.lock_btn.bind("<Button-1>", lambda e: self.lock_screen())
-        self.lock_btn.bind("<Enter>",
-                           lambda e: self.lock_btn.config(bg=Theme.TASKBAR_HOVER))
-        self.lock_btn.bind("<Leave>",
-                           lambda e: self.lock_btn.config(bg=Theme.TASKBAR))
-
         # 网络状态：图标颜色就是当前网络状态，点开看延迟明细
         self.net_build_dock(tray)
 
@@ -2028,9 +2237,16 @@ def run(app):
         # 开机卡、登录卡、任务栏三处都是同一个 ⬢，这里不再另设"开始"文字按钮
         self.start_btn = tk.Frame(self.taskbar, bg=Theme.TASKBAR, cursor="hand2")
         self.start_btn.pack(side=tk.LEFT, padx=(6, 4), pady=8)
-        logo = tk.Label(self.start_btn, text="⬢", font=("Segoe UI Emoji", 15),
-                        bg=Theme.TASKBAR, fg=Theme.ACCENT, cursor="hand2")
-        logo.pack(side=tk.LEFT, padx=(10, 5), pady=2)
+        # 徽标直接画一个六边形：⬢ 这个字符在 Segoe UI Emoji 里会被画成一坨，
+        # 自绘的边角清楚，颜色也能跟着主题走
+        logo = tk.Canvas(self.start_btn, width=20, height=20, bg=Theme.TASKBAR,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        logo.pack(side=tk.LEFT, padx=(10, 6), pady=2)
+        _pts = []
+        for _k in range(6):
+            _a = math.radians(60 * _k - 30)
+            _pts += [10 + 8.2 * math.cos(_a), 10 + 8.2 * math.sin(_a)]
+        logo.create_polygon(_pts, fill=Theme.ACCENT, outline="")
         word = tk.Label(self.start_btn, text="MiniOS", font=("微软雅黑", 10, "bold"),
                         bg=Theme.TASKBAR, fg=Theme.TEXT, cursor="hand2")
         word.pack(side=tk.LEFT, padx=(0, 12))
@@ -2050,18 +2266,27 @@ def run(app):
             side=tk.LEFT, fill=tk.Y, padx=5, pady=10)
 
         quick_apps = [
-            ("📝", self.notepad),
-            ("🔢", self.calculator),
-            ("📁", self.file_manager),
-            ("🐍", self.game_snake),
+            ("📝", "记事本", self.notepad),
+            ("🔢", "计算器", self.calculator),
+            ("📁", "文件管理器", self.file_manager),
+            ("🐍", "贪吃蛇", self.game_snake),
         ]
-        for icon, cmd in quick_apps:
-            btn = tk.Button(self.taskbar, text=icon, command=cmd,
-                            font=("Segoe UI Emoji", 13),
-                            bg=Theme.TASKBAR, fg=Theme.TEXT,
-                            activebackground=Theme.TASKBAR_HOVER,
-                            relief=tk.FLAT, cursor="hand2",
-                            width=3, bd=0)
+        for icon, name, cmd in quick_apps:
+            # 有彩色小图标就用图片（Tk 8.6 的 emoji 只能画成单色线条，糊成一团）
+            small = self._icon_small(name, 2)
+            if small is not None:
+                btn = tk.Button(self.taskbar, image=small, command=cmd,
+                                bg=Theme.TASKBAR, activebackground=Theme.TASKBAR_HOVER,
+                                relief=tk.FLAT, cursor="hand2", bd=0,
+                                padx=4, pady=2)
+                btn.image = small          # 保住引用
+            else:
+                btn = tk.Button(self.taskbar, text=icon, command=cmd,
+                                font=("Segoe UI Emoji", 13),
+                                bg=Theme.TASKBAR, fg=Theme.TEXT,
+                                activebackground=Theme.TASKBAR_HOVER,
+                                relief=tk.FLAT, cursor="hand2",
+                                width=3, bd=0)
             btn.pack(side=tk.LEFT, padx=2, pady=8)
             btn.bind("<Enter>", lambda e, b=btn: b.config(bg=Theme.TASKBAR_HOVER))
             btn.bind("<Leave>", lambda e, b=btn: b.config(bg=Theme.TASKBAR))
@@ -2074,6 +2299,11 @@ def run(app):
         self.win_bar.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 4))
         self.win_bar.bind("<Configure>",
                           lambda e: self._taskbar_relayout())
+
+        # 活动窗口指示条：压在条目下面，切换窗口时滑过去（不是硬跳）
+        self._task_ind = tk.Frame(self.win_bar, bg=Theme.ACCENT, height=3)
+        self._ind_x = 0.0
+        self._active_win = None
 
     # ====================== 任务栏窗口条目 ======================
     WINBAR_MAX_WIDTH = 520    # 条目区定宽，防止把右侧托盘挤出去
@@ -2108,17 +2338,35 @@ def run(app):
         icon, name = self._split_title(win.title())
         if len(name) > 8:
             name = name[:8] + "…"
-        btn = tk.Button(bar, text=f"{icon} {name}",
-                        font=("微软雅黑", 9),
-                        bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT,
-                        activebackground=Theme.BG_HOVER,
-                        activeforeground=Theme.TEXT,
-                        relief=tk.FLAT, bd=0, cursor="hand2",
-                        padx=8, pady=2)
+        # 有彩色图标就用小图 + 名字（按钮里的 emoji 会被画成方框，很丑）
+        small = self._icon_small(name.rstrip("…"), 3)
+        if small is not None:
+            btn = tk.Button(bar, text=name, image=small, compound="left",
+                            font=("微软雅黑", 9),
+                            bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT,
+                            activebackground=Theme.BG_HOVER,
+                            activeforeground=Theme.TEXT,
+                            relief=tk.FLAT, bd=0, cursor="hand2",
+                            padx=6, pady=2)
+            btn.image = small
+        else:
+            btn = tk.Button(bar, text=f"{icon} {name}",
+                            font=("微软雅黑", 9),
+                            bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT,
+                            activebackground=Theme.BG_HOVER,
+                            activeforeground=Theme.TEXT,
+                            relief=tk.FLAT, bd=0, cursor="hand2",
+                            padx=8, pady=2)
         btn.pack_forget()
         btn.place(x=0, y=9, width=100, height=30)
         btn.bind("<Button-1>", lambda e, w=win: self._taskbar_toggle(w))
         self._win_btns[win] = btn
+        # 窗口拿到焦点 → 底下那条指示滑过去
+        try:
+            win.bind("<FocusIn>", lambda e, w=win: self._taskbar_active(w), add="+")
+            btn.bind("<Button-1>", lambda e, w=win: self._taskbar_active(w), add="+")
+        except Exception:
+            pass
         self._taskbar_relayout()
         # register_window 通常比 win.title() 早执行，标题这时还是窗口默认值，
         # 所以稍后补一次，把真正的标题读回来
@@ -2145,7 +2393,45 @@ def run(app):
                 name = "窗口"
             if len(name) > 8:
                 name = name[:8] + "…"
-            btn.config(text=f"{icon} {name}")
+            btn.config(text=name if getattr(btn, "image", None) else f"{icon} {name}")
+            # 窗口刚注册时标题还是 "MiniOS Lite v2.6"，那时查不到图标；
+            # 标题补回来之后，顺手把小图标也补上
+            if getattr(btn, "image", None) is None:
+                small = self._icon_small(name.rstrip("…"), 3)
+                if small is not None:
+                    btn.config(image=small, compound="left", text=name)
+                    btn.image = small
+        except Exception:
+            pass
+
+    def _taskbar_active(self, win):
+        """把"当前是哪个窗口"落到指示条上：宽度从 0 长出来、位置滑过去"""
+        btn = self._win_btns.get(win)
+        if btn is None or not getattr(self, "_task_ind", None):
+            return
+        try:
+            if not btn.winfo_exists() or not btn.winfo_ismapped():
+                return
+            self._active_win = win
+            for w, b in self._win_btns.items():
+                try:
+                    if b.winfo_exists():
+                        b.config(fg=Theme.TEXT if w is win else Theme.TEXT_DIM)
+                except Exception:
+                    pass
+            tx = btn.winfo_x() + 8
+            tw = max(8, btn.winfo_width() - 16)
+            x0 = self._ind_x
+            self._ind_x = tx
+
+            def frame(p):
+                try:
+                    self._task_ind.place(x=x0 + (tx - x0) * p, y=37,
+                                         width=max(4, tw * p), height=3)
+                except Exception:
+                    pass
+
+            minios_ui.tween(self.win_bar, 170, frame, fps=60)
         except Exception:
             pass
 
@@ -2187,12 +2473,33 @@ def run(app):
                 b.place(x=i * w + 2, y=9, width=w - 4, height=30)
             except Exception:
                 pass
+        # 排完版把指示条重新贴到活动窗口下面（不播动画，直接对齐）
+        act = getattr(self, "_active_win", None)
+        ind = getattr(self, "_task_ind", None)
+        if ind is not None and act in self._win_btns:
+            b = self._win_btns[act]
+            try:
+                if b.winfo_ismapped():
+                    self._ind_x = b.winfo_x() + 8
+                    ind.place(x=self._ind_x, y=37,
+                              width=max(8, b.winfo_width() - 16), height=3)
+                    ind.lift()
+                else:
+                    ind.place_forget()
+            except Exception:
+                pass
 
     def _taskbar_unregister(self, win):
         btn = self._win_btns.pop(win, None)
         if btn is not None:
             try:
                 btn.destroy()
+            except Exception:
+                pass
+        if getattr(self, "_active_win", None) is win:
+            self._active_win = None
+            try:
+                self._task_ind.place_forget()
             except Exception:
                 pass
         self._taskbar_relayout()
@@ -2367,6 +2674,19 @@ def run(app):
             pass
 
     # ====================== 开始菜单 ======================
+    def _ensure_start_menu(self):
+        """确保开始菜单存在（建得慢，所以只建一次，之后复用）"""
+        try:
+            sm = getattr(self, "start_menu", None)
+            if getattr(self, "_start_menu_ready", False) and sm is not None \
+                    and sm.winfo_exists():
+                return sm
+        except Exception:
+            pass
+        self._build_start_menu()
+        self._start_menu_ready = True
+        return self.start_menu
+
     def _build_start_menu(self):
         if self.start_menu and self.start_menu.winfo_exists():
             try: self.start_menu.destroy()
@@ -2409,6 +2729,22 @@ def run(app):
         self.search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True,
                                 padx=(0, 8), pady=6)
         self.search_entry.bind("<KeyRelease>", self._filter_menu)
+
+        # 搜索框聚焦时描边从灰蓝渐变到强调色，视线一眼落到输入框上
+        def _glow(on):
+            cold, hot = Theme.BG_HOVER, Theme.ACCENT
+
+            def frame(p):
+                c = minios_ui.mix(cold, hot, p) if on else minios_ui.mix(hot, cold, p)
+                try:
+                    search_box.config(highlightbackground=c, highlightcolor=c)
+                except Exception:
+                    pass
+
+            minios_ui.tween(search_box, 180, frame)
+
+        self.search_entry.bind("<FocusIn>", lambda e: _glow(True))
+        self.search_entry.bind("<FocusOut>", lambda e: _glow(False))
 
         list_frame = tk.Frame(self.start_menu, bg=Theme.START_BG)
         list_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
@@ -2637,7 +2973,7 @@ def run(app):
 
     def show_start_menu(self):
         if not self.start_menu or not self.start_menu.winfo_exists():
-            self._build_start_menu()
+            self._ensure_start_menu()
 
         self.root.update_idletasks()
         try:
@@ -2685,9 +3021,33 @@ def run(app):
 
     def hide_start_menu(self):
         self._close_power_menu()
-        if self.start_menu and self.start_menu.winfo_exists():
-            try: self.start_menu.withdraw()
-            except Exception: pass
+        sm = getattr(self, "start_menu", None)
+        if sm is not None and sm.winfo_exists() and self.anim_on() and anim is not None:
+            # 收起来也淡一下，别"啪"地没影；收的过程中别再响应第二次点击
+            self.start_menu_open = False
+            if getattr(self, "_menu_closing", False):
+                return
+            self._menu_closing = True
+
+            def done():
+                self._menu_closing = False
+                try:
+                    if sm.winfo_exists():
+                        sm.withdraw()
+                        sm.attributes("-alpha", 1.0)
+                except Exception:
+                    pass
+
+            try:
+                anim.fade_out(sm, on_done=done, steps=5)
+                return
+            except Exception:
+                self._menu_closing = False
+        if sm is not None and sm.winfo_exists():
+            try:
+                sm.withdraw()
+            except Exception:
+                pass
         self.start_menu_open = False
 
     # ====================== 系统设置 ======================
@@ -2708,7 +3068,7 @@ def run(app):
             now = dt.strftime("%Y-%m-%d ") + clock
             if self._last_time_text != now:
                 self._last_time_text = now
-                self.time_label.config(text=f"🕐 {now}")
+                self.time_label.config(text=now)
             self.safe_after(1000, self._refresh_time)
         except Exception:
             pass
@@ -2770,10 +3130,112 @@ def run(app):
         return c if re.fullmatch(r"#[0-9a-f]{6}", c) else None
 
     def wallpaper_name(self):
+        img = self.wallpaper_image_path()
+        if img:
+            return f"图片：{os.path.basename(img)}"
         for name, color in WALLPAPER_THEMES:
             if color == self.current_wallpaper:
                 return name
         return f"自定义 {self.current_wallpaper}"
+
+    # ---------- 图片壁纸 ----------
+    def wallpaper_image_path(self):
+        """当前生效的图片壁纸路径；没设或文件没了就返回空串"""
+        p = self.prefs.get("wallpaper_image") or ""
+        return p if p and os.path.isfile(p) else ""
+
+    def apply_wallpaper_image(self, path, save=True):
+        """把一张图片铺成桌面壁纸。成功 True，失败 False"""
+        if not path or not os.path.isfile(path):
+            return False
+        w = h = 0
+        try:
+            w, h = self.bg.winfo_width(), self.bg.winfo_height()
+        except Exception:
+            pass
+        if w <= 1 or h <= 1:      # 窗口还没完成布局，用默认尺寸
+            w, h = 1100, 720
+        photo, lum = build_wallpaper_photo(path, w, h)
+        if photo is None:
+            return False
+        self._wallpaper_photo = photo     # 保住引用，否则图片会被回收成空白
+        self._wallpaper_lum = lum
+        try:
+            self.bg_img.config(image=photo)
+            self.bg_img.image = photo
+        except Exception:
+            return False
+        self.prefs["wallpaper_image"] = path
+        if save:
+            self.save_settings()
+        try:
+            self._repaint_icon_cells()   # 图标文字颜色跟着图片明暗换（只重涂，不重建）
+        except Exception:
+            pass
+        return True
+
+    def clear_wallpaper_image(self, save=True):
+        """去掉图片壁纸，回到纯色"""
+        self.prefs["wallpaper_image"] = ""
+        self._wallpaper_photo = None
+        self._wallpaper_lum = None
+        try:
+            self.bg_img.config(image="")
+        except Exception:
+            pass
+        if save:
+            self.save_settings()
+        try:
+            self._repaint_icon_cells()
+        except Exception:
+            pass
+        return True
+
+    def import_wallpaper_image(self, parent=None):
+        """选一张图片当壁纸；会先拷进 MiniOS\\wallpapers\\ 再使用"""
+        path = filedialog.askopenfilename(
+            title="选择壁纸图片",
+            parent=parent,
+            filetypes=[("图片", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"),
+                       ("所有文件", "*.*")])
+        if not path:
+            return False
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in WALLPAPER_EXTS:
+            messagebox.showerror("格式不支持",
+                                 "支持 png / jpg / jpeg / bmp / gif / webp。",
+                                 parent=parent)
+            return False
+        Image, _ = _pil_module()
+        if Image is None and ext not in (".png", ".gif"):
+            messagebox.showerror(
+                "需要 Pillow",
+                "没装 Pillow 时只能用 png / gif 当壁纸。\n\n"
+                "装上一个库就能用 jpg 等所有格式：\n\n"
+                "    pip install pillow",
+                parent=parent)
+            return False
+        # 拷一份进程序目录：原图以后删了、移走了也不影响壁纸
+        dst = path
+        try:
+            os.makedirs(WALLPAPER_DIR, exist_ok=True)
+            dst = os.path.join(WALLPAPER_DIR, os.path.basename(path))
+            if os.path.abspath(path) != os.path.abspath(dst):
+                shutil.copy2(path, dst)
+        except Exception:
+            dst = path
+        if not self.apply_wallpaper_image(dst):
+            messagebox.showerror(
+                "设置失败",
+                "这张图打不开（可能不是真正的图片，或扩展名与实际格式不符）。\n"
+                "换一张试试；没装 Pillow 的话只能用 png / gif。",
+                parent=parent)
+            return False
+        try:
+            self.toast(f"壁纸已换成图片：{os.path.basename(dst)}", icon="🖼")
+        except Exception:
+            pass
+        return True
 
     def apply_wallpaper(self, color, save=True):
         """换壁纸：所有"壁纸层"控件一起变色，并写入 settings.json"""
@@ -2785,6 +3247,10 @@ def run(app):
         self.prefs["wallpaper"] = color
         self._wallpaper_known.add(color)
         self._wallpaper_known.add(old)
+
+        # 选了纯色就说明不想要图片壁纸了，把图片层收起来
+        if self.prefs.get("wallpaper_image"):
+            self.clear_wallpaper_image(save=False)
 
         def update_bg(widget):
             try:
@@ -2798,6 +3264,12 @@ def run(app):
         try:
             self.bg.config(bg=color)
             update_bg(self.bg)
+        except Exception:
+            pass
+
+        # 图标格子是 Canvas：控件的 bg 换了之后画布里的底和字要跟着重涂
+        try:
+            self._repaint_icon_cells()
         except Exception:
             pass
 
@@ -2949,8 +3421,9 @@ def run(app):
             Theme.apply(name)
             self.prefs["theme"] = name
             # 主题自带墙纸：不跟着换的话浅色主题会配个黑桌面，字看不清
+            # 但用户自己导了图片壁纸时不动它，别把人家图片冲掉
             wp = THEME_WALLPAPER.get(name)
-            if wp:
+            if wp and not self.wallpaper_image_path():
                 self.current_wallpaper = wp
                 self.apply_wallpaper(wp, save=False)
                 try:
@@ -3036,6 +3509,24 @@ def run(app):
         bottom_row.pack(anchor="w", padx=12, pady=(0, 8))
         HoverButton(bottom_row, "🎨 自定义颜色", custom_color, Theme.BTN_PURPLE,
                     width=12).pack(side=tk.LEFT)
+
+        def do_import():
+            if self.import_wallpaper_image(win):
+                wall_tip.config(text=f"当前：{self.wallpaper_name()}",
+                                fg=Theme.BTN_SUCCESS)
+                mark_current()
+
+        def do_clear_image():
+            if not self.wallpaper_image_path():
+                wall_tip.config(text="当前没有用图片壁纸", fg=Theme.TEXT_DIM)
+                return
+            self.clear_wallpaper_image()
+            wall_tip.config(text=f"当前：{self.wallpaper_name()}", fg=Theme.BTN_SUCCESS)
+
+        HoverButton(bottom_row, "🖼 导入图片", do_import, Theme.BTN_SUCCESS,
+                    width=12).pack(side=tk.LEFT, padx=(8, 0))
+        HoverButton(bottom_row, "✕ 取消图片", do_clear_image, Theme.BTN_DANGER,
+                    width=12).pack(side=tk.LEFT, padx=(8, 0))
 
         # ================= 2. 时间 =================
         g2 = make_group("🕐 时间与任务栏")
@@ -3296,7 +3787,7 @@ def run(app):
                     clock += f":{dt.second:02d}"
                 clock += " AM" if dt.hour < 12 else " PM"
             self._last_time_text = dt.strftime("%Y-%m-%d ") + clock
-            self.time_label.config(text=f"🕐 {self._last_time_text}")
+            self.time_label.config(text=self._last_time_text)
             try:
                 week = "一二三四五六日"[dt.weekday()]
                 self.date_label.config(text=dt.strftime("%m-%d ") + f"周{week}")
@@ -3457,7 +3948,6 @@ def run(app):
             boot_notice(self)
         except Exception:
             pass
-
 
 
 # ====================== 入口 ======================

@@ -31,7 +31,7 @@
 **应用商店**
 
 - 内置应用商店，可安装 / 卸载 / 决定是否显示在桌面
-- 货架上已经有：植物大战僵尸、俄罗斯方块、像素鸟、贪吃蛇、记忆翻牌、井字棋、单位换算、密码生成器、番茄钟、待办清单、系统信息、世界时钟
+- 货架上已经有：植物大战僵尸、俄罗斯方块、像素鸟、贪吃蛇、记忆翻牌、井字棋、番茄钟、待办清单、系统信息、世界时钟
 - **🧩 积木编程**：九种积木（前进 / 转向 / 说话 / 等待 / 循环 / 变量……），海龟在舞台上画轨迹，还能一键把积木翻译成 Python + turtle 代码。解释器是自写的，**不使用 `eval` / `exec`**
 
 **系统维护**
@@ -63,24 +63,31 @@ Windows 上也可以直接双击 `main_os.py`。
 ```
 main_os.py        主系统：开机、登录、桌面、任务栏、开始菜单、设置中心
 minios_ui.py      主题配色、悬停按钮、淡入淡出、全局 ttk 样式
-apps_basic.py     记事本 / 计算器 / 任务管理器（含性能曲线）/ 文件管理器
-apps_tools.py     Python 编辑器 / Defender / 更新日志 / 内置浏览器
-apps_web.py       天气 / 网络状态
-app_store.py      应用商店 + 货架应用（游戏、工具）
-apps_blockly.py   积木编程（独立模块，商店里安装）
-icons_data.py     图标数据
-pvz.py            植物大战僵尸
+apps_core.py      基础应用：记事本/计算器/任务管理器/文件管理器/Python 编辑器/
+                  Defender/更新日志/浏览器/天气/网络状态/积木编程
+apps_games.py     游戏：猛鬼宿舍、植物大战僵尸
+app_store.py      应用商店 + 货架应用
+apps_webview.py   网页浏览器（WebView2，独立子进程，商店里可下载）
+icons_data.py     图标数据（Base64 PNG）
 updater.py        更新、快照、回滚、体检
-make_update.py    生成 update.json
-make_snapshot.py  打版本快照到 versions/
-recover.py        回滚工具
+update.json       自更新清单
+
+data/             运行期数据（用户设置、已装应用、天气缓存、待办）
+tools/            开发工具，不随程序一起发布
+  make_icons.py     重新生成图标
+  make_update.py    生成 update.json
+  make_snapshot.py  打版本快照
+  publish_github.py 发布到仓库
+  recover.py        回滚工具
+  上传GitHub.bat / 一键回滚.bat
+archive/          历史归档：versions/ 版本快照、merged_*/ 已合并的旧模块
 ```
 
 ---
 
 ## 版本
 
-当前 **v2.6**。历史快照在 `versions/`，可以用 `recover.py` 回滚。
+当前 **v2.7**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
 
 更新走 `update.json` + GitHub raw 直链，不需要 token；只有在下载失败时才会退回本地缓存并提示。
 
@@ -90,7 +97,7 @@ recover.py        回滚工具
 
 2026 年 8 月，第一版是**一个文件 1300 行**，八个应用全塞在同一个 `MiniOS` 类里，计算器用 `eval`、图形编程用 `exec`，卡片点击因为 `tag_bind` 绑了不存在的 tag 而根本点不动。
 
-四个月后：11 个模块、Mixin 拆分、`eval`/`exec` 全部拆掉换成自写解释器、有更新器、有回滚、有体检、有应用商店、有主题引擎。
+四个月后：8 个模块、Mixin 拆分、`eval`/`exec` 全部拆掉换成自写解释器、有更新器、有回滚、有体检、有应用商店、有主题引擎。
 
 从"能跑"到"能修、能更新、能回滚"，是这四个月真正的变化。功能列表只是副产品。
 

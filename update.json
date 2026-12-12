@@ -1,53 +1,44 @@
 {
-  "version": "2.6",
+  "version": "2.7",
   "notes": [
-    "商店新增积木编程",
-    "版本升到 v2.6"
+    "更新到 v2.7"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "d998ee3109318657e4934d772c1c90525a5c5560c8cb3d26c07167586336384a",
-      "size": 149990
+      "sha256": "07d92e3adbce30d2b8ba476c73190250619f9e7dc5f4fa571f0810eb4e34bccd",
+      "size": 172179
     },
-    "apps_basic.py": {
-      "sha256": "d5b78a5c48a66986a8d68201e48a178dd8b6102e82bd70e5237f6f0118115aeb",
-      "size": 56061
+    "apps_core.py": {
+      "sha256": "664fb470bccddfcba3521c065a6d741bdaba2e7e45fb4f4852363eefaaa5585f",
+      "size": 174909
     },
-    "apps_tools.py": {
-      "sha256": "f9a3e9303e4bbd9fb75454a9028bb20fe710760d73be09325244f5e17fb30129",
-      "size": 67737
-    },
-    "apps_web.py": {
-      "sha256": "a7e832a79d1fcf22fec0ec0729d57343fe2de5be55b356742894842d40d55219",
-      "size": 27562
+    "apps_games.py": {
+      "sha256": "464c1018f6c17652199591781700443a01715eb391bc0baa3d1fd21d4bcc9009",
+      "size": 84585
     },
     "minios_ui.py": {
-      "sha256": "43381f204cc00a537282412391b772208a0e6692551cd244ad7b1fe600e77244",
-      "size": 31298
+      "sha256": "771e4b730aefe93efa42ff79fe9367cb7a1144778e7ce5eda188ccfac9c2ae1b",
+      "size": 32328
     },
     "icons_data.py": {
-      "sha256": "b17b6a79e21cd9dcfdbd5dc6deacc90c325a3a2496bb0875bdf7ae0f14a54001",
-      "size": 122106
+      "sha256": "147fd7697bf35e79520d69e55a002d7686674d24ee02083cf7ad1596eb6f300a",
+      "size": 144674
     },
     "app_store.py": {
-      "sha256": "1cecd96a5452c75fe9bf3252433adbed5d40df40d87ab6533f28a5dd13b359ae",
-      "size": 81249
+      "sha256": "2cbf5f4a867e00f9a1ed16feae81638ffca2095e61a4fbf4d8b4fcffaab3448b",
+      "size": 75037
     },
-    "apps_blockly.py": {
-      "sha256": "c91986c34dfffb041c8ccef930c78e684bc5cd59fc55de697b97fde34f43740c",
-      "size": 23127
-    },
-    "pvz.py": {
-      "sha256": "78656237a0a0deec9720044e54be939eeb02ff72a5d0479b6e2f195c4df97e42",
-      "size": 25005
+    "apps_webview.py": {
+      "sha256": "16a12b0385d28f52d4f4d8bc36fc999801075e160866f495c524663a46f20b2e",
+      "size": 11403
     },
     "updater.py": {
-      "sha256": "256329e15b7a7b0198c186fb604185ba2e2876340245c0df4d9b9681477ffb7f",
-      "size": 46932
+      "sha256": "3706413db2cdf7b780ddf648040a4085bdefe7c8c11966bc8e42d60d4c73826a",
+      "size": 46787
     },
     "CHANGELOG.md": {
-      "sha256": "b70812377e083d734f46aeafe09335c253eb86d21d9bd7ad4e06e2d256ac4b30",
-      "size": 10792
+      "sha256": "930bcb90b9c08c0c49fc2b52168677f2e6b076f4ca2fd367e327763d6fae7234",
+      "size": 4669
     }
   }
 }

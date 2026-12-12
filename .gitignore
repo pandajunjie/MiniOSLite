@@ -1,0 +1,7 @@
+# 运行期数据（用户设置、已装应用、缓存）
+data/
+# Python 缓存
+__pycache__/
+*.py[cod]
+# 本地凭据
+github_token.txt

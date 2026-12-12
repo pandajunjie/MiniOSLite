@@ -5,18 +5,81 @@ import random
 import tkinter as tk
 from tkinter import messagebox
 
-# 积木编程是独立模块，缺失时商店里仍然能看到卡片，只是点了会提示
+# 积木编程并进了 apps_core，缺失时商店里仍然能看到卡片，只是点了会提示
 try:
-    from apps_blockly import open_blockly as _open_blockly_app
+    from apps_core import open_blockly as _open_blockly_app
 except Exception:
     _open_blockly_app = None
 
 
 def _launch_blockly(main_app):
     if _open_blockly_app is None:
-        messagebox.showinfo("无法启动", "缺少 apps_blockly.py，请在商店里重新更新或手动放回该文件。")
+        messagebox.showinfo("无法启动", "缺少 apps_core.py，请在商店里重新更新或手动放回该文件。")
         return
     _open_blockly_app(main_app)
+
+
+# 猛鬼宿舍在 apps_games 里，游戏类应用都从那里取
+try:
+    from apps_games import open_dorm as _open_dorm_app
+except Exception:
+    _open_dorm_app = None
+
+
+def _launch_dorm(main_app):
+    if _open_dorm_app is None:
+        messagebox.showinfo("无法启动", "缺少 apps_games.py，请在商店里重新更新或手动放回该文件。")
+        return
+    _open_dorm_app(main_app)
+
+
+# 网页浏览器也是独立模块；本地没有时会从 GitHub 下载
+try:
+    from apps_webview import open_webview as _open_webview_app
+except Exception:
+    _open_webview_app = None
+
+RAW_BASE = "https://raw.githubusercontent.com/pandajunjie/MiniOSLite/main"
+
+
+def _download_module(filename, timeout=60):
+    """从仓库下载一个 .py 到本目录，成功返回 True。"""
+    import urllib.request
+    url = f"{RAW_BASE}/{filename}"
+    dst = os.path.join(BASE_DIR, filename)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "MiniOS"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+        if len(data) < 200 or b"def " not in data:
+            return False
+        with open(dst, "wb") as f:
+            f.write(data)
+        return True
+    except Exception:
+        return False
+
+
+def _launch_webview(main_app):
+    global _open_webview_app
+    if _open_webview_app is None:
+        # 本地没有 -> 现场从 GitHub 拉一份
+        if _download_module("apps_webview.py"):
+            try:
+                import importlib
+                import apps_webview as _mod
+                importlib.reload(_mod)
+                _open_webview_app = _mod.open_webview
+            except Exception as e:
+                messagebox.showerror("启动失败", f"下载成功但导入失败：\n{e}")
+                return
+        else:
+            messagebox.showerror(
+                "下载失败",
+                "本地没有 apps_webview.py，从 GitHub 下载也没成功。\n"
+                "请检查网络后重试，或手动把该文件放进 MiniOS 目录。")
+            return
+    _open_webview_app(main_app)
 
 
 # 导入主系统主题（备用）
@@ -51,7 +114,12 @@ except ImportError:
         START_HOVER = "#1e4d8c"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-INSTALLED_FILE = os.path.join(BASE_DIR, "installed_apps.json")
+DATA_DIR = os.path.join(BASE_DIR, "data")
+try:
+    os.makedirs(DATA_DIR, exist_ok=True)
+except Exception:
+    pass
+INSTALLED_FILE = os.path.join(DATA_DIR, "installed_apps.json")
 
 # ==========================================
 # 应用注册表：完全自包含的插件系统
@@ -72,18 +140,6 @@ APP_REGISTRY = {
         "author": "娱乐部门", "version": "v1.0",
         "launcher": "FLAPPY"
     }, 
-    "tool_unit": {
-        "icon": "🧮", "name": "单位换算",
-        "desc": "长度、重量、面积、体积、速度、数据、温度，输入即时换算。",
-        "author": "实用工具组", "version": "v1.0",
-        "launcher": "UNIT"
-    },
-    "tool_password": {
-        "icon": "🔑", "name": "密码生成器",
-        "desc": "生成随机强密码，可调长度与字符类型，一键复制到剪贴板。",
-        "author": "实用工具组", "version": "v1.0",
-        "launcher": "PASS"
-    },
     "tool_pomodoro": {
         "icon": "🍅", "name": "番茄钟",
         "desc": "25 分钟专注 + 5 分钟休息，可自定义时长，结束会提醒。",
@@ -155,6 +211,21 @@ APP_REGISTRY = {
         "desc": "用积木拼程序：让海龟前进、转弯、循环、记变量，一键生成 Python 代码。内置解释器，不执行任何外部代码。",
         "author": "系统内置", "version": "v1.0",
         "launcher": _launch_blockly
+    },
+    "tool_webview": {
+        "icon": "🌐", "name": "网页浏览器",
+        "desc": "基于 Edge WebView2 内核的真浏览器，能渲染现代网页、跑 JavaScript。独立进程运行，占用约 320 MB，用完关掉即释放。",
+        "author": "系统内置", "version": "v1.0",
+        "launcher": _launch_webview,
+        "remote": "apps_webview.py",   # 本地缺失时从 GitHub 下载
+        "weight": 5                     # 商店卡片上标注「较重」
+    },
+    "game_dorm": {
+        "icon": "🏚", "name": "猛鬼宿舍",
+        "desc": "一夜只来一只鬼，但这只鬼每夜都升级。躺着睡觉金币翻三倍，抓紧升门升床；摆游戏机产闪电，门和床三级以上要花闪电。门破之前把鬼打掉，床被拆没就结束。",
+        "author": "游戏开发部", "version": "v1.0",
+        "launcher": _launch_dorm,
+        "remote": "apps_games.py"        # 本地缺失时从 GitHub 下载
     },
 }
 
@@ -231,10 +302,6 @@ class AppStore:
                 cmd = self.play_memory
             elif launcher == "FLAPPY":
                 cmd = self.play_flappy
-            elif launcher == "UNIT":
-                cmd = self.tool_unit
-            elif launcher == "PASS":
-                cmd = self.tool_password
             elif launcher == "POMO":
                 cmd = self.tool_pomodoro
             elif launcher == "TODO":
@@ -464,10 +531,6 @@ class AppStore:
             self.play_tictactoe()
         elif launcher == "FLAPPY":
             self.play_flappy()
-        elif launcher == "UNIT":
-            self.tool_unit()
-        elif launcher == "PASS":
-            self.tool_password()
         elif launcher == "POMO":
             self.tool_pomodoro()
         elif launcher == "TODO":
@@ -607,13 +670,13 @@ class AppStore:
     # 🌻 植物大战僵尸代码
     # ==========================================
     def play_pvz(self):
-        """🌻 植物大战僵尸：已独立成 pvz.py，这里只负责启动"""
+        """🌻 植物大战僵尸：在 apps_games.py 里，这里只负责启动"""
         try:
-            from pvz import open_game
+            from apps_games import open_game
         except ImportError as e:
             messagebox.showwarning(
                 "缺少模块",
-                f"没有找到 pvz.py，请确保它和 app_store.py 放在同一个目录。\n\n{e}",
+                f"没有找到 apps_games.py，请确保它和 app_store.py 放在同一个目录。\n\n{e}",
                 parent=self.window)
             return
         try:
@@ -1173,7 +1236,7 @@ class AppStore:
     # ☠️ 趣味模拟病毒
     # ==========================================
     # ==========================================
-    # 🧰 实用工具（单位换算 / 密码 / 番茄钟 / 待办 / 系统信息 / 世界时钟）
+    # 🧰 实用工具（番茄钟 / 待办 / 系统信息 / 世界时钟）
     # ==========================================
     UNIT_TABLE = {
         "长度": {"米": 1.0, "千米": 1000.0, "厘米": 0.01, "毫米": 0.001,
@@ -1219,196 +1282,7 @@ class AppStore:
                          relief=tk.FLAT, cursor="hand2", padx=10, pady=5,
                          width=width)
 
-    # ---------- 🧮 单位换算 ----------
-    def tool_unit(self):
-        win = self._tool_window("🧮 单位换算", 720, 420)
 
-        cats = list(self.UNIT_TABLE)
-        cat_var = tk.StringVar(value=cats[0])
-        in_var = tk.StringVar(value="1")
-        out_var = tk.StringVar(value="1")
-        unit_state = {"from": None, "to": None}
-
-        # 类别
-        cat_box = tk.Frame(win, bg=Theme.BG_MAIN)
-        cat_box.pack(fill=tk.X, padx=20, pady=(16, 6))
-        for i, c in enumerate(cats):
-            tk.Radiobutton(cat_box, text=c, variable=cat_var, value=c,
-                           command=lambda: rebuild(),
-                           font=("微软雅黑", 9), bg=Theme.BG_MAIN,
-                           fg=Theme.TEXT, activebackground=Theme.BG_MAIN,
-                           activeforeground=Theme.ACCENT,
-                           selectcolor=Theme.BG_CARD,
-                           indicatoron=0, relief=tk.FLAT, padx=10, pady=3
-                           ).pack(side=tk.LEFT, padx=3)
-
-        unit_row = tk.Frame(win, bg=Theme.BG_MAIN)
-        unit_row.pack(fill=tk.X, padx=20, pady=8)
-
-        def make_option(parent, var, units):
-            om = tk.OptionMenu(parent, var, *units,
-                               command=lambda _=None: calc())
-            om.config(font=("微软雅黑", 10), bg=Theme.BG_CARD, fg=Theme.TEXT,
-                      activebackground=Theme.BG_HOVER, relief=tk.FLAT,
-                      highlightthickness=0, width=12, anchor="w")
-            try:
-                om["menu"].config(bg=Theme.BG_CARD, fg=Theme.TEXT,
-                                  activebackground=Theme.BG_HOVER,
-                                  activeforeground=Theme.TEXT,
-                                  font=("微软雅黑", 9))
-            except Exception:
-                pass
-            return om
-
-        input_row = tk.Frame(win, bg=Theme.BG_MAIN)
-        input_row.pack(fill=tk.X, padx=20, pady=(4, 6))
-        tk.Label(input_row, text="数值", font=("微软雅黑", 9),
-                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=(0, 8))
-        ent = tk.Entry(input_row, textvariable=in_var, font=("Consolas", 14),
-                       bg=Theme.BG_CARD, fg=Theme.TEXT, insertbackground=Theme.TEXT,
-                       relief=tk.FLAT, justify="center")
-        ent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=6)
-
-        result_box = tk.Frame(win, bg=Theme.BG_PANEL, height=64)
-        result_box.pack(fill=tk.X, padx=20, pady=(4, 10))
-        result_box.pack_propagate(False)
-        tk.Label(result_box, textvariable=out_var, font=("Consolas", 22, "bold"),
-                 bg=Theme.BG_PANEL, fg=Theme.ACCENT).pack(expand=True)
-
-        tip = tk.Label(win, text="输入数值即时换算，支持负数与小数",
-                       font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM)
-        tip.pack(pady=(0, 12))
-
-        def fmt(v):
-            if v == 0:
-                return "0"
-            if abs(v) >= 1e15 or abs(v) < 1e-6:
-                return f"{v:.6e}"
-            s = f"{v:,.6f}".rstrip("0").rstrip(".")
-            return s if s not in ("", "-") else "0"
-
-        def calc(*_):
-            cat = cat_var.get()
-            a, b = unit_state["from"].get(), unit_state["to"].get()
-            try:
-                val = float(in_var.get().replace(",", "").strip())
-            except Exception:
-                out_var.set("请输入数字")
-                return
-            try:
-                if cat == "温度":
-                    c = {"摄氏度": val,
-                         "华氏度": (val - 32) * 5 / 9,
-                         "开尔文": val - 273.15}[a]
-                    res = {"摄氏度": c,
-                           "华氏度": c * 9 / 5 + 32,
-                           "开尔文": c + 273.15}[b]
-                else:
-                    t = self.UNIT_TABLE[cat]
-                    res = val * t[a] / t[b]
-                out_var.set(f"{fmt(res)}  {b}")
-            except Exception as e:
-                out_var.set(f"换算失败：{e}")
-
-        def rebuild():
-            for w in unit_row.winfo_children():
-                w.destroy()
-            units = list(self.UNIT_TABLE[cat_var.get()])
-            unit_state["from"] = tk.StringVar(value=units[0])
-            unit_state["to"] = tk.StringVar(
-                value=units[1] if len(units) > 1 else units[0])
-            make_option(unit_row, unit_state["from"], units).pack(side=tk.LEFT)
-            tk.Label(unit_row, text="→", font=("Microsoft YaHei", 14, "bold"),
-                     bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack(side=tk.LEFT, padx=12)
-            make_option(unit_row, unit_state["to"], units).pack(side=tk.LEFT)
-            calc()
-
-        ent.bind("<KeyRelease>", calc)
-
-        rebuild()
-
-    # ---------- 🔑 密码生成器 ----------
-    def tool_password(self):
-        win = self._tool_window("🔑 密码生成器", 460, 430)
-
-        alphabet = {
-            "大写字母": "ABCDEFGHJKLMNPQRSTUVWXYZ",
-            "小写字母": "abcdefghijkmnopqrstuvwxyz",
-            "数字": "23456789",
-            "符号": "!@#$%^&*()-_=+[]{}?",
-        }
-        flips = {k: tk.BooleanVar(value=True) for k in alphabet}
-
-        length_var = tk.IntVar(value=16)
-        result_var = tk.StringVar(value="")
-        tip_var = tk.StringVar(value="点「生成」创建密码")
-
-        tk.Label(win, text="长度", font=("微软雅黑", 10),
-                 bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(anchor="w", padx=24, pady=(18, 2))
-        row_len = tk.Frame(win, bg=Theme.BG_MAIN)
-        row_len.pack(fill=tk.X, padx=24)
-        scale = tk.Scale(row_len, from_=6, to=48, orient=tk.HORIZONTAL,
-                         variable=length_var, showvalue=True,
-                         bg=Theme.BG_MAIN, fg=Theme.TEXT,
-                         troughcolor=Theme.BG_CARD, highlightthickness=0,
-                         activebackground=Theme.ACCENT, length=380)
-        scale.pack(side=tk.LEFT)
-
-        row_flip = tk.Frame(win, bg=Theme.BG_MAIN)
-        row_flip.pack(fill=tk.X, padx=24, pady=10)
-        for i, (name, var) in enumerate(flips.items()):
-            tk.Checkbutton(row_flip, text=name, variable=var,
-                           bg=Theme.BG_MAIN, fg=Theme.TEXT,
-                           selectcolor=Theme.BG_CARD,
-                           activebackground=Theme.BG_MAIN,
-                           activeforeground=Theme.TEXT,
-                           font=("微软雅黑", 9)
-                           ).grid(row=i // 2, column=i % 2, sticky="w", padx=4, pady=4)
-
-        res = tk.Entry(win, textvariable=result_var, font=("Consolas", 13),
-                       bg=Theme.BG_PANEL, fg=Theme.ACCENT,
-                       insertbackground=Theme.TEXT, relief=tk.FLAT,
-                       justify="center", state="readonly")
-        res.pack(fill=tk.X, padx=24, ipady=8)
-
-        tk.Label(win, textvariable=tip_var, font=("微软雅黑", 9),
-                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(pady=6)
-
-        btn_row = tk.Frame(win, bg=Theme.BG_MAIN)
-        btn_row.pack(pady=6)
-
-        def gen():
-            pools = [alphabet[k] for k, v in flips.items() if v.get()]
-            if not pools:
-                tip_var.set("⚠️ 至少勾选一类字符")
-                return
-            n = max(6, int(length_var.get()))
-            pwd = [random.choice(p) for p in pools]
-            allchars = "".join(pools)
-            pwd += [random.choice(allchars)
-                    for _ in range(max(0, n - len(pools)))]
-            random.shuffle(pwd)
-            pwd = "".join(pwd[:n])
-            result_var.set(pwd)
-            score = (len(pools) * 2 + min(n, 32) / 8)
-            tip_var.set(f"长度 {n} · {len(pools)} 类字符 · "
-                        + ("强度不错 ✅" if score >= 9 else "偏弱，建议加长或加类别"))
-
-        def copy():
-            pwd = result_var.get()
-            if not pwd:
-                gen()
-                pwd = result_var.get()
-            try:
-                win.clipboard_clear()
-                win.clipboard_append(pwd)
-                self.main_app.toast("密码已复制到剪贴板", icon="📋")
-            except Exception:
-                self.main_app.toast("复制失败", icon="⚠️")
-
-        self._tool_button(btn_row, "生成", gen, Theme.BTN_PRIMARY, 8).pack(side=tk.LEFT, padx=6)
-        self._tool_button(btn_row, "复制", copy, Theme.BTN_SUCCESS, 8).pack(side=tk.LEFT, padx=6)
-        gen()
 
     # ---------- 🍅 番茄钟 ----------
     def tool_pomodoro(self):
@@ -1558,8 +1432,7 @@ class AppStore:
 
     # ---------- ✅ 待办清单 ----------
     def tool_todo(self):
-        base = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(base, "todo_data.json")
+        path = os.path.join(DATA_DIR, "todo_data.json")
 
         items = []
         try:

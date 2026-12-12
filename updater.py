@@ -16,7 +16,6 @@ MiniOS 系统更新模块
 """
 
 import ast
-import base64
 import datetime
 import hashlib
 import importlib.util
@@ -41,7 +40,6 @@ MANIFEST_NAME = "update.json"
 # 备份/临时/状态目录都锚在程序目录，不随启动目录变
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKUP_ROOT = os.path.join(BASE_DIR, "updates", "backup")
-TMP_ROOT = os.path.join(BASE_DIR, "updates", "tmp")
 STATE_PATH = os.path.join(BASE_DIR, "updates", "state.json")
 
 # 只允许下发程序目录下的 .py 文件（见 Installer._target）。
@@ -65,7 +63,6 @@ JSDELIVR_BASE = "https://cdn.jsdelivr.net/gh/{repo}@{rev}/{name}"
 PROXY_REV = "https://ghfast.top/https://raw.githubusercontent.com/{repo}/{rev}/{name}"
 RAW_REV = "https://raw.githubusercontent.com/{repo}/{rev}/{name}"
 COMMITS_API = "https://api.github.com/repos/{repo}/commits?per_page={limit}&sha={branch}"
-CONTENTS_API = "https://api.github.com/repos/{repo}/contents/{path}?ref={rev}"
 # 分支最新提交 sha 的免配额来源：Atom 提交流是普通网页资源，
 # 不受 api.github.com「未登录 60 次/小时」的限制。
 ATOM_REV = "https://github.com/{repo}/commits/{branch}.atom"

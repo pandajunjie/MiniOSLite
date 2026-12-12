@@ -19,7 +19,6 @@ from tkinter import ttk
 # ======================================================================
 # 一、圆角控件（Canvas 自绘，零依赖）
 # ======================================================================
-KEEP = 1          # 圆角曲线上相邻两点的间距（越小越圆）
 
 
 def round_points(x1, y1, x2, y2, r):
@@ -263,56 +262,6 @@ class RoundButton(tk.Canvas):
         return None
 
 
-class RoundCard(tk.Frame):
-    """圆角卡片：外面一层 Canvas 画圆角底，里面放真正的 Frame
-
-    用法基本等同于 Frame：card.body 才是放控件的父容器。
-    """
-
-    def __init__(self, master, bg="#16213e", radius=12, padx=0, pady=0,
-                 border="#2b3a55", parent_bg=None, **kwargs):
-        outer_bg = parent_bg or self._pick(master)
-        super().__init__(master, bg=outer_bg, highlightthickness=0, bd=0, **kwargs)
-        self._bg = bg
-        self._radius = radius
-        self._border = border
-        self._canvas = tk.Canvas(self, bg=outer_bg, highlightthickness=0, bd=0)
-        self._canvas.pack(fill=tk.BOTH, expand=True)
-        self.body = tk.Frame(self._canvas, bg=bg)
-        self._win = self._canvas.create_window(0, 0, anchor="nw", window=self.body)
-        self._canvas.bind("<Configure>", self._redraw)
-        self.body.bind("<Configure>", lambda e: self._fit())
-
-    @staticmethod
-    def _pick(master):
-        try:
-            return master.cget("bg")
-        except Exception:
-            return "#1a1a2e"
-
-    def _fit(self):
-        try:
-            self._canvas.itemconfigure(self._win,
-                                       width=max(1, self._canvas.winfo_width() - 2),
-                                       height=max(1, self.body.winfo_reqheight()))
-            self._canvas.configure(height=self.body.winfo_reqheight() + 2)
-        except Exception:
-            pass
-
-    def _redraw(self, _=None):
-        try:
-            self._canvas.delete("card")
-            w = self._canvas.winfo_width()
-            h = self._canvas.winfo_height()
-            if w < 2 or h < 2:
-                return
-            draw_round_rect(self._canvas, 1, 1, w - 1, h - 1,
-                            self._radius, fill=self._bg, outline="", tags="card")
-            self._canvas.tag_lower("card")
-        except Exception:
-            pass
-        self._fit()
-
 # ======================================================================
 # 二、配色与按钮
 # ======================================================================
@@ -518,6 +467,80 @@ STEP_MS = 16        # 每帧间隔，16ms ≈ 60fps
 STEPS = 8
 
 
+def ease_out_cubic(t):
+    """先快后慢：绝大多数 UI 动效都用这条曲线，收尾不生硬"""
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 3
+
+
+def _rgb(color):
+    c = str(color).lstrip("#")
+    if len(c) != 6:
+        return None
+    try:
+        return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+    except Exception:
+        return None
+
+
+def mix(c1, c2, t):
+    """两个颜色按 t（0~1）插值，用来做"渐亮""渐暗"这种过渡"""
+    a, b = _rgb(c1), _rgb(c2)
+    if a is None or b is None:
+        return c2 if t >= 0.5 else c1
+    t = max(0.0, min(1.0, t))
+    return "#%02x%02x%02x" % tuple(
+        int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+
+
+def tween(widget, ms, on_frame, on_done=None, fps=60):
+    """通用补间：在 ms 毫秒内反复调 on_frame(进度0~1)。
+
+    同一个控件上后来居上：再调一次 tween 会把上一个打断，不会两个动画打架。
+    on_frame 里画东西就好，进度已经过 ease_out_cubic 处理过了。
+    """
+    if not _alive(widget):
+        if on_done:
+            try:
+                on_done()
+            except Exception:
+                pass
+        return None
+    serial = getattr(widget, "_tween_serial", 0) + 1
+    widget._tween_serial = serial
+    interval = max(8, int(1000 / max(1, fps)))
+    start = [None]
+
+    def step():
+        if not _alive(widget) or getattr(widget, "_tween_serial", 0) != serial:
+            return
+        import time as _t
+        if start[0] is None:
+            start[0] = _t.perf_counter()
+        f = (_t.perf_counter() - start[0]) * 1000.0 / max(1, ms)
+        done = f >= 1.0
+        try:
+            on_frame(min(1.0, ease_out_cubic(f)))
+        except Exception:
+            pass
+        if not done:
+            try:
+                widget.after(interval, step)
+            except Exception:
+                pass
+        elif on_done:
+            try:
+                on_done()
+            except Exception:
+                pass
+
+    try:
+        widget.after(0, step)
+    except Exception:
+        return None
+    return serial
+
+
 def _alive(w):
     try:
         return w is not None and w.winfo_exists()
@@ -635,8 +658,13 @@ def toast_in(win, dy=14, steps=6):
     if not _alive(win):
         return
     try:
+        # 必须先让 Tk 算一遍布局，否则 winfo_width() 还是 1，
+        # 动画会把这个窗口缩成 1x1（真踩过）
+        win.update_idletasks()
         x, y = win.winfo_x(), win.winfo_y()
         w, h = win.winfo_width(), win.winfo_height()
+        if w <= 1 or h <= 1:
+            return
     except Exception:
         return
     try:
@@ -693,11 +721,16 @@ def accent_bar(win, color=None, height=3):
     """每个窗口顶上一条细强调线，用 stipple 叠两层做出渐变感。
 
     统一加在所有 register_window 出来的窗口上，视图一致，也不用逐个改布局。
+    返回 holder，调用方可以 holder.sweep() 让这条线扫一遍光。
     """
     color = color or Theme.ACCENT
+    holder = tk.Frame(win, bg=win.cget("bg"), height=height,
+                      highlightthickness=0, bd=0)
     # 用 place 而不是 pack：有些窗口内容是用 grid 铺的，混用两种布局管理器会直接报错
-    cv = tk.Canvas(win, bg=win.cget("bg"), height=height, highlightthickness=0, bd=0)
-    cv.place(x=0, y=0, relwidth=1, height=height)
+    holder.place(x=0, y=0, relwidth=1, height=height)
+    cv = tk.Canvas(holder, bg=win.cget("bg"), height=height,
+                   highlightthickness=0, bd=0)
+    cv.pack(fill=tk.BOTH, expand=True)
 
     def draw(_=None):
         cv.delete("all")
@@ -708,7 +741,31 @@ def accent_bar(win, color=None, height=3):
         # 右半截淡一点，假装是渐变
         cv.create_line(w // 2, height / 2, w, height / 2, fill=color,
                        width=height, stipple="gray50")
+        holder._bar_w = w
     cv.bind("<Configure>", draw)
+
+    def sweep(ms=520):
+        """一道亮光从左扫到右，窗口刚出来时用，很轻，不影响布局"""
+        try:
+            w = holder._bar_w or cv.winfo_width()
+        except Exception:
+            return
+
+        def frame(f):
+            try:
+                cv.delete("spark")
+                if f <= 0 or f >= 1:
+                    return
+                span = max(40, w * 0.22)
+                x = -span + (w + span * 2) * f
+                cv.create_line(x, height / 2, x + span, height / 2,
+                               fill="#ffffff", width=height, tags="spark")
+            except Exception:
+                pass
+
+        tween(holder, ms, frame)
+
+    holder.sweep = sweep
     return holder
 
 
@@ -808,12 +865,3 @@ def card(parent, bg=None, radius=14, pad=12, border=None):
     return holder, inner
 
 
-def section_title(parent, text, color=None):
-    """小标题：左侧一道强调短竖线 + 标题，统一各窗口的分区观感"""
-    color = color or Theme.ACCENT
-    row = tk.Frame(parent, bg=parent.cget("bg"))
-    bar = tk.Frame(row, bg=color, width=3, height=14)
-    bar.pack(side=tk.LEFT)
-    tk.Label(row, text=text, font=("微软雅黑", 10, "bold"),
-             bg=parent.cget("bg"), fg=Theme.TEXT).pack(side=tk.LEFT, padx=(6, 0))
-    return row
