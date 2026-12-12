@@ -643,16 +643,21 @@ def fade_out(win, on_done=None, steps=STEPS):
 
 
 def pop_in(win, dy=10, steps=STEPS):
-    """窗口从下方一点点浮上来，同时淡入"""
+    """窗口从下方一点点浮上来。
+
+    别再顺便做 alpha 淡入了：整窗改透明度会让系统每帧重画一遍窗口，
+    实测设置中心这种重窗口光淡入就要 1.2 秒（位移只要 50 毫秒），
+    开窗像卡死一样。要淡入只在小控件上用。
+    """
     if not _alive(win):
         return
     try:
         win.update_idletasks()
         x, y = win.winfo_x(), win.winfo_y()
         w, h = win.winfo_width(), win.winfo_height()
+        win.attributes("-alpha", 1.0)
     except Exception:
         return
-    fade_in(win, 0.0, 1.0, steps)
 
     def step(i=1):
         if not _alive(win):

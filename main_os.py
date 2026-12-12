@@ -311,6 +311,7 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         进度是"演出进度"，不是真实加载量——真实加载在 root.withdraw 阶段已经完了。
         设置里关掉 boot_anim 就整段跳过，直接进登录。
         """
+        self._prewarm_emoji_font()
         if not self.prefs.get("boot_anim", True):
             if on_done:
                 try:
@@ -369,30 +370,22 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             nxt = None
             if on_done:
                 try:
-                    nxt = on_done(sp)     # 登录卡先以 alpha=0 建好，等交班
+                    nxt = on_done(sp)
                 except Exception:
                     nxt = None
-            animated = False
-            try:
-                if self.anim_on() and anim is not None:
-                    animated = True
-                    if nxt is not None:
-                        anim.fade_in(nxt, from_alpha=0.0, to_alpha=1.0)
-                    anim.fade_out(sp, on_done=lambda: _kill(sp))
-            except Exception:
-                animated = False
-            if not animated:
-                _kill(sp)
-                if nxt is not None:
-                    try:
-                        nxt.attributes("-alpha", 1.0)
-                    except Exception:
-                        pass
+            # 不再对整窗做 alpha 淡入淡出：Windows 每帧重画整张卡，
+            # 实测一次交接要 1 秒多，开机像卡住
+            if nxt is not None:
+                try:
+                    nxt.attributes("-alpha", 1.0)
+                except Exception:
+                    pass
+            _kill(sp)
 
         def tick():
             if state["done"]:
                 return
-            state["p"] += 2.2
+            state["p"] += 5.0
             p = min(100.0, state["p"])
             filled = bar_w * p / 100.0
             prog.coords(fill, 0, 0, filled, bar_h)
@@ -406,12 +399,30 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             idx = min(len(steps) - 1, int(p // 20))
             status.config(text=steps[idx])
             if p >= 100:
-                sp.after(340, finish)
+                sp.after(180, finish)
             else:
-                sp.after(55, tick)
+                sp.after(45, tick)
 
         sp.after(120, tick)
         return sp
+
+    def _prewarm_emoji_font(self):
+        """Tk 第一次画 emoji 文本要扫一遍系统字体，实测固定 0.5 秒左右。
+
+        这笔钱原来记在"任务栏出现"那一刻，看着像卡死；现在放到开机动画
+        之前先付掉，桌面出来就是顺的。
+        """
+        if getattr(self, "_emoji_warmed", False):
+            return
+        self._emoji_warmed = True
+        try:
+            w = tk.Toplevel(self.root)
+            w.withdraw()
+            tk.Label(w, text="🔒", font=("Segoe UI Emoji", 12)).pack()
+            self.root.update_idletasks()
+            w.destroy()
+        except Exception:
+            pass
 
     # ====================== 定时任务管理 ======================
     def safe_after(self, ms, func, *args):
@@ -440,10 +451,8 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
 
         def on_close():
             self._open_windows.discard(win)
-            if self.anim_on() and anim is not None:
-                # 淡出之后再真正销毁，窗口不会突然"啪"地消失
-                anim.fade_out(win, on_done=lambda: self.close_window_now(win))
-                return
+            # 关窗不再淡出：整窗 alpha 动画每帧都要重画全窗，实测要 1 秒多，
+            # 点叉之后窗口"赖着不走"比直接消失难受多了
             self.close_window_now(win)
 
         win.protocol("WM_DELETE_WINDOW", on_close)
@@ -538,13 +547,6 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         ver = SYS_NAME.split("v")[-1] if "v" in SYS_NAME else ""
         login_win = self._card_shell()
 
-        # 从开机卡接过来：先全透明站着，等开机卡淡出时再浮现
-        if splash is not None:
-            try:
-                login_win.attributes("-alpha", 0.0)
-            except Exception:
-                pass
-
         self._brand_head(login_win, f"v{ver}  ·  欢迎回来", pady=(40, 0))
         self._thin_divider(login_win, pady=(16, 0))
 
@@ -600,41 +602,18 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         login_win.protocol("WM_DELETE_WINDOW", on_login_close)
 
         def enter_desktop():
-            # 登录卡淡出 → 桌面从透明到不透明，中间不闪黑
-            def go():
-                try:
-                    login_win.destroy()
-                except Exception:
-                    pass
-                try:
-                    self.root.deiconify()
-                    self.root.attributes("-alpha", 0.0)
-                except Exception:
-                    pass
-                self.build_desktop()
-                ok = False
-                try:
-                    if self.anim_on() and anim is not None:
-                        anim.fade_in(self.root, from_alpha=0.0,
-                                     to_alpha=1.0, steps=18)
-                        ok = True
-                except Exception:
-                    ok = False
-                if not ok:
-                    try:
-                        self.root.attributes("-alpha", 1.0)
-                    except Exception:
-                        pass
-
-            done = False
+            # 见好就收：登录卡直接撤、桌面直接出现。
+            # 整窗 alpha 过渡在这台机器上要两秒，为了"不闪黑"不值当
             try:
-                if self.anim_on() and anim is not None:
-                    anim.fade_out(login_win, on_done=go)
-                    done = True
+                login_win.destroy()
             except Exception:
-                done = False
-            if not done:
-                go()
+                pass
+            try:
+                self.root.deiconify()
+                self.root.attributes("-alpha", 1.0)
+            except Exception:
+                pass
+            self.build_desktop()
 
         def login(event=None):
             usr = user_in.get().strip()
@@ -2063,7 +2042,21 @@ def run(app):
         # 避免同一个应用在桌面上出现两个图标
         all_apps = self._dedup_apps(all_apps)
 
-        self._create_icon_grid(self.icons_container, all_apps, rows=ICON_ROWS)
+        # 行数按窗口高度算：130% 缩放时 5 行会顶到任务栏底下（最后一行被切掉），
+        # 能塞几行塞几行，剩下的自动排到右边新列
+        rows = ICON_ROWS
+        try:
+            z = self.zoom()
+            pad = max(4, int(8 * z))
+            cell_h = int(ICON_CELL_H * z) + 2 * pad
+            h = self.root.winfo_height()
+            if h <= 1:
+                h = self.desktop_size()[1]
+            avail = h - int(52 * z) - 2 * pad
+            rows = max(1, min(ICON_ROWS, int(avail // cell_h)))
+        except Exception:
+            rows = ICON_ROWS
+        self._create_icon_grid(self.icons_container, all_apps, rows=rows)
 
         # 让图标从左上角开始排，而不是飘在中间
         try:

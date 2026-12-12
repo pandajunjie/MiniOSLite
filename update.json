@@ -1,14 +1,14 @@
 {
   "version": "2.7",
   "notes": [
-    "植物大战僵尸重做：10 植物 / 8 僵尸 / 8 关+无尽 / 割草机 / 铲子 / 冷却",
-    "修 PVZ 一串 bug：豌豆判定、边外僵尸、血条错位、重复结算、定时器堆积",
-    "PVZ 换彩色精灵，棋盘底部留白；第 6 关难度不再跳变"
+    "性能：开机到桌面 4.7s→2.0s（进度条缩短、去掉整窗淡入淡出、emoji 首次排版提前付）",
+    "开窗/关窗不再整窗淡入淡出，关闭设置中心 1.2s→0.15s",
+    "桌面图标行数按窗口高度自适应，130% 下不再被任务栏切"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "7fc6b6d088fd413ca8db07ad0387d8ae9c47bd9b08afe97aed37382d84b1c105",
-      "size": 194467
+      "sha256": "a4b3d1d0cd72c042297b5a8c8719da00230b70cdc3bb1175f369c976abe831ca",
+      "size": 194355
     },
     "apps_core.py": {
       "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
@@ -19,8 +19,8 @@
       "size": 124194
     },
     "minios_ui.py": {
-      "sha256": "6aa4b4be1b23059a8392b3f41f015f3859b1335c2e28c1a2b6905d3817982077",
-      "size": 33631
+      "sha256": "d821fda8b82dc2f2ed020a4bf1c980b562bb441ee816ba340872eb2f99c6af9a",
+      "size": 33879
     },
     "icons_data.py": {
       "sha256": "147fd7697bf35e79520d69e55a002d7686674d24ee02083cf7ad1596eb6f300a",
@@ -39,8 +39,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "56599a51b6c9f3320cb316cfd2c128ae34bb328441529030861dec86bb5d29e7",
-      "size": 7798
+      "sha256": "086c7b9de58f642758cefb1bd43f50d4164c61b35408eeada979bc5fdaea0439",
+      "size": 8247
     }
   }
 }
