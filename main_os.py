@@ -2217,6 +2217,14 @@ def run(app):
             except Exception:
                 pass
 
+    def ui_scale(self):
+        """设置里的「字号」倍率（小 0.9 / 标准 1.0 / 大 1.15 / 特大 1.3）"""
+        try:
+            v = float(self.prefs.get("ui_scale") or 1.0)
+        except Exception:
+            v = 1.0
+        return max(0.75, min(1.6, v))
+
     def _create_icon_grid(self, parent, apps, rows=ICON_ROWS):
         """像 Windows 桌面那样：先从上往下填满一列，再往右边起新的一列。
         列数超过窗口宽度时，自动往每列里多塞几个，避免图标跑出屏幕。"""
@@ -2258,6 +2266,10 @@ def run(app):
                 fill=base, outline="", tags="tile")
 
             img = self._icon_image(name)
+            # 桌面文字用「像素」字号（负数），并且真的乘上设置里的字号倍率：
+            # 原来写死 9pt，改字号时桌面上一点反应都没有
+            us = self.ui_scale()
+            cap_px = max(10, int(round(12 * z * us)))
             gy = int(34 * z)
             if img is not None:
                 glyph = cell_cv.create_image(cw // 2, gy, image=img,
@@ -2266,12 +2278,12 @@ def run(app):
                 cell_cv.image = img          # 保住引用，否则图标会被回收成空白
             else:
                 glyph = cell_cv.create_text(cw // 2, gy, text=icon,
-                                            font=("Segoe UI Emoji", int(20 * z)),
+                                            font=("Segoe UI Emoji", -int(round(26 * z * us))),
                                             fill=text, tags="glyph")
                 kind = "text"
 
             cap = cell_cv.create_text(cw // 2, int(62 * z), text=name,
-                                      font=(UI_FONT, max(8, int(9 * z))), fill=text,
+                                      font=(UI_FONT, -cap_px), fill=text,
                                       width=cw - 8, justify="center",
                                       anchor="n", tags="cap")
 
@@ -3567,6 +3579,22 @@ def run(app):
         except Exception:
             fam = "微软雅黑"
         minios_ui.UI_FONT = fam
+        # 各模块写的是 from minios_ui import UI_FONT，拿到的是导入那一刻的字符串副本，
+        # 只改 minios_ui 不会影响它们 —— 结果就是桌面文字、新开的窗口都还是旧字体。
+        # 这里把已经加载的模块里的同名常量一起换掉。
+        for _mname in ("minios_ui", "main_os", "apps_core", "apps_games",
+                       "app_store", "apps_webview", "updater", "icons_data"):
+            _mod = sys.modules.get(_mname)
+            if _mod is None:
+                try:
+                    _mod = __import__(_mname)      # 还没加载过的模块（游戏、浏览器）先导进来
+                except Exception:
+                    _mod = None
+            if _mod is not None and hasattr(_mod, "UI_FONT"):
+                try:
+                    _mod.UI_FONT = fam
+                except Exception:
+                    pass
         try:
             scale = float(self.prefs.get("ui_scale") or 1.0)
         except Exception:
