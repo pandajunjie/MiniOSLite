@@ -210,6 +210,10 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         self._locked = False     # 是否处于锁屏
         self._lock_frame = None  # 锁屏覆盖层（嵌在桌面里的 Frame）
         self._lock_hidden = []   # 锁屏时被隐藏的窗口，解锁后恢复
+        # 多工作区：每个窗口记一个 _ws（归属哪块），切换时只显示同号的窗口
+        self.WORKSPACES = 3
+        self.workspace = 1
+        self._ws_pills = []      # 任务栏上的 1 2 3 方块
 
         self.root.withdraw()
         
@@ -423,6 +427,9 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
     # ====================== 窗口管理 ======================
     def register_window(self, win):
         self._open_windows.add(win)
+        # 新窗口落在"当前工作区"；_ws_hidden 表示是被换工作区藏起来的（不是自己收起的）
+        win._ws = getattr(self, "workspace", 1)
+        win._ws_hidden = False
 
         def on_close():
             self._open_windows.discard(win)
@@ -731,6 +738,7 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         self._build_pet()
         self._build_desktop_right_click()
         self._egg_bind()
+        self._ws_bind()
 
         # 上次用的是图片壁纸：登录后自动铺回去
         saved = self.prefs.get("wallpaper_image") or ""
@@ -1476,6 +1484,19 @@ def run(app):
             self.safe_after(1500, lambda w=b: self._alive(w) and w.destroy())
         except Exception:
             pass
+
+    # ====================== 工作区快捷键 ======================
+    def _ws_bind(self):
+        """Ctrl+1/2/3 直接跳，Ctrl+←/→ 轮换"""
+        for i in range(1, self.WORKSPACES + 1):
+            self.root.bind_all(
+                f"<Control-Key-{i}>",
+                lambda e, k=i: self.switch_workspace(k),
+                add="+")
+        self.root.bind_all("<Control-Left>",
+                           lambda e: self._cycle_workspace(-1), add="+")
+        self.root.bind_all("<Control-Right>",
+                           lambda e: self._cycle_workspace(1), add="+")
 
     # ====================== 彩蛋：在桌面上敲 panda ======================
     EGG_WORD = "panda"
@@ -2305,6 +2326,101 @@ def run(app):
         self._ind_x = 0.0
         self._active_win = None
 
+        # 工作区切换：1 2 3 三个小方块，靠托盘一侧（先 pack RIGHT，会贴在托盘左边）
+        self.ws_bar = tk.Frame(self.taskbar, bg=Theme.TASKBAR)
+        self.ws_bar.pack(side=tk.RIGHT, padx=(2, 4))
+        self._build_ws_pills()
+
+    def _build_ws_pills(self):
+        """任务栏上的工作区方块"""
+        for i in range(1, self.WORKSPACES + 1):
+            pill = tk.Label(self.ws_bar, text=str(i), width=2,
+                            font=("微软雅黑", 9, "bold"),
+                            bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT_DIM,
+                            cursor="hand2", bd=0, pady=1)
+            pill.pack(side=tk.LEFT, padx=1)
+            pill.bind("<Button-1>", lambda e, k=i: self.switch_workspace(k))
+            pill.bind("<Enter>", lambda e, k=i: self._ws_pill_hover(k, True))
+            pill.bind("<Leave>", lambda e, k=i: self._ws_pill_hover(k, False))
+            self._ws_pills.append(pill)
+        self._refresh_ws_pills()
+
+    def _ws_pill_hover(self, n, on):
+        if n == self.workspace:
+            return
+        try:
+            pill = self._ws_pills[n - 1]
+            pill.config(bg=Theme.BG_HOVER if on else Theme.TASKBAR_HOVER,
+                        fg=Theme.TEXT if on else Theme.TEXT_DIM)
+        except Exception:
+            pass
+
+    def _refresh_ws_pills(self):
+        for i, pill in enumerate(self._ws_pills, 1):
+            try:
+                if i == self.workspace:
+                    pill.config(bg=Theme.ACCENT, fg=Theme.BG_MAIN if hasattr(Theme, "BG_MAIN") else "#101018")
+                else:
+                    pill.config(bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT_DIM)
+            except Exception:
+                pass
+
+    # ====================== 多工作区 ======================
+    def switch_workspace(self, n, silent=False):
+        """切工作区：只显示同号窗口，其它先 withdraw，切回来再 deiconify"""
+        try:
+            n = int(n)
+        except Exception:
+            return
+        n = max(1, min(self.WORKSPACES, n))
+        if getattr(self, "_locked", False) or n == getattr(self, "workspace", 1):
+            return
+        self.workspace = n
+        last = None
+        for win in list(self._open_windows):
+            try:
+                if not win.winfo_exists():
+                    continue
+                ws = getattr(win, "_ws", 1)
+                if ws == n:
+                    if getattr(win, "_ws_hidden", False):
+                        win._ws_hidden = False
+                        win.deiconify()
+                        win.lift()
+                    last = win
+                else:
+                    if win.state() != "withdrawn":
+                        win._ws_hidden = True
+                        win.withdraw()
+            except Exception:
+                pass
+        self._refresh_ws_pills()
+        # 指示条：上一块的活动窗口已经不在本区，先清掉
+        if getattr(self._active_win, "_ws", self.workspace) != self.workspace:
+            self._active_win = None
+            try:
+                self._task_ind.place_forget()
+            except Exception:
+                pass
+        self._taskbar_relayout()
+        if last is not None:
+            try:
+                self._taskbar_active(last)
+                last.focus_set()
+            except Exception:
+                pass
+        if not silent:
+            self.toast(f"工作区 {n}" + ("（空）" if last is None else ""), "⬢", 1400)
+
+    def _cycle_workspace(self, step):
+        n = getattr(self, "workspace", 1) + step
+        if n > self.WORKSPACES:
+            n = 1
+        elif n < 1:
+            n = self.WORKSPACES
+        self.switch_workspace(n)
+        return "break"
+
     # ====================== 任务栏窗口条目 ======================
     WINBAR_MAX_WIDTH = 520    # 条目区定宽，防止把右侧托盘挤出去
 
@@ -2409,6 +2525,8 @@ def run(app):
         btn = self._win_btns.get(win)
         if btn is None or not getattr(self, "_task_ind", None):
             return
+        if getattr(win, "_ws", 1) != self.workspace:
+            return
         try:
             if not btn.winfo_exists() or not btn.winfo_ismapped():
                 return
@@ -2445,8 +2563,20 @@ def run(app):
                 return
         except Exception:
             return
-        btns = [b for b in self._win_btns.values()]
+        btns = []
+        for w, b in self._win_btns.items():
+            if getattr(w, "_ws", 1) == self.workspace:
+                btns.append(b)
+            else:
+                try:
+                    b.place_forget()      # 别的工作区的条目先藏起来
+                except Exception:
+                    pass
         if not btns:
+            try:
+                self._task_ind.place_forget()
+            except Exception:
+                pass
             return
         n = len(btns)
         # 用条目区实际可用宽度来排；布局还没算出来时用上限兜底
@@ -2476,7 +2606,7 @@ def run(app):
         # 排完版把指示条重新贴到活动窗口下面（不播动画，直接对齐）
         act = getattr(self, "_active_win", None)
         ind = getattr(self, "_task_ind", None)
-        if ind is not None and act in self._win_btns:
+        if ind is not None and act in self._win_btns and getattr(act, "_ws", 1) == self.workspace:
             b = self._win_btns[act]
             try:
                 if b.winfo_ismapped():
@@ -2511,7 +2641,17 @@ def run(app):
             if not win.winfo_exists():
                 self._taskbar_unregister(win)
                 return
+            # 属于别的工作区：先整块切过去（那边该恢复的都会恢复），再把它顶到前面
+            if getattr(win, "_ws", 1) != self.workspace:
+                self.switch_workspace(getattr(win, "_ws", 1), silent=True)
+                win._ws_hidden = False
+                if win.state() == "withdrawn":
+                    win.deiconify()
+                win.lift()
+                self._taskbar_active(win)
+                return
             if win.state() == "withdrawn":
+                win._ws_hidden = False
                 win.deiconify()
                 try:
                     win.lift()
@@ -2519,10 +2659,15 @@ def run(app):
                     pass
                 if btn is not None:
                     btn.config(bg=Theme.TASKBAR_HOVER)
+                self._taskbar_active(win)
             else:
                 win.withdraw()
+                win._ws_hidden = False      # 用户自己收起的，换工作区回来时别自动弹
                 if btn is not None:
                     btn.config(bg=Theme.BG_PANEL)
+                if getattr(self, "_active_win", None) is win:
+                    self._active_win = None
+                    self._task_ind.place_forget()
         except Exception:
             self._taskbar_unregister(win)
 
