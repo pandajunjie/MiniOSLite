@@ -11,6 +11,7 @@ import math
 import random
 import datetime
 import importlib.util
+import ctypes
 import shutil
 import subprocess
 import tkinter as tk
@@ -20,7 +21,7 @@ from tkinter import font as tkfont
 # ====================== 配色 ======================
 # 配色表和悬停按钮已抽到 minios_ui.py，两处共用一套
 from minios_ui import (Theme, HoverButton, accent_bar,
-                       apply_global_styles)
+                       apply_global_styles, UI_FONT, UI_MONO)
 import minios_ui
 from apps_core import (AppMixin, WeatherMixin, NetMixin, PyEditorMixin,
                        DefenderMixin, ChangelogMixin, BrowserMixin)
@@ -165,6 +166,9 @@ DEFAULT_SETTINGS = {
     "boot_anim": True,       # 开机动画（启动画面 + 进度条，嫌慢可以关）
     "widgets": {},           # 桌面小组件的开关与位置
     "theme": "dark",         # 主题：dark / light / contrast / neon
+    "ui_font": "微软雅黑",     # 界面字体（设置中心可换）
+    "ui_scale": 1.0,         # 字号缩放：0.85~1.35
+    "dpi_aware": False,      # 高 DPI 清晰渲染（声明 DPI 感知，重启生效）
 }
 
 # 桌面图标：每列从上往下放几个，满了自动换到右边一列（同 Windows 桌面）
@@ -195,6 +199,7 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         self._wallpaper_photo = None              # 图片壁纸的 PhotoImage，必须留引用
         self._wallpaper_lum = None                # 图片平均亮度，决定桌面图标文字黑白
         self.load_settings()
+        self.apply_ui_look(save=False, refont=False)
         self._wallpaper_known.add(self.current_wallpaper)
         self.login_user = ""
         self._after_ids = set()
@@ -279,9 +284,9 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
                  bg=Theme.BG_PANEL, fg=Theme.ACCENT).pack(side=tk.LEFT, padx=(0, 10))
         col = tk.Frame(head, bg=Theme.BG_PANEL)
         col.pack(side=tk.LEFT)
-        tk.Label(col, text="MiniOS Lite", font=("微软雅黑", name_size, "bold"),
+        tk.Label(col, text="MiniOS Lite", font=(UI_FONT, name_size, "bold"),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(anchor="w")
-        tk.Label(col, text=subtitle, font=("微软雅黑", 9),
+        tk.Label(col, text=subtitle, font=(UI_FONT, 9),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w", pady=(2, 0))
         return head
 
@@ -340,10 +345,10 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         prog.tag_raise(spark)
         self._boot_spark = [prog, spark, 0.0]
 
-        status = tk.Label(sp, text=steps[0], font=("微软雅黑", 9),
+        status = tk.Label(sp, text=steps[0], font=(UI_FONT, 9),
                           bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
         status.pack(pady=(16, 0))
-        pct_label = tk.Label(sp, text="0%", font=("微软雅黑", 9, "bold"),
+        pct_label = tk.Label(sp, text="0%", font=(UI_FONT, 9, "bold"),
                              bg=Theme.BG_PANEL, fg=Theme.ACCENT)
         pct_label.pack(pady=(4, 0))
 
@@ -552,14 +557,14 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         form.grid_columnconfigure(0, minsize=360)
 
         def add_field(r, title, text, is_pwd=False):
-            tk.Label(form, text=title, font=("微软雅黑", 9),
+            tk.Label(form, text=title, font=(UI_FONT, 9),
                      bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).grid(
                 row=r, column=0, sticky="w", pady=(6, 3))
             box = tk.Frame(form, bg=Theme.BORDER, padx=1, pady=1)
             box.grid(row=r + 1, column=0, sticky="we")
             holder = tk.Frame(box, bg=Theme.BG_CARD)
             holder.pack(fill=tk.BOTH, expand=True)
-            e = tk.Entry(holder, font=("微软雅黑", 11), bg=Theme.BG_CARD,
+            e = tk.Entry(holder, font=(UI_FONT, 11), bg=Theme.BG_CARD,
                          fg=Theme.TEXT, insertbackground=Theme.ACCENT,
                          relief=tk.FLAT, bd=0,
                          show="*" if is_pwd else "")
@@ -667,7 +672,7 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
                     width=10).grid(row=0, column=1, padx=5)
 
         tk.Label(login_win, text=f"v{ver}  ·  本地账户  ·  按 Enter 直接进入",
-                 font=("微软雅黑", 8), bg=Theme.BG_PANEL,
+                 font=(UI_FONT, 8), bg=Theme.BG_PANEL,
                  fg=Theme.TEXT_DIM).pack(side=tk.BOTTOM, pady=(0, 14))
 
         # 卡片整体可拖动（无边框窗口的常规操作）
@@ -765,10 +770,10 @@ def run(app):
     win.title(NAME)
     win.geometry("440x260")
     win.configure(bg=Theme.BG_MAIN)
-    tk.Label(win, text="这是一个第三方应用 🎉", font=("微软雅黑", 16, "bold"),
+    tk.Label(win, text="这是一个第三方应用 🎉", font=(UI_FONT, 16, "bold"),
              bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=(36, 8))
     tk.Label(win, text="文件放在 MiniOS\\\\apps\\\\ 下，写 NAME / ICON / run(app) 就行",
-             font=("微软雅黑", 10), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack()
+             font=(UI_FONT, 10), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack()
 '''
 
     def plugin_dir(self):
@@ -955,39 +960,39 @@ def run(app):
             t = tk.Label(card, text="--:--", font=("Consolas", 26, "bold"),
                          bg=Theme.BG_PANEL, fg=Theme.TEXT)
             t.pack(anchor="w")
-            d = tk.Label(card, text="", font=("微软雅黑", 9),
+            d = tk.Label(card, text="", font=(UI_FONT, 9),
                          bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
             d.pack(anchor="w", pady=(2, 0))
             card._w_time, card._w_date = t, d
         elif kind == "memo":
             card.configure(padx=10, pady=8)
-            title = tk.Label(card, text="📝 便签", font=("微软雅黑", 9, "bold"),
+            title = tk.Label(card, text="📝 便签", font=(UI_FONT, 9, "bold"),
                              bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
             title.pack(anchor="w")
             box = tk.Text(card, width=20, height=5, bg=Theme.BG_PANEL,
                           fg=Theme.TEXT, insertbackground=Theme.TEXT,
                           relief=tk.FLAT, bd=0, wrap="word",
-                          font=("微软雅黑", 10))
+                          font=(UI_FONT, 10))
             box.insert("1.0", spec.get("text", ""))
             box.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
             box.bind("<KeyRelease>", lambda e: self._widget_memo_changed())
             card._w_text = box
         elif kind == "disk":
             card.configure(padx=14, pady=10)
-            title = tk.Label(card, text="💾 磁盘", font=("微软雅黑", 9, "bold"),
+            title = tk.Label(card, text="💾 磁盘", font=(UI_FONT, 9, "bold"),
                              bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
             title.pack(anchor="w")
-            info = tk.Label(card, text="", font=("微软雅黑", 10),
+            info = tk.Label(card, text="", font=(UI_FONT, 10),
                             bg=Theme.BG_PANEL, fg=Theme.TEXT, justify="left")
             info.pack(anchor="w", pady=(4, 0))
             card._w_info = info
         else:   # weather
             card.configure(padx=14, pady=10)
-            title = tk.Label(card, text="⛅ 天气", font=("微软雅黑", 9, "bold"),
+            title = tk.Label(card, text="⛅ 天气", font=(UI_FONT, 9, "bold"),
                              bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
             title.pack(anchor="w")
             info = tk.Label(card, text="还没取到数据\n打开天气应用会顺手更新",
-                            font=("微软雅黑", 10), bg=Theme.BG_PANEL,
+                            font=(UI_FONT, 10), bg=Theme.BG_PANEL,
                             fg=Theme.TEXT_DIM, justify="left")
             info.pack(anchor="w", pady=(4, 0))
             card._w_info = info
@@ -1475,7 +1480,7 @@ def run(app):
             old = getattr(self, "_pet_bubble", None)
             if self._alive(old):
                 old.destroy()
-            b = tk.Label(self.bg, text=text, font=("微软雅黑", 10, "bold"),
+            b = tk.Label(self.bg, text=text, font=(UI_FONT, 10, "bold"),
                          bg=Theme.BG_PANEL, fg=Theme.TEXT,
                          padx=10, pady=3, bd=1, relief=tk.SOLID)
             bx = max(40, min(self._pet_x + 20, self._pet_area()[0] - 20))
@@ -1776,7 +1781,7 @@ def run(app):
             tk.Frame(box, bg=Theme.ACCENT, width=4).pack(side=tk.LEFT, fill=tk.Y)
             tk.Label(box, text=icon, font=("Segoe UI Emoji", 16),
                      bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=(11, 9))
-            tk.Label(box, text=str(text), font=("微软雅黑", 10),
+            tk.Label(box, text=str(text), font=(UI_FONT, 10),
                      bg=Theme.BG_CARD, fg=Theme.TEXT,
                      anchor="w", justify="left").pack(
                 side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 12))
@@ -1891,12 +1896,12 @@ def run(app):
                             background=Theme.BG_PANEL,
                             foreground=Theme.TEXT,
                             fieldbackground=Theme.BG_PANEL,
-                            font=("微软雅黑", 10),
+                            font=(UI_FONT, 10),
                             rowheight=28)
             style.configure("Custom.Treeview.Heading",
                             background=Theme.BG_CARD,
                             foreground=Theme.TEXT,
-                            font=("微软雅黑", 10, "bold"))
+                            font=(UI_FONT, 10, "bold"))
             style.map("Custom.Treeview",
                       background=[("selected", Theme.BG_HOVER)],
                       foreground=[("selected", Theme.TEXT)])
@@ -2166,7 +2171,7 @@ def run(app):
                 kind = "text"
 
             cap = cell_cv.create_text(ICON_CELL_W // 2, 62, text=name,
-                                      font=("微软雅黑", 9), fill=text,
+                                      font=(UI_FONT, 9), fill=text,
                                       width=ICON_CELL_W - 8, justify="center",
                                       anchor="n", tags="cap")
 
@@ -2206,7 +2211,7 @@ def run(app):
         tray.pack(side=tk.RIGHT, padx=10)
 
         self.time_label = tk.Label(tray, bg=Theme.TASKBAR, fg=Theme.TEXT,
-                                   font=("微软雅黑", 10))
+                                   font=(UI_FONT, 10))
         self.time_label.pack(side=tk.RIGHT, padx=(2, 6))
         # 时钟图标单独一个 Label。注意别用 🕐/🕒 这一组"钟面"符号：
         # Tk 第一次给它们找字体要 450ms（实测），登录后会明显顿一下；
@@ -2215,7 +2220,7 @@ def run(app):
                                    bg=Theme.TASKBAR, fg=Theme.ACCENT)
         self.clock_icon.pack(side=tk.RIGHT, padx=(8, 0))
         self.date_label = tk.Label(tray, bg=Theme.TASKBAR, fg=Theme.TEXT_DIM,
-                                   font=("微软雅黑", 8))
+                                   font=(UI_FONT, 8))
         self.date_label.pack(side=tk.RIGHT, padx=(8, 0))
         self._refresh_time()
 
@@ -2232,7 +2237,7 @@ def run(app):
 
         # 账号：先 pack 名字、再 pack 图标，右边才是"👤 名字"的顺序
         tk.Label(tray, text=self.login_user, bg=Theme.TASKBAR,
-                 fg=Theme.TEXT_DIM, font=("微软雅黑", 9)).pack(side=tk.RIGHT, padx=(0, 4))
+                 fg=Theme.TEXT_DIM, font=(UI_FONT, 9)).pack(side=tk.RIGHT, padx=(0, 4))
         self.user_icon = tk.Label(tray, text="👤", font=("Segoe UI Emoji", 11),
                                   bg=Theme.TASKBAR, fg=Theme.TEXT_DIM)
         self.user_icon.pack(side=tk.RIGHT, padx=(6, 0))
@@ -2268,7 +2273,7 @@ def run(app):
             _a = math.radians(60 * _k - 30)
             _pts += [10 + 8.2 * math.cos(_a), 10 + 8.2 * math.sin(_a)]
         logo.create_polygon(_pts, fill=Theme.ACCENT, outline="")
-        word = tk.Label(self.start_btn, text="MiniOS", font=("微软雅黑", 10, "bold"),
+        word = tk.Label(self.start_btn, text="MiniOS", font=(UI_FONT, 10, "bold"),
                         bg=Theme.TASKBAR, fg=Theme.TEXT, cursor="hand2")
         word.pack(side=tk.LEFT, padx=(0, 12))
 
@@ -2335,7 +2340,7 @@ def run(app):
         """任务栏上的工作区方块"""
         for i in range(1, self.WORKSPACES + 1):
             pill = tk.Label(self.ws_bar, text=str(i), width=2,
-                            font=("微软雅黑", 9, "bold"),
+                            font=(UI_FONT, 9, "bold"),
                             bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT_DIM,
                             cursor="hand2", bd=0, pady=1)
             pill.pack(side=tk.LEFT, padx=1)
@@ -2458,7 +2463,7 @@ def run(app):
         small = self._icon_small(name.rstrip("…"), 3)
         if small is not None:
             btn = tk.Button(bar, text=name, image=small, compound="left",
-                            font=("微软雅黑", 9),
+                            font=(UI_FONT, 9),
                             bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT,
                             activebackground=Theme.BG_HOVER,
                             activeforeground=Theme.TEXT,
@@ -2467,7 +2472,7 @@ def run(app):
             btn.image = small
         else:
             btn = tk.Button(bar, text=f"{icon} {name}",
-                            font=("微软雅黑", 9),
+                            font=(UI_FONT, 9),
                             bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT,
                             activebackground=Theme.BG_HOVER,
                             activeforeground=Theme.TEXT,
@@ -2702,23 +2707,23 @@ def run(app):
         clock = tk.Label(center, text="", font=("Segoe UI", 54, "bold"),
                          bg=Theme.BG_MAIN, fg=Theme.TEXT)
         clock.pack()
-        date_lbl = tk.Label(center, text="", font=("微软雅黑", 13),
+        date_lbl = tk.Label(center, text="", font=(UI_FONT, 13),
                             bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM)
         date_lbl.pack(pady=(0, 26))
 
         tk.Label(center, text=f"🔒 已锁定　　用户：{self.login_user or '未知'}",
-                 font=("微软雅黑", 12), bg=Theme.BG_MAIN,
+                 font=(UI_FONT, 12), bg=Theme.BG_MAIN,
                  fg=Theme.ACCENT).pack(pady=(0, 12))
 
         pwd_frame = tk.Frame(center, bg=Theme.BG_MAIN)
         pwd_frame.pack()
-        pwd_in = tk.Entry(pwd_frame, show="*", font=("微软雅黑", 13),
+        pwd_in = tk.Entry(pwd_frame, show="*", font=(UI_FONT, 13),
                           width=18, bg=Theme.BG_CARD, fg=Theme.TEXT,
                           insertbackground=Theme.ACCENT,
                           relief=tk.FLAT, bd=0)
         pwd_in.pack(side=tk.LEFT, ipady=6, padx=(0, 8))
         unlock_btn = tk.Button(pwd_frame, text="解锁",
-                               font=("微软雅黑", 11, "bold"),
+                               font=(UI_FONT, 11, "bold"),
                                bg=Theme.BTN_PRIMARY, fg="#ffffff",
                                activebackground=Theme.BG_HOVER,
                                activeforeground=Theme.TEXT,
@@ -2726,7 +2731,7 @@ def run(app):
                                padx=16, pady=4)
         unlock_btn.pack(side=tk.LEFT)
 
-        tip = tk.Label(center, text="输入登录密码后按回车", font=("微软雅黑", 9),
+        tip = tk.Label(center, text="输入登录密码后按回车", font=(UI_FONT, 9),
                        bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM)
         tip.pack(pady=(10, 0))
 
@@ -2855,7 +2860,7 @@ def run(app):
         user_frame.pack_propagate(False)
         tk.Label(user_frame, text="👤", font=("Segoe UI Emoji", 20),
                  bg=Theme.BG_CARD, fg=Theme.ACCENT).pack(side=tk.LEFT, padx=15)
-        tk.Label(user_frame, text=self.login_user, font=("微软雅黑", 13, "bold"),
+        tk.Label(user_frame, text=self.login_user, font=(UI_FONT, 13, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, pady=18)
 
         search_frame = tk.Frame(self.start_menu, bg=Theme.START_BG)
@@ -2867,7 +2872,7 @@ def run(app):
         search_box.pack(fill=tk.X)
         tk.Label(search_box, text="🔍", bg=Theme.BG_CARD, fg=Theme.TEXT_DIM,
                  font=("Segoe UI Emoji", 11)).pack(side=tk.LEFT, padx=8, pady=6)
-        self.search_entry = tk.Entry(search_box, font=("微软雅黑", 10),
+        self.search_entry = tk.Entry(search_box, font=(UI_FONT, 10),
                                       bg=Theme.BG_CARD, fg=Theme.TEXT,
                                       insertbackground=Theme.ACCENT,
                                       relief=tk.FLAT, bd=0)
@@ -2897,14 +2902,14 @@ def run(app):
         # 开始菜单底部常驻一行版本号 + 当前用户，省得每次都要翻设置才知道跑的是哪一版
         foot = tk.Frame(self.start_menu, bg=Theme.START_BG)
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=12, pady=(0, 8))
-        tk.Label(foot, text=SYS_NAME.replace("MiniOS Lite ", ""), font=("微软雅黑", 9),
+        tk.Label(foot, text=SYS_NAME.replace("MiniOS Lite ", ""), font=(UI_FONT, 9),
                  bg=Theme.START_BG, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
-        self.menu_ver_label = tk.Label(foot, text="右键桌面图标可卸载", font=("微软雅黑", 9),
+        self.menu_ver_label = tk.Label(foot, text="右键桌面图标可卸载", font=(UI_FONT, 9),
                                        bg=Theme.START_BG, fg=Theme.TEXT_DIM)
         self.menu_ver_label.pack(side=tk.RIGHT)
 
         self.menu_listbox = tk.Listbox(
-            list_frame, font=("微软雅黑", 11), bg=Theme.START_BG, fg=Theme.TEXT,
+            list_frame, font=(UI_FONT, 11), bg=Theme.START_BG, fg=Theme.TEXT,
             selectbackground=Theme.BG_HOVER, selectforeground=Theme.TEXT,
             relief=tk.FLAT, bd=0, highlightthickness=0, activestyle="none"
         )
@@ -2963,7 +2968,7 @@ def run(app):
 
         self.power_btn = tk.Button(
             bottom_frame, text="⏻ 电源", command=self._popup_power_menu,
-            font=("微软雅黑", 10, "bold"), bg=Theme.START_BG, fg=Theme.BTN_DANGER,
+            font=(UI_FONT, 10, "bold"), bg=Theme.START_BG, fg=Theme.BTN_DANGER,
             activebackground=Theme.BG_HOVER, relief=tk.FLAT, cursor="hand2", bd=0, padx=15
         )
         self.power_btn.pack(side=tk.RIGHT, pady=6)
@@ -3074,7 +3079,7 @@ def run(app):
         ]
         for icon, name, color, cmd in items:
             row = tk.Button(m, text=f"{icon}   {name}", anchor="w",
-                            font=("微软雅黑", 10, "bold"),
+                            font=(UI_FONT, 10, "bold"),
                             bg=Theme.BG_CARD, fg=color,
                             activebackground=Theme.BG_HOVER,
                             activeforeground=Theme.TEXT,
@@ -3442,6 +3447,73 @@ def run(app):
             self.root.quit()
             self.root.destroy()
 
+    # ---------- 界面字体：换字体、缩放字号、重刷已有控件 ----------
+    def apply_ui_look(self, save=True, refont=True):
+        """把 settings 里的 ui_font / ui_scale 落到全局：
+        变量 UI_FONT 管新控件，tk scaling 管所有字号，_refont_tree 管已经建好的控件"""
+        fam = self.prefs.get("ui_font") or "微软雅黑"
+        try:
+            if fam not in tkfont.families():
+                fam = "微软雅黑"
+        except Exception:
+            fam = "微软雅黑"
+        minios_ui.UI_FONT = fam
+        try:
+            scale = float(self.prefs.get("ui_scale") or 1.0)
+        except Exception:
+            scale = 1.0
+        scale = max(0.75, min(1.6, scale))
+        try:
+            # 基准 96dpi：这样「不缩放」时字和以前一样大，缩放只由 ui_scale 决定
+            self.root.tk.call("tk", "scaling", (96.0 / 72.0) * scale)
+        except Exception:
+            pass
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+                     "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont",
+                     "TkTooltipFont"):
+            try:
+                tkfont.nametofont(name).configure(family=fam)
+            except Exception:
+                pass
+        if refont:
+            self._refont_tree(self.root)
+            try:
+                self.refresh_desktop_icons(force=True)
+            except Exception:
+                pass
+        if save:
+            self.save_settings()
+        return fam
+
+    def _refont_tree(self, widget):
+        """递归把已建好的控件换成新字体族，字号和粗细原样保留"""
+        fam = self.prefs.get("ui_font") or "微软雅黑"
+
+        def walk(w):
+            try:
+                cur = w.cget("font")
+            except Exception:
+                cur = None
+            if cur:
+                try:
+                    if isinstance(cur, str):
+                        if not cur.startswith("Tk"):
+                            spec = tkfont.Font(root=self.root, font=cur).actual()
+                            size = spec["size"]
+                            style = "bold" if spec["weight"] == "bold" else "normal"
+                            w.configure(font=(fam, size, style))
+                    else:
+                        parts = list(cur)
+                        if parts:
+                            parts[0] = fam
+                            w.configure(font=tuple(parts))
+                except Exception:
+                    pass
+            for c in w.winfo_children():
+                walk(c)
+
+        walk(widget)
+
     def settings(self):
         """⚙️ 设置中心：所有选项即时生效并写入 settings.json"""
         win = self.register_window(tk.Toplevel())
@@ -3460,9 +3532,9 @@ def run(app):
         header = tk.Frame(win, bg=Theme.BG_CARD, height=56)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
-        tk.Label(header, text="⚙️ 系统设置", font=("微软雅黑", 16, "bold"),
+        tk.Label(header, text="⚙️ 系统设置", font=(UI_FONT, 16, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=20, pady=12)
-        tk.Label(header, text="改动即时生效，并自动保存", font=("微软雅黑", 9),
+        tk.Label(header, text="改动即时生效，并自动保存", font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=20)
 
         # 底部按钮条先创建、先 pack：pack 的顺序决定谁先抢到空间，
@@ -3538,7 +3610,7 @@ def run(app):
         win.bind("<Destroy>", unbind_wheel, add="+")
 
         def make_group(title):
-            g = tk.LabelFrame(content, text=title, font=("微软雅黑", 10, "bold"),
+            g = tk.LabelFrame(content, text=title, font=(UI_FONT, 10, "bold"),
                               bg=Theme.BG_MAIN, fg=Theme.ACCENT, bd=0,
                               relief=tk.FLAT, labelanchor="nw",
                               highlightthickness=1,
@@ -3552,7 +3624,7 @@ def run(app):
                                   activebackground=Theme.BG_MAIN,
                                   activeforeground=Theme.TEXT,
                                   selectcolor=Theme.BG_PANEL, bd=0,
-                                  font=("微软雅黑", 10), cursor="hand2",
+                                  font=(UI_FONT, 10), cursor="hand2",
                                   command=lambda: self._toggle_setting(key, var))
 
         # ================= 0. 主题 =================
@@ -3594,17 +3666,141 @@ def run(app):
                            variable=var_theme, bg=Theme.BG_MAIN, fg=Theme.TEXT,
                            selectcolor=Theme.BG_PANEL, activebackground=Theme.BG_MAIN,
                            activeforeground=Theme.TEXT, bd=0,
-                           font=("微软雅黑", 9), cursor="hand2",
+                           font=(UI_FONT, 9), cursor="hand2",
                            command=set_theme).pack(anchor="w")
 
         theme_tip = tk.Label(gt, text="四套配色：暗夜蓝 / 浅色 / 高对比 / 赛博霓虹；点一下即时改配色",
-                             font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                             font=(UI_FONT, 9), bg=Theme.BG_MAIN,
                              fg=Theme.TEXT_DIM, justify="left")
         theme_tip.pack(anchor="w", padx=12, pady=(0, 8))
 
+        # ================= 0.5 界面字体 =================
+        gg = make_group("🅰 界面字体")
+        try:
+            _fams = sorted(set(tkfont.families()), key=lambda v: v.lower())
+        except Exception:
+            _fams = ["微软雅黑"]
+        _head = [f for f in minios_ui.UI_FONT_CHOICES if f in _fams]
+        _rest = [f for f in _fams if f not in _head]
+
+        rowf = tk.Frame(gg, bg=Theme.BG_MAIN)
+        rowf.pack(anchor="w", padx=12, pady=(8, 2))
+        tk.Label(rowf, text="字体", font=(UI_FONT, 10), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT).pack(side=tk.LEFT, padx=(0, 6))
+        var_font = tk.StringVar(value=self.prefs.get("ui_font", "微软雅黑"))
+        cb_font = ttk.Combobox(rowf, textvariable=var_font, state="readonly",
+                               values=_head + _rest, width=20, height=14,
+                               font=(UI_FONT, 9))
+        cb_font.pack(side=tk.LEFT)
+        tk.Label(rowf, text="（上面是推荐字体，下面是系统里装的全部字体）",
+                 font=(UI_FONT, 8), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=(8, 0))
+
+        rows = tk.Frame(gg, bg=Theme.BG_MAIN)
+        rows.pack(anchor="w", padx=12, pady=(2, 0))
+        tk.Label(rows, text="字号", font=(UI_FONT, 10), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT).pack(side=tk.LEFT, padx=(0, 8))
+        var_scale = tk.DoubleVar(value=float(self.prefs.get("ui_scale", 1.0)))
+        scale_lbl = tk.Label(rows, text=f"×{float(var_scale.get()):.2f}",
+                             font=("Consolas", 10, "bold"), bg=Theme.BG_MAIN,
+                             fg=Theme.GOLD, width=6, anchor="w")
+        scale_lbl.pack(side=tk.LEFT, padx=(10, 0))
+
+        def set_scale(v):
+            var_scale.set(v)
+            scale_lbl.config(text=f"×{float(v):.2f}")
+            _refresh_preview()
+
+        for text, val in (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3)):
+            tk.Button(rows, text=f"{text} ×{val:g}", command=lambda v=val: set_scale(v),
+                      bg=Theme.BG_CARD, fg=Theme.TEXT, activebackground=Theme.BG_HOVER,
+                      activeforeground=Theme.TEXT, relief="flat", bd=0,
+                      font=(UI_FONT, 9), cursor="hand2", padx=8, pady=2
+                      ).pack(side=tk.LEFT, padx=(0, 6))
+
+        prev = tk.Label(gg, text="预览：猛鬼宿舍 MiniOS 0123 Aa",
+                        font=(var_font.get(), 10), bg=Theme.BG_PANEL,
+                        fg=Theme.TEXT, padx=10, pady=6)
+
+        def _refresh_preview(*_):
+            fam = var_font.get()
+            size = int(round(10 * float(var_scale.get())))
+            prev.config(font=(fam, size),
+                        text=f"预览（{fam} · {size}pt）：猛鬼宿舍 MiniOS 0123 Aa")
+        var_font.trace_add("write", lambda *a: _refresh_preview())
+        _refresh_preview()
+        prev.pack(anchor="w", padx=12, pady=(6, 2))
+
+        font_tip = tk.Label(gg, text="", font=(UI_FONT, 9), bg=Theme.BG_MAIN,
+                            fg=Theme.TEXT_DIM, justify="left", wraplength=580)
+        font_tip.pack(anchor="w", padx=12, pady=(0, 2))
+
+        def do_apply_font():
+            self.prefs["ui_font"] = var_font.get()
+            self.prefs["ui_scale"] = round(float(var_scale.get()), 2)
+            fam = self.apply_ui_look()
+            font_tip.config(fg=Theme.BTN_SUCCESS,
+                            text=f"已应用：{fam} · ×{self.prefs['ui_scale']:.2f}；"
+                                 f"桌面和已经打开的窗口都换好了")
+            self.toast(f"界面字体：{fam}", icon="🅰")
+
+        def do_reset_font():
+            self.prefs["ui_font"] = "微软雅黑"
+            self.prefs["ui_scale"] = 1.0
+            var_font.set("微软雅黑")
+            var_scale.set(1.0)
+            self.apply_ui_look()
+            font_tip.config(fg=Theme.TEXT_DIM, text="已恢复默认：微软雅黑 ×1.00")
+
+        brow = tk.Frame(gg, bg=Theme.BG_MAIN)
+        brow.pack(anchor="w", padx=12, pady=(2, 4))
+        HoverButton(brow, "✔ 应用字体", do_apply_font, Theme.BTN_SUCCESS,
+                    width=11).pack(side=tk.LEFT)
+        HoverButton(brow, "↺ 恢复默认", do_reset_font, Theme.BTN_DEFAULT,
+                    width=11).pack(side=tk.LEFT, padx=(8, 0))
+
+        # ---- 高 DPI 清晰渲染 ----
+        rowc = tk.Frame(gg, bg=Theme.BG_MAIN)
+        rowc.pack(anchor="w", padx=12, pady=(0, 4))
+        var_crisp = tk.BooleanVar(value=bool(self.prefs.get("dpi_aware", False)))
+        _sc = _display_scale()
+
+        def toggle_crisp():
+            on = bool(var_crisp.get())
+            self.prefs["dpi_aware"] = on
+            self.save_settings()
+            if on:
+                messagebox.showinfo(
+                    "下次启动生效",
+                    "已打开清晰渲染。\n\n"
+                    "原理：现在系统是 %.0f%% 缩放，程序没声明 DPI 感知时 Windows 会把"
+                    "整个窗口当图片放大 %.0f%%，字边缘因此发虚。声明之后按真实像素绘制，"
+                    "字会变锐利；但同样的像素尺寸看起来会小一圈，\n"
+                    "配合把上面的「字号」调到 ×1.15~×1.25 就基本等于现在的观感。"
+                    % (_sc * 100, (_sc - 1) * 100),
+                    parent=win)
+            else:
+                messagebox.showinfo("下次启动生效", "已关闭清晰渲染（回到原来的拉伸方式）。",
+                                    parent=win)
+
+        tk.Checkbutton(rowc, text="高 DPI 清晰渲染（重启 MiniOS 生效）",
+                       variable=var_crisp, bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                       activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
+                       selectcolor=Theme.BG_PANEL, bd=0, font=(UI_FONT, 10),
+                       cursor="hand2", command=toggle_crisp).pack(side=tk.LEFT)
+
+        crisp_tip = tk.Label(
+            gg,
+            text=(f"当前系统缩放 {_sc * 100:.0f}%：程序没声明 DPI 感知，Windows 会把窗口"
+                  f"整块放大 {(_sc - 1) * 100:.0f}%，字就是这么糊的。勾上还不够清晰的话，"
+                  f"再把字号调到 ×1.1 以上。"),
+            font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+            justify="left", wraplength=580)
+        crisp_tip.pack(anchor="w", padx=12, pady=(0, 8))
+
         # ================= 1. 壁纸 =================
         g1 = make_group("🎨 桌面壁纸")
-        wall_tip = tk.Label(g1, text=f"当前：{self.wallpaper_name()}", font=("微软雅黑", 9),
+        wall_tip = tk.Label(g1, text=f"当前：{self.wallpaper_name()}", font=(UI_FONT, 9),
                             bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM)
         wall_tip.pack(anchor="w", padx=12, pady=(2, 0))
 
@@ -3632,7 +3828,7 @@ def run(app):
 
         for i, (name, color) in enumerate(WALLPAPER_THEMES):
             b = tk.Button(swatch_row, text=name, bg=color, fg=Theme.TEXT_DIM,
-                          font=("微软雅黑", 8), width=7, height=2, bd=0,
+                          font=(UI_FONT, 8), width=7, height=2, bd=0,
                           relief=tk.FLAT, activebackground=color,
                           activeforeground=Theme.TEXT, cursor="hand2",
                           command=lambda c=color, n=name: pick(c, n))
@@ -3698,7 +3894,7 @@ def run(app):
         tk.Checkbutton(row3, text="显示桌面图标", variable=var_icons,
                        bg=Theme.BG_MAIN, fg=Theme.TEXT,
                        activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
-                       selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 10),
+                       selectcolor=Theme.BG_PANEL, bd=0, font=(UI_FONT, 10),
                        cursor="hand2", command=toggle_icons).pack(side=tk.LEFT)
 
         make_check(row3, "界面动画", var_anim, "animations").pack(
@@ -3728,15 +3924,15 @@ def run(app):
         tk.Checkbutton(row3b, text="圆角按钮", variable=var_round,
                        bg=Theme.BG_MAIN, fg=Theme.TEXT,
                        activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
-                       selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 10),
+                       selectcolor=Theme.BG_PANEL, bd=0, font=(UI_FONT, 10),
                        cursor="hand2", command=toggle_round).pack(side=tk.LEFT)
 
-        tk.Label(row3b, text="🧪", font=("微软雅黑", 10),
+        tk.Label(row3b, text="🧪", font=(UI_FONT, 10),
                  bg=Theme.BG_MAIN, fg=Theme.GOLD).pack(side=tk.LEFT, padx=(16, 0))
         round_tip = tk.Label(
             row3b, text="测试性功能，有很多 bug：窗口可能拉不大、个别按钮会被撑变形；"
                         "勾选后新开的窗口生效",
-            font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.BTN_WARNING,
+            font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.BTN_WARNING,
             justify="left")
         round_tip.pack(side=tk.LEFT, padx=(4, 0))
 
@@ -3758,11 +3954,11 @@ def run(app):
         tk.Checkbutton(row3c, text="开机动画", variable=var_boot,
                        bg=Theme.BG_MAIN, fg=Theme.TEXT,
                        activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
-                       selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 10),
+                       selectcolor=Theme.BG_PANEL, bd=0, font=(UI_FONT, 10),
                        cursor="hand2", command=toggle_boot).pack(side=tk.LEFT)
         boot_tip = tk.Label(
             row3c, text="启动时播 2 秒启动画面（进度条 + 加载状态），嫌慢可以关",
-            font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, justify="left")
+            font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, justify="left")
         boot_tip.pack(side=tk.LEFT, padx=(16, 0))
 
         # ================= 3.5 桌面小组件 =================
@@ -3778,12 +3974,12 @@ def run(app):
                            activebackground=Theme.BG_MAIN,
                            activeforeground=Theme.TEXT,
                            selectcolor=Theme.BG_PANEL, bd=0,
-                           font=("微软雅黑", 10), cursor="hand2",
+                           font=(UI_FONT, 10), cursor="hand2",
                            command=lambda k=kind, var=v:
                            self._widget_toggle(k, bool(var.get()))).pack(
                 side=tk.LEFT, padx=(0, 20))
         tk.Label(gw, text="桌面上拖动可换位置，位置自动记住；右键小组件能刷新/移除",
-                 font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                 font=(UI_FONT, 9), bg=Theme.BG_MAIN,
                  fg=Theme.TEXT_DIM).pack(anchor="w", padx=12, pady=(0, 8))
 
         # ================= 3.8 第三方应用 =================
@@ -3798,7 +3994,7 @@ def run(app):
                     Theme.BTN_PURPLE, width=12).pack(side=tk.LEFT)
         tk.Label(gp, text="把 .py 放进 MiniOS\\apps 目录，文件里写 NAME / ICON / run(app) 三样东西，"
                           "就会自动出现在开始菜单，装完即时生效",
-                 font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+                 font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
                  justify="left", wraplength=600).pack(anchor="w", padx=12, pady=(0, 8))
 
         # ================= 4. MiniOS Defender =================
@@ -3819,12 +4015,12 @@ def run(app):
         tk.Checkbutton(gd, text="运行 Python 代码前检查危险写法",
                        variable=var_def, bg=Theme.BG_MAIN, fg=Theme.TEXT,
                        activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
-                       selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 10),
+                       selectcolor=Theme.BG_PANEL, bd=0, font=(UI_FONT, 10),
                        cursor="hand2", command=toggle_defender
                        ).pack(anchor="w", padx=12, pady=(8, 0))
 
         tk.Label(gd, text="只读代码做静态检查，不执行、不改文件；关掉之后写什么都不拦。",
-                 font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+                 font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
                  anchor="w").pack(fill=tk.X, padx=16, pady=(2, 4))
 
         mode_row = tk.Frame(gd, bg=Theme.BG_MAIN)
@@ -3833,7 +4029,7 @@ def run(app):
             tk.Radiobutton(mode_row, text=text, variable=var_mode, value=value,
                            bg=Theme.BG_MAIN, fg=Theme.TEXT,
                            activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
-                           selectcolor=Theme.BG_PANEL, bd=0, font=("微软雅黑", 9),
+                           selectcolor=Theme.BG_PANEL, bd=0, font=(UI_FONT, 9),
                            cursor="hand2", command=set_defender_mode
                            ).pack(side=tk.LEFT, padx=(0, 16))
 
@@ -3877,7 +4073,7 @@ def run(app):
         row = tk.Frame(g5, bg=Theme.BG_MAIN)
         row.pack(fill=tk.X, padx=12, pady=(4, 8))
         tk.Label(row, text=f"{SYS_NAME} · 用户 {self.login_user or '未登录'}",
-                 font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                 font=(UI_FONT, 9), bg=Theme.BG_MAIN,
                  fg=Theme.TEXT_DIM, anchor="w").pack(side=tk.LEFT)
         # 版本 / Python / 屏幕 / 仓库 / 更新日志 / 检查更新 / 一键体检 都在「关于」里，
         # 设置里不再各放一份，避免同一件事两个入口、改一处漏一处。
@@ -3972,10 +4168,10 @@ def run(app):
         head = tk.Frame(win, bg=Theme.BG_CARD, height=90)
         head.pack(fill=tk.X)
         head.pack_propagate(False)
-        tk.Label(head, text="🐾 MiniOS", font=("微软雅黑", 22, "bold"),
+        tk.Label(head, text="🐾 MiniOS", font=(UI_FONT, 22, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.ACCENT).pack(anchor="w", padx=22, pady=(16, 0))
         tk.Label(head, text="Python + Tkinter 写的桌面模拟系统",
-                 font=("微软雅黑", 9), bg=Theme.BG_CARD,
+                 font=(UI_FONT, 9), bg=Theme.BG_CARD,
                  fg=Theme.TEXT_DIM).pack(anchor="w", padx=24)
 
         body = tk.Frame(win, bg=Theme.BG_MAIN)
@@ -3987,10 +4183,10 @@ def run(app):
         def row(label, value, mono=False):
             r = tk.Frame(card, bg=Theme.BG_PANEL)
             r.pack(fill=tk.X, padx=14, pady=4)
-            tk.Label(r, text=label, width=9, anchor="w", font=("微软雅黑", 9),
+            tk.Label(r, text=label, width=9, anchor="w", font=(UI_FONT, 9),
                      bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
             tk.Label(r, text=value, anchor="w",
-                     font=("Consolas", 10) if mono else ("微软雅黑", 9),
+                     font=("Consolas", 10) if mono else (UI_FONT, 9),
                      bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(side=tk.LEFT)
 
         ver = SYS_NAME.replace("MiniOS Lite", "").strip()
@@ -4014,7 +4210,7 @@ def run(app):
 
         # 小彩蛋：桌面上敲 panda
         tip = tk.Label(body, text="💡 小彩蛋：在桌面空白处敲 panda 试试",
-                       font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+                       font=(UI_FONT, 9), bg=Theme.BG_MAIN,
                        fg=Theme.TEXT_DIM, anchor="w")
         tip.pack(fill=tk.X, pady=(12, 0))
 
@@ -4095,8 +4291,46 @@ def run(app):
             pass
 
 
+def _enable_dpi_aware():
+    """按设置决定是否声明 DPI 感知。
+
+    不声明的话，Windows 在 125%/150% 缩放屏上会把整个窗口当图片放大 —— 字边缘被插值糊掉；
+    声明之后界面按真实像素画，边缘是清晰的，代价是同样的像素尺寸在屏幕上显得小一点。
+    """
+    try:
+        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+            pref = json.load(f)
+    except Exception:
+        return False
+    if not pref.get("dpi_aware", False):
+        return False
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)     # per-monitor v1
+        return True
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+            return True
+        except Exception:
+            return False
+
+
+def _display_scale():
+    """Windows 显示缩放（1.0 / 1.25 / 1.5 …），读不到就当 1.0"""
+    try:
+        import winreg
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                           r"Control Panel\Desktop\WindowMetrics")
+        dpi = winreg.QueryValueEx(k, "AppliedDPI")[0]
+        winreg.CloseKey(k)
+        return round(float(dpi) / 96.0, 2)
+    except Exception:
+        return 1.0
+
+
 # ====================== 入口 ======================
 if __name__ == "__main__":
+    _enable_dpi_aware()
     root = tk.Tk()
     app = MiniOSGUI(root)
     root.mainloop()

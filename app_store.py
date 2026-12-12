@@ -3,6 +3,7 @@ import os
 import json
 import random
 import tkinter as tk
+from minios_ui import UI_FONT
 from tkinter import messagebox
 
 # 积木编程并进了 apps_core，缺失时商店里仍然能看到卡片，只是点了会提示
@@ -337,9 +338,9 @@ class AppStore:
         header = tk.Frame(self.window, bg=Theme.BG_CARD, height=60)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="🛍️ App Store", font=("微软雅黑", 18, "bold"),
+        tk.Label(header, text="🛍️ App Store", font=(UI_FONT, 18, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.BTN_PRIMARY).pack(side=tk.LEFT, padx=20, pady=15)
-        tk.Label(header, text="发现并安装好用的应用", font=("微软雅黑", 10),
+        tk.Label(header, text="发现并安装好用的应用", font=(UI_FONT, 10),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.LEFT, pady=15)
 
         # ================= 改造核心：加入滚动条 =================
@@ -401,16 +402,16 @@ class AppStore:
 
         left = tk.Frame(card, bg=Theme.BG_PANEL)
         left.pack(side=tk.LEFT, fill=tk.Y, padx=15, pady=10)
-        tk.Label(left, text=f"{info['icon']} {info['name']}", font=("微软雅黑", 14, "bold"), 
+        tk.Label(left, text=f"{info['icon']} {info['name']}", font=(UI_FONT, 14, "bold"), 
                  bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(anchor="w")
         
         meta_text = f"版本: {info['version']}  |  开发者: {info['author']}"
-        tk.Label(left, text=meta_text, font=("微软雅黑", 9), 
+        tk.Label(left, text=meta_text, font=(UI_FONT, 9), 
                  bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w", pady=(3, 0))
 
         mid = tk.Frame(card, bg=Theme.BG_PANEL)
         mid.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
-        tk.Label(mid, text=info["desc"], font=("微软雅黑", 10), 
+        tk.Label(mid, text=info["desc"], font=(UI_FONT, 10), 
                  bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM, wraplength=350, justify="left").pack(anchor="w")
 
         # 安装位置提示：桌面可见 / 仅磁盘
@@ -418,7 +419,7 @@ class AppStore:
             on_desktop = app_id in self.desktop_apps
             tk.Label(mid,
                      text="📍 位置：" + ("桌面 + 磁盘" if on_desktop else "仅磁盘（桌面不显示）"),
-                     font=("微软雅黑", 9),
+                     font=(UI_FONT, 9),
                      bg=Theme.BG_PANEL,
                      fg=Theme.BTN_SUCCESS if on_desktop else Theme.TEXT_DIM
                      ).pack(anchor="w", pady=(6, 0))
@@ -427,21 +428,21 @@ class AppStore:
         right.pack(side=tk.RIGHT, fill=tk.Y, padx=15, pady=10)
 
         if app_id in self.installed_apps:
-            tk.Button(right, text="▶ 打开", font=("微软雅黑", 10, "bold"),
+            tk.Button(right, text="▶ 打开", font=(UI_FONT, 10, "bold"),
                       bg=Theme.BTN_SUCCESS, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
                       width=10, command=lambda: self._launch_app(app_id)).pack(pady=(0, 5))
 
             on_desk = app_id in self.desktop_apps
             tk.Button(right, text="📌 移出桌面" if on_desk else "📌 放到桌面",
-                      font=("微软雅黑", 9),
+                      font=(UI_FONT, 9),
                       bg=Theme.BG_CARD, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
                       width=10, command=lambda: self._toggle_desktop(app_id)).pack(pady=(0, 5))
 
-            tk.Button(right, text="🗑 卸载", font=("微软雅黑", 9),
+            tk.Button(right, text="🗑 卸载", font=(UI_FONT, 9),
                       bg=Theme.BTN_DANGER, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
                       width=10, command=lambda: self._uninstall_app(app_id)).pack()
         else:
-            tk.Button(right, text="⬇ 下载", font=("微软雅黑", 10, "bold"),
+            tk.Button(right, text="⬇ 下载", font=(UI_FONT, 10, "bold"),
                       bg=Theme.BTN_PRIMARY, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
                       width=10, command=lambda: self._install_app(app_id)).pack()
 
@@ -575,7 +576,7 @@ class AppStore:
         canvas.pack(pady=10, side=tk.LEFT, padx=20)
 
         score_var = tk.StringVar(value="分数: 0")
-        tk.Label(win, textvariable=score_var, font=("微软雅黑", 14), bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(anchor="w", pady=10)
+        tk.Label(win, textvariable=score_var, font=(UI_FONT, 14), bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(anchor="w", pady=10)
         
         def draw():
             canvas.delete("all")
@@ -698,9 +699,9 @@ class AppStore:
         header = tk.Frame(win, bg=Theme.BG_CARD, height=52)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="🎮 小游戏合集", font=("微软雅黑", 15, "bold"),
+        tk.Label(header, text="🎮 小游戏合集", font=(UI_FONT, 15, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=18, pady=10)
-        tk.Label(header, text="7 款小游戏", font=("微软雅黑", 9),
+        tk.Label(header, text="7 款小游戏", font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=18)
 
         frame_main = tk.Frame(win, bg=Theme.BG_MAIN)
@@ -709,7 +710,7 @@ class AppStore:
         def btn(parent_, text, cmd, color=Theme.BTN_PRIMARY, width=16):
             """本地小按钮（app_store 里没有 HoverButton，这里自带悬停效果）"""
             b = tk.Button(parent_, text=text, command=cmd, bg=color, fg=Theme.TEXT,
-                          font=("微软雅黑", 10), relief=tk.FLAT, bd=0,
+                          font=(UI_FONT, 10), relief=tk.FLAT, bd=0,
                           cursor="hand2", activebackground=Theme.BG_HOVER,
                           activeforeground=Theme.TEXT, padx=6, pady=5, width=width)
             def on_enter(event=None):
@@ -747,7 +748,7 @@ class AppStore:
         # ================= 主菜单 =================
         def draw_menu():
             clear_frame()
-            tk.Label(frame_main, text="完整游戏", font=("微软雅黑", 10, "bold"),
+            tk.Label(frame_main, text="完整游戏", font=(UI_FONT, 10, "bold"),
                      bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack(anchor="w")
 
             grid = tk.Frame(frame_main, bg=Theme.BG_MAIN)
@@ -765,7 +766,7 @@ class AppStore:
             grid.columnconfigure(0, weight=1)
             grid.columnconfigure(1, weight=1)
 
-            tk.Label(frame_main, text="内置小游戏", font=("微软雅黑", 10, "bold"),
+            tk.Label(frame_main, text="内置小游戏", font=(UI_FONT, 10, "bold"),
                      bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack(anchor="w")
             inline = tk.Frame(frame_main, bg=Theme.BG_MAIN)
             inline.pack(fill=tk.X, pady=(4, 8))
@@ -778,7 +779,7 @@ class AppStore:
 
             tk.Label(frame_main,
                      text="点上面的按钮会另开一个游戏窗口，合集窗口可以留着当游戏入口。",
-                     font=("微软雅黑", 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+                     font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
                      wraplength=440, justify="left").pack(anchor="w", pady=(4, 0))
 
             btn(frame_main, "关闭窗口", lambda: win._on_close(), Theme.BTN_DANGER,
@@ -787,10 +788,10 @@ class AppStore:
         # ================= 石头剪刀布 =================
         def draw_rps():
             clear_frame()
-            tk.Label(frame_main, text="✊ 石头剪刀布", font=("微软雅黑", 14, "bold"),
+            tk.Label(frame_main, text="✊ 石头剪刀布", font=(UI_FONT, 14, "bold"),
                      bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=(6, 4))
             result_var = tk.StringVar(value="选一个出拳吧")
-            tk.Label(frame_main, textvariable=result_var, font=("微软雅黑", 11),
+            tk.Label(frame_main, textvariable=result_var, font=(UI_FONT, 11),
                      bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, wraplength=420,
                      justify="center").pack(pady=(0, 10))
 
@@ -820,14 +821,14 @@ class AppStore:
         def draw_guess():
             clear_frame()
             target = random.randint(1, 100)
-            tk.Label(frame_main, text="🔢 猜数字（1~100）", font=("微软雅黑", 14, "bold"),
+            tk.Label(frame_main, text="🔢 猜数字（1~100）", font=(UI_FONT, 14, "bold"),
                      bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=(6, 4))
             msg_var = tk.StringVar(value="输入一个数字，我告诉你大了还是小了")
-            tk.Label(frame_main, textvariable=msg_var, font=("微软雅黑", 11),
+            tk.Label(frame_main, textvariable=msg_var, font=(UI_FONT, 11),
                      bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, wraplength=420,
                      justify="center").pack(pady=(0, 10))
 
-            entry = tk.Entry(frame_main, font=("微软雅黑", 13), bg=Theme.BG_PANEL,
+            entry = tk.Entry(frame_main, font=(UI_FONT, 13), bg=Theme.BG_PANEL,
                              fg=Theme.TEXT, insertbackground=Theme.ACCENT,
                              relief=tk.FLAT, width=10, justify="center", bd=0)
             entry.pack(pady=6, ipady=4)
@@ -884,7 +885,7 @@ class AppStore:
         top = tk.Frame(win, bg=Theme.BG_PANEL)
         top.pack(fill=tk.X, padx=12, pady=10)
         moves_var = tk.StringVar(value="步数：0")
-        tk.Label(top, textvariable=moves_var, font=("微软雅黑", 12, "bold"),
+        tk.Label(top, textvariable=moves_var, font=(UI_FONT, 12, "bold"),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(side=tk.LEFT, padx=10)
 
         def reset_game():
@@ -900,7 +901,7 @@ class AppStore:
             for idx, btn in enumerate(buttons):
                 btn.config(text="❓", state=tk.NORMAL)
 
-        tk.Button(top, text="🔄重新开始", command=reset_game, font=("微软雅黑", 10),
+        tk.Button(top, text="🔄重新开始", command=reset_game, font=(UI_FONT, 10),
                   bg=Theme.BTN_PRIMARY, fg=Theme.TEXT, relief=tk.FLAT).pack(side=tk.RIGHT, padx=10)
 
         grid = tk.Frame(win, bg=Theme.BG_MAIN)
@@ -982,7 +983,7 @@ class AppStore:
                 (0, 4, 8), (2, 4, 6)]
 
         status_var = tk.StringVar(value="⚫ X 回合")
-        tk.Label(win, textvariable=status_var, font=("微软雅黑", 14, "bold"),
+        tk.Label(win, textvariable=status_var, font=(UI_FONT, 14, "bold"),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=12)
 
         grid = tk.Frame(win, bg=Theme.BG_MAIN)
@@ -1016,7 +1017,7 @@ class AppStore:
                 status_var.set("⚫ X 回合" if state["turn"] == "X" else "🔴 O 回合")
 
         for i in range(9):
-            btn = tk.Button(grid, text="", font=("微软雅黑", 22, "bold"),
+            btn = tk.Button(grid, text="", font=(UI_FONT, 22, "bold"),
                             width=3, height=1, bg=Theme.BG_CARD, fg=Theme.TEXT,
                             relief=tk.FLAT, cursor="hand2", bd=2,
                             command=lambda idx=i: on_click(idx))
@@ -1031,7 +1032,7 @@ class AppStore:
             state["over"] = False
             status_var.set("⚫ X 回合")
 
-        tk.Button(win, text="🔄 重新开始", command=restart, font=("微软雅黑", 10, "bold"),
+        tk.Button(win, text="🔄 重新开始", command=restart, font=(UI_FONT, 10, "bold"),
                   bg=Theme.BG_CARD, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
                   padx=16, pady=6).pack(pady=16)
     ###################################
@@ -1069,10 +1070,10 @@ class AppStore:
                                   fill="#FFD700", outline="#FF8C00", width=2,
                                   tags=("bird",))
         score_id = canvas.create_text(W // 2, 76, text="0", fill="#ffffff",
-                                      font=("微软雅黑", 28, "bold"), tags=("hud",))
+                                      font=(UI_FONT, 28, "bold"), tags=("hud",))
         canvas.create_text(W // 2, PLAY_H // 2 + 52,
                            text="按空格 / 点击开始", fill="#0b4f6c",
-                           font=("微软雅黑", 13, "bold"), tags=("hint", "hud"))
+                           font=(UI_FONT, 13, "bold"), tags=("hint", "hud"))
         canvas.flappy_state = state
 
         def setup_bird():
@@ -1108,15 +1109,15 @@ class AppStore:
             canvas.create_rectangle(52, 168, W - 52, 352, fill="#0b2b33",
                                     outline="#ffffff", width=2, tags=("overlay",))
             canvas.create_text(W // 2, 212, text="游戏结束", fill="#ffd700",
-                               font=("微软雅黑", 22, "bold"), tags=("overlay",))
+                               font=(UI_FONT, 22, "bold"), tags=("overlay",))
             canvas.create_text(W // 2, 254, text=reason, fill="#ffffff",
-                               font=("微软雅黑", 11), tags=("overlay",))
+                               font=(UI_FONT, 11), tags=("overlay",))
             canvas.create_text(W // 2, 288,
                                text=f"得分 {state['score']}    最高 {state['best']}",
-                               fill="#7fe7ff", font=("微软雅黑", 12, "bold"),
+                               fill="#7fe7ff", font=(UI_FONT, 12, "bold"),
                                tags=("overlay",))
             canvas.create_text(W // 2, 322, text="点击 / 空格 再来一局",
-                               fill="#ffffff", font=("微软雅黑", 11),
+                               fill="#ffffff", font=(UI_FONT, 11),
                                tags=("overlay",))
 
         def tick():
@@ -1187,7 +1188,7 @@ class AppStore:
             canvas.itemconfig(score_id, text="0")
             canvas.create_text(W // 2, PLAY_H // 2 + 52,
                                text="按空格 / 点击开始", fill="#0b4f6c",
-                               font=("微软雅黑", 13, "bold"), tags=("hint", "hud"))
+                               font=(UI_FONT, 13, "bold"), tags=("hint", "hud"))
             setup_bird()
 
         def press(event=None):
@@ -1275,7 +1276,7 @@ class AppStore:
 
     def _tool_button(self, parent, text, cmd, color=None, width=9):
         return tk.Button(parent, text=text, command=cmd,
-                         font=("微软雅黑", 10, "bold"),
+                         font=(UI_FONT, 10, "bold"),
                          bg=color or Theme.BG_CARD, fg=Theme.TEXT,
                          activebackground=Theme.BG_HOVER,
                          activeforeground=Theme.TEXT,
@@ -1293,7 +1294,7 @@ class AppStore:
         mode_var = tk.StringVar(value="🍅 专注中")
         time_var = tk.StringVar(value="25:00")
 
-        tk.Label(win, textvariable=mode_var, font=("微软雅黑", 12, "bold"),
+        tk.Label(win, textvariable=mode_var, font=(UI_FONT, 12, "bold"),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=(26, 4))
         tk.Label(win, textvariable=time_var, font=("Consolas", 40, "bold"),
                  bg=Theme.BG_MAIN, fg=Theme.GOLD).pack()
@@ -1306,7 +1307,7 @@ class AppStore:
 
         cfg_row = tk.Frame(win, bg=Theme.BG_MAIN)
         cfg_row.pack(pady=4)
-        tk.Label(cfg_row, text="专注", font=("微软雅黑", 9),
+        tk.Label(cfg_row, text="专注", font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
         w_spin = tk.Spinbox(cfg_row, from_=1, to=90, width=4,
                             font=("Consolas", 10), bg=Theme.BG_CARD,
@@ -1314,7 +1315,7 @@ class AppStore:
         w_spin.delete(0, "end")
         w_spin.insert(0, "25")
         w_spin.pack(side=tk.LEFT, padx=4)
-        tk.Label(cfg_row, text="分钟   休息", font=("微软雅黑", 9),
+        tk.Label(cfg_row, text="分钟   休息", font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
         r_spin = tk.Spinbox(cfg_row, from_=1, to=60, width=4,
                             font=("Consolas", 10), bg=Theme.BG_CARD,
@@ -1322,7 +1323,7 @@ class AppStore:
         r_spin.delete(0, "end")
         r_spin.insert(0, "5")
         r_spin.pack(side=tk.LEFT, padx=4)
-        tk.Label(cfg_row, text="分钟", font=("微软雅黑", 9),
+        tk.Label(cfg_row, text="分钟", font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
 
         btn_row = tk.Frame(win, bg=Theme.BG_MAIN)
@@ -1426,7 +1427,7 @@ class AppStore:
         self._tool_button(btn_row, "重置", reset, Theme.BTN_DEFAULT, 8).pack(side=tk.LEFT, padx=6)
 
         tipv = tk.StringVar(value="专注时段结束会自动切到休息")
-        tk.Label(win, textvariable=tipv, font=("微软雅黑", 9),
+        tk.Label(win, textvariable=tipv, font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(pady=(2, 0))
         redraw()
 
@@ -1451,7 +1452,7 @@ class AppStore:
 
         row_add = tk.Frame(win, bg=Theme.BG_MAIN)
         row_add.pack(fill=tk.X, padx=16, pady=(14, 8))
-        entry = tk.Entry(row_add, font=("微软雅黑", 11), bg=Theme.BG_CARD,
+        entry = tk.Entry(row_add, font=(UI_FONT, 11), bg=Theme.BG_CARD,
                          fg=Theme.TEXT, insertbackground=Theme.TEXT,
                          relief=tk.FLAT)
         entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=5)
@@ -1487,7 +1488,7 @@ class AppStore:
                 w.destroy()
             if not items:
                 tk.Label(inner, text="还没有待办，上面输入框加一条吧",
-                         font=("微软雅黑", 10), bg=Theme.BG_PANEL,
+                         font=(UI_FONT, 10), bg=Theme.BG_PANEL,
                          fg=Theme.TEXT_DIM).pack(pady=40)
             for idx, it in enumerate(items):
                 row = tk.Frame(inner, bg=Theme.BG_PANEL)
@@ -1501,7 +1502,7 @@ class AppStore:
 
                 cb = tk.Checkbutton(row, text=it["text"], variable=var,
                                     command=on_toggle,
-                                    font=("微软雅黑", 10),
+                                    font=(UI_FONT, 10),
                                     bg=Theme.BG_PANEL,
                                     fg=Theme.TEXT_DIM if it["done"] else Theme.TEXT,
                                     selectcolor=Theme.BG_CARD,
@@ -1517,7 +1518,7 @@ class AppStore:
                         render()
 
                 tk.Button(row, text="×", command=on_del,
-                          font=("微软雅黑", 10, "bold"),
+                          font=(UI_FONT, 10, "bold"),
                           bg=Theme.BG_PANEL, fg=Theme.ACCENT2,
                           activebackground=Theme.BG_HOVER,
                           activeforeground=Theme.TEXT,
@@ -1552,7 +1553,7 @@ class AppStore:
 
         foot = tk.Frame(win, bg=Theme.BG_MAIN)
         foot.pack(fill=tk.X, padx=16, pady=10)
-        tk.Label(foot, textvariable=cnt_var, font=("微软雅黑", 9),
+        tk.Label(foot, textvariable=cnt_var, font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
         self._tool_button(foot, "清空已完成", clear_done, Theme.BTN_DEFAULT, 10
                           ).pack(side=tk.RIGHT)
@@ -1570,7 +1571,7 @@ class AppStore:
         body = tk.Frame(win, bg=Theme.BG_PANEL)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=14)
         for i, f in enumerate(fields):
-            tk.Label(body, text=f, font=("微软雅黑", 9),
+            tk.Label(body, text=f, font=(UI_FONT, 9),
                      bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM,
                      width=12, anchor="w").grid(row=i, column=0, sticky="w",
                                                 padx=(12, 6), pady=5)
@@ -1658,18 +1659,18 @@ class AppStore:
         for i, (city, tz_name, off) in enumerate(self.WORLD_CITIES):
             card = tk.Frame(win, bg=Theme.BG_PANEL)
             card.pack(fill=tk.X, padx=16, pady=3)
-            tk.Label(card, text=city, font=("微软雅黑", 10),
+            tk.Label(card, text=city, font=(UI_FONT, 10),
                      bg=Theme.BG_PANEL, fg=Theme.TEXT, width=6,
                      anchor="w").pack(side=tk.LEFT, padx=(12, 0), pady=6)
             t_lbl = tk.Label(card, text="--:--:--", font=("Consolas", 15, "bold"),
                              bg=Theme.BG_PANEL, fg=Theme.ACCENT)
             t_lbl.pack(side=tk.LEFT, padx=8)
-            d_lbl = tk.Label(card, text="", font=("微软雅黑", 8),
+            d_lbl = tk.Label(card, text="", font=(UI_FONT, 8),
                              bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM)
             d_lbl.pack(side=tk.RIGHT, padx=12)
             rows.append((tz_name, off, t_lbl, d_lbl))
 
-        local = tk.Label(win, text="", font=("微软雅黑", 9),
+        local = tk.Label(win, text="", font=(UI_FONT, 9),
                          bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM)
         local.pack(pady=(6, 10))
 
@@ -1711,7 +1712,7 @@ class AppStore:
                 w.geometry(f"+{random.randint(100, 800)}+{random.randint(100, 600)}")
                 w.configure(bg="red")
                 w.attributes("-topmost", True)
-                tk.Label(w, text="⚠️ 您的系统已被入侵！", font=("微软雅黑", 12, "bold"),
+                tk.Label(w, text="⚠️ 您的系统已被入侵！", font=(UI_FONT, 12, "bold"),
                          bg="red", fg="white").pack(pady=20)
                 tk.Label(w, text=f"错误代码: 0x{i}F8A2", font=("Consolas", 10),
                          bg="red", fg="yellow").pack()
@@ -1732,11 +1733,11 @@ class AppStore:
         bsod_text = ("您的电脑遇到问题，需要重新启动。\n"
                      "我们只收集某些错误信息...\n\n"
                      "CRITICAL_PROCESS_DIED\n极恶病毒: v6.6.6")
-        tk.Label(bsod, text=bsod_text, font=("微软雅黑", 18),
+        tk.Label(bsod, text=bsod_text, font=(UI_FONT, 18),
                  bg="#0000aa", fg="white", justify="left").pack(anchor="w", padx=100, pady=20)
 
         progress_var = tk.StringVar(value="0% 完成")
-        tk.Label(bsod, textvariable=progress_var, font=("微软雅黑", 18),
+        tk.Label(bsod, textvariable=progress_var, font=(UI_FONT, 18),
                  bg="#0000aa", fg="white").pack(anchor="w", padx=100)
 
         def close_bsod():

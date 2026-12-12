@@ -8,6 +8,7 @@
 import math
 import random
 import tkinter as tk
+from minios_ui import UI_FONT
 from tkinter import messagebox
 
 
@@ -1046,7 +1047,7 @@ def draw_bed(cv, game):
 
     _bar(cv, bx0, by1 + 10, bx1, by1 + 18, game.bed_hp / game.bed_max, "#2ecc71")
     cv.create_text(BED_X, by1 + 30, text=f"床 Lv{game.bed_lv}",
-                   font=("微软雅黑", 9, "bold"), fill="#8fd6a8")
+                   font=(UI_FONT, 9, "bold"), fill="#8fd6a8")
 
 
 def draw_door(cv, game):
@@ -1130,7 +1131,7 @@ def draw_door(cv, game):
         cv.create_rectangle(DOOR_X - 28, dy0 - 30, DOOR_X + 28, dy0 - 24,
                             outline="#5a4a2a", width=1)
         cv.create_text(DOOR_X, dy0 - 40, text=f"门 Lv{lv}  {int(game.door_hp)}",
-                       font=("微软雅黑", 8, "bold"), fill="#e8b74a")
+                       font=(UI_FONT, 8, "bold"), fill="#e8b74a")
     else:
         # 门框残骸：木板被撞断，边缘全是毛刺
         cv.create_polygon([DOOR_X - 22, dy0 - 8, DOOR_X + 20, dy0 - 10,
@@ -1153,7 +1154,7 @@ def draw_door(cv, game):
                            DOOR_X - 44 + 18 * t, dy1 + 2 - 60 * t,
                            fill="#6d4520", width=1)
         cv.create_text(DOOR_X, dy0 - 40, text="门 已 破",
-                       font=("微软雅黑", 8, "bold"), fill="#e94560")
+                       font=(UI_FONT, 8, "bold"), fill="#e94560")
 
 
 def draw_furn(cv, game):
@@ -1262,7 +1263,7 @@ def draw_furn(cv, game):
             nm, mc = MINE_TIERS[min(b["lv"], MINE_MAX_LV) - 1]
             cv.create_text(sx, sy + r + 11,
                            text=f"{nm} {game.mine_income(b['lv']):.1f}/s",
-                           font=("微软雅黑", 7, "bold"), fill=mc)
+                           font=(UI_FONT, 7, "bold"), fill=mc)
         else:
             cv.create_text(sx, sy + r + 12, text=f"{b['lv']}",
                            font=("Consolas", 8, "bold"), fill=C["dim"])
@@ -1316,7 +1317,7 @@ def draw_boss(cv, game):
                             cy + 11, fill="#cf3350", width=0)
     cv.create_text(cx, cy, text=f"{spec['name']}  Lv{gh['lv']}   "
                                 f"{int(max(0, gh['hp']))}/{int(gh['max'])}",
-                   font=("微软雅黑", 9, "bold"), fill="#ffffff")
+                   font=(UI_FONT, 9, "bold"), fill="#ffffff")
 
 
 def draw_bullets(cv, game):
@@ -1460,9 +1461,9 @@ def draw_banner(cv, ui):
                         fill="#141a2b", outline=edge, width=2)
     cv.create_line(cx - 176, cy - 22, cx + 176, cy - 22, fill=edge, width=1)
     cv.create_text(cx, cy - 2, text=b["title"],
-                   font=("微软雅黑", 22, "bold"), fill="#ffffff")
+                   font=(UI_FONT, 22, "bold"), fill="#ffffff")
     cv.create_text(cx, cy + 24, text=b["sub"],
-                   font=("微软雅黑", 9), fill="#9fb0cc")
+                   font=(UI_FONT, 9), fill="#9fb0cc")
 
 
 def draw_over(cv, game):
@@ -1471,12 +1472,12 @@ def draw_over(cv, game):
     cv.create_rectangle(0, 0, ROOM_W, ROOM_H, fill="#000000",
                         stipple="gray50", width=0)
     cv.create_text(ROOM_W // 2, ROOM_H // 2 - 30, text="宿 舍 沦 陷",
-                   font=("微软雅黑", 26, "bold"), fill=C["ghost"])
+                   font=(UI_FONT, 26, "bold"), fill=C["ghost"])
     cv.create_text(ROOM_W // 2, ROOM_H // 2 + 10,
                    text=f"守住 {game.night} 夜 · 击杀 {game.kills} 只",
-                   font=("微软雅黑", 12), fill=C["text"])
+                   font=(UI_FONT, 12), fill=C["text"])
     cv.create_text(ROOM_W // 2, ROOM_H // 2 + 40, text="点右侧「重新开始」再来一局",
-                   font=("微软雅黑", 10), fill=C["dim"])
+                   font=(UI_FONT, 10), fill=C["dim"])
 
 
 def draw_pickups(cv, game):
@@ -1495,7 +1496,7 @@ def draw_pickups(cv, game):
         cv.create_rectangle(x - 3, y - 10, x + 3, y + 15, fill="#ffd24a", width=0)
         cv.create_oval(x - 7, y - 18, x, y - 10, fill="#ffd24a", width=0)
         cv.create_oval(x, y - 18, x + 7, y - 10, fill="#ffd24a", width=0)
-        cv.create_text(x, y + 28, text="好运盲盒", font=("微软雅黑", 8, "bold"),
+        cv.create_text(x, y + 28, text="好运盲盒", font=(UI_FONT, 8, "bold"),
                        fill="#ffd24a")
 
 
@@ -1528,11 +1529,11 @@ def draw_neighbors(cv, game, width):
                             fill="#131a2c" if alive else "#181220",
                             outline=room["color"] if alive else "#342438", width=1)
         cv.create_text(x0 + 8, 12, anchor="w", text=room["name"],
-                       font=("微软雅黑", 9, "bold"),
+                       font=(UI_FONT, 9, "bold"),
                        fill=room["color"] if alive else "#5c4c5c")
         cv.create_text(x0 + cw - 8, 12, anchor="e",
                        text=f"门Lv{room['door_lv']} · 床Lv{room['bed_lv']}",
-                       font=("微软雅黑", 8),
+                       font=(UI_FONT, 8),
                        fill="#7a5a6a" if not alive else C["dim"])
         dm = max(1.0, DormGame.ai_door_max(room))
         bm = max(1.0, DormGame.ai_bed_max(room))
@@ -1541,19 +1542,19 @@ def draw_neighbors(cv, game, width):
         _bar(cv, x0 + cw * 0.53, 22, x0 + cw - 8, 30,
              room["bed_hp"] / bm, "#2ecc71")
         cv.create_text(x0 + 8, 37, anchor="w", text="门",
-                       font=("微软雅黑", 7), fill="#c08a4a")
+                       font=(UI_FONT, 7), fill="#c08a4a")
         cv.create_text(x0 + cw * 0.53, 37, anchor="w", text="床",
-                       font=("微软雅黑", 7), fill="#4aa878")
+                       font=(UI_FONT, 7), fill="#4aa878")
         bars = "▮" * len(room["guns"]) if room["guns"] else "—"
         cv.create_text(x0 + 8, 54, anchor="w",
                        text=f"炮台 {len(room['guns'])} {bars}",
                        font=("Consolas", 8), fill="#8fb8ff")
         if alive:
             cv.create_text(x0 + cw - 30, 54, anchor="e", text=room["msg"][:8],
-                           font=("微软雅黑", 8), fill=C["dim"])
+                           font=(UI_FONT, 8), fill=C["dim"])
         else:
             cv.create_text(x0 + cw / 2, 56, text="已 淘 汰",
-                           font=("微软雅黑", 10, "bold"), fill="#6a4a5a")
+                           font=(UI_FONT, 10, "bold"), fill="#6a4a5a")
         # 有鬼在这家砸门：红边抖一下 + 鬼影 + 鬼的血条
         here = [gh for gh in game.ghosts if gh.get("room", 0) == i + 1]
         if alive and here:
@@ -1593,7 +1594,7 @@ def open_dorm(main_app):
     head.pack_propagate(False)
     tk.Label(head, text="🏚", font=("Segoe UI Emoji", 15), bg=C["panel"],
              fg=C["ghost"]).pack(side=tk.LEFT, padx=(14, 6))
-    tk.Label(head, text=APP_TITLE, font=("微软雅黑", 14, "bold"),
+    tk.Label(head, text=APP_TITLE, font=(UI_FONT, 14, "bold"),
              bg=C["panel"], fg=C["text"]).pack(side=tk.LEFT)
     hud = tk.StringVar()
     tk.Label(head, textvariable=hud, font=("Consolas", 10, "bold"),
@@ -1605,7 +1606,7 @@ def open_dorm(main_app):
     foot.pack(fill=tk.X, side=tk.BOTTOM)
     foot.pack_propagate(False)
     tk.Label(foot, text="左键摆/升级 · 右键拆 · ⛏矿场自己建、躺着产金 · 🎁盲盒白送 · 👥鬼也会砸邻居的门 · ⚡闪电靠游戏机",
-             font=("微软雅黑", 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
+             font=(UI_FONT, 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
 
     # ---------- 邻居条：三张小卡，谁家挨打了直接看得见 ----------
     nbor = tk.Frame(win, bg=C["bg"])
@@ -1622,7 +1623,7 @@ def open_dorm(main_app):
     side.pack_propagate(False)
 
     msg_var = tk.StringVar(value=game.msg)
-    tk.Label(side, textvariable=msg_var, font=("微软雅黑", 9), bg=C["panel"],
+    tk.Label(side, textvariable=msg_var, font=(UI_FONT, 9), bg=C["panel"],
              fg=C["dim"], wraplength=205, justify="left").pack(
         anchor="w", padx=12, pady=(6, 4))
 
@@ -1630,7 +1631,7 @@ def open_dorm(main_app):
     def make_btn(text, cmd, color=C["card"]):
         b = tk.Button(side, text=text, command=cmd, bg=color, fg=C["text"],
                       activebackground=C["hover"], activeforeground=C["text"],
-                      relief="flat", bd=0, font=("微软雅黑", 10), cursor="hand2",
+                      relief="flat", bd=0, font=(UI_FONT, 10), cursor="hand2",
                       anchor="w", padx=10, pady=3)
         b.pack(fill=tk.X, padx=12, pady=1)
         return b
@@ -1649,7 +1650,7 @@ def open_dorm(main_app):
         b = tk.Button(side, text=f"{BUILD_ICON[k]} {FURN[k]['name']} {FURN[k]['cost']}",
                       command=lambda kk=k: pick(kk), bg=C["card"], fg=C["text"],
                       activebackground=C["hover"], activeforeground=C["text"],
-                      relief="flat", bd=0, font=("微软雅黑", 9), cursor="hand2",
+                      relief="flat", bd=0, font=(UI_FONT, 9), cursor="hand2",
                       anchor="w", padx=10, pady=2)
         b.pack(fill=tk.X, padx=12, pady=0)
         return b
@@ -1667,7 +1668,7 @@ def open_dorm(main_app):
     tk.Button(side, textvariable=sleep_var, command=do_sleep,
               bg="#1b6b46", fg=C["text"], activebackground="#27a862",
               activeforeground=C["text"], relief="flat", bd=0,
-              font=("微软雅黑", 10), cursor="hand2", anchor="w",
+              font=(UI_FONT, 10), cursor="hand2", anchor="w",
               padx=10, pady=4).pack(fill=tk.X, padx=12, pady=(6, 2))
 
     door_btn_text = tk.StringVar()
@@ -1677,7 +1678,7 @@ def open_dorm(main_app):
         b = tk.Button(side, textvariable=door_btn_text, command=do_door,
                       bg=C["card"], fg=C["text"], activebackground=C["hover"],
                       activeforeground=C["text"], relief="flat", bd=0,
-                      font=("微软雅黑", 10), cursor="hand2", anchor="w",
+                      font=(UI_FONT, 10), cursor="hand2", anchor="w",
                       padx=10, pady=2)
         b.pack(fill=tk.X, padx=12, pady=0)
 
@@ -1685,7 +1686,7 @@ def open_dorm(main_app):
         b = tk.Button(side, textvariable=bed_btn_text, command=do_bed,
                       bg=C["card"], fg=C["text"], activebackground=C["hover"],
                       activeforeground=C["text"], relief="flat", bd=0,
-                      font=("微软雅黑", 10), cursor="hand2", anchor="w",
+                      font=(UI_FONT, 10), cursor="hand2", anchor="w",
                       padx=10, pady=2)
         b.pack(fill=tk.X, padx=12, pady=0)
 
@@ -2057,9 +2058,9 @@ class PlantVsZombieGame:
 
         left = tk.Frame(top, bg=Theme.BG_PANEL)
         left.pack(side=tk.LEFT, padx=(14, 4), pady=8)
-        tk.Label(left, textvariable=self.sun_var, font=("微软雅黑", 15, "bold"),
+        tk.Label(left, textvariable=self.sun_var, font=(UI_FONT, 15, "bold"),
                  bg=Theme.BG_PANEL, fg=Theme.GOLD).pack(anchor="w")
-        tk.Label(left, textvariable=self.info_var, font=("微软雅黑", 9),
+        tk.Label(left, textvariable=self.info_var, font=(UI_FONT, 9),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w")
 
         self.card_row = tk.Frame(top, bg=Theme.BG_PANEL)
@@ -2073,9 +2074,9 @@ class PlantVsZombieGame:
         bar = tk.Frame(self.win, bg=Theme.BG_CARD, height=26)
         bar.pack(fill=tk.X)
         bar.pack_propagate(False)
-        tk.Label(bar, textvariable=self.status_var, font=("微软雅黑", 9),
+        tk.Label(bar, textvariable=self.status_var, font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=12)
-        tk.Label(bar, text="拖动卡片到草坪种植 · 点阳光收集", font=("微软雅黑", 9),
+        tk.Label(bar, text="拖动卡片到草坪种植 · 点阳光收集", font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=12)
 
     def _unlocked_plants(self):
@@ -2113,11 +2114,11 @@ class PlantVsZombieGame:
         icon = tk.Label(card, text="🔒" if locked else info["icon"],
                         font=("Segoe UI Emoji", 15), bg=bg, fg=fg, cursor=tip)
         icon.pack(pady=(4, 0))
-        name = tk.Label(card, text=info["name"], font=("微软雅黑", 7),
+        name = tk.Label(card, text=info["name"], font=(UI_FONT, 7),
                         bg=bg, fg=fg, cursor=tip)
         name.pack()
         price = tk.Label(card, text="未解锁" if locked else f"{info['cost']}☀️",
-                         font=("微软雅黑", 7), bg=bg,
+                         font=(UI_FONT, 7), bg=bg,
                          fg=fg if locked else Theme.GOLD, cursor=tip)
         price.pack(pady=(0, 4))
 

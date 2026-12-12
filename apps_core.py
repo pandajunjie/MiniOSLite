@@ -13,6 +13,7 @@ import shutil
 import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, scrolledtext, colorchooser, filedialog
+from minios_ui import UI_FONT
 from minios_ui import Theme, HoverButton, fit_window, draw_round_rect, shade
 import math
 from tkinter import messagebox, scrolledtext
@@ -98,7 +99,7 @@ class AppMixin:
         win.configure(bg=Theme.BG_MAIN)
         win._modified = False
 
-        text = scrolledtext.ScrolledText(win, font=("微软雅黑", 11),
+        text = scrolledtext.ScrolledText(win, font=(UI_FONT, 11),
                                           bg=Theme.BG_PANEL, fg=Theme.TEXT,
                                           insertbackground=Theme.ACCENT,
                                           relief=tk.FLAT, bd=0,
@@ -150,7 +151,7 @@ class AppMixin:
         bar.pack(fill=tk.X, padx=10, pady=(0, 10))
         HoverButton(bar, "📂 打开", open_doc, Theme.BTN_PRIMARY).pack(side=tk.LEFT, padx=3)
         HoverButton(bar, "💾 保存", save, Theme.BTN_SUCCESS).pack(side=tk.LEFT, padx=3)
-        tk.Label(bar, textvariable=title_var, bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, font=("微软雅黑", 9)).pack(side=tk.RIGHT, padx=10)
+        tk.Label(bar, textvariable=title_var, bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, font=(UI_FONT, 9)).pack(side=tk.RIGHT, padx=10)
 
         def on_close():
             if win._modified:
@@ -228,10 +229,10 @@ class AppMixin:
 
         input_frame = tk.Frame(win, bg=Theme.BG_MAIN)
         input_frame.pack()
-        m_in = tk.Entry(input_frame, font=("微软雅黑", 14), width=8, justify="center", bg=Theme.BG_PANEL, fg=Theme.TEXT, insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
+        m_in = tk.Entry(input_frame, font=(UI_FONT, 14), width=8, justify="center", bg=Theme.BG_PANEL, fg=Theme.TEXT, insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
         m_in.insert(0, "1")
         m_in.pack(side=tk.LEFT, ipady=5, padx=5)
-        tk.Label(input_frame, text="分钟", font=("微软雅黑", 12), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
+        tk.Label(input_frame, text="分钟", font=(UI_FONT, 12), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
 
         task_id = [None]
         running = [True]
@@ -419,12 +420,12 @@ class AppMixin:
         frame.pack(pady=15)
 
         for i, (label, var, color) in enumerate([("R", r_var, "#e74c3c"), ("G", g_var, "#2ecc71"), ("B", b_var, "#3498db")]):
-            tk.Label(frame, text=label, bg=Theme.BG_MAIN, fg=color, font=("微软雅黑", 14, "bold"), width=2).grid(row=i, column=0, padx=5, pady=8)
+            tk.Label(frame, text=label, bg=Theme.BG_MAIN, fg=color, font=(UI_FONT, 14, "bold"), width=2).grid(row=i, column=0, padx=5, pady=8)
             scale = tk.Scale(frame, from_=0, to=255, orient=tk.HORIZONTAL, variable=var, length=280, bg=Theme.BG_MAIN, fg=Theme.TEXT, troughcolor=Theme.BG_PANEL, highlightthickness=0, command=update_color)
             scale.grid(row=i, column=1, padx=5)
             tk.Label(frame, textvariable=var, bg=Theme.BG_MAIN, fg=Theme.TEXT, width=4, font=("Consolas", 11)).grid(row=i, column=2)
 
-        tk.Label(win, text="快捷颜色：", bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, font=("微软雅黑", 10)).pack()
+        tk.Label(win, text="快捷颜色：", bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, font=(UI_FONT, 10)).pack()
 
         presets = ["#FF0000", "#FF8800", "#FFFF00", "#00FF00", "#00FFFF", "#0000FF", "#8800FF", "#FF00FF", "#FFFFFF", "#000000"]
         def set_preset(color):
@@ -449,7 +450,7 @@ class AppMixin:
         time_text = tk.StringVar(value="00:00:00")
         date_text = tk.StringVar(value="2000-01-01")
 
-        tk.Label(win, textvariable=date_text, font=("微软雅黑", 14), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(pady=25)
+        tk.Label(win, textvariable=date_text, font=(UI_FONT, 14), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(pady=25)
         tk.Label(win, textvariable=time_text, font=("Consolas", 48, "bold"), bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack()
 
         task_id = [None]
@@ -477,12 +478,12 @@ class AppMixin:
         win.geometry("450x400")
         win.configure(bg=Theme.BG_MAIN)
 
-        tk.Label(win, text="📝 名单（每行一个）", font=("微软雅黑", 11), bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=(15, 5))
-        text_box = scrolledtext.ScrolledText(win, height=10, bg=Theme.BG_PANEL, fg=Theme.TEXT, font=("微软雅黑", 10), relief=tk.FLAT, bd=0)
+        tk.Label(win, text="📝 名单（每行一个）", font=(UI_FONT, 11), bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=(15, 5))
+        text_box = scrolledtext.ScrolledText(win, height=10, bg=Theme.BG_PANEL, fg=Theme.TEXT, font=(UI_FONT, 10), relief=tk.FLAT, bd=0)
         text_box.pack(padx=15, fill=tk.BOTH, expand=True)
 
         result_var = tk.StringVar(value="✨ 等待抽签")
-        tk.Label(win, textvariable=result_var, font=("微软雅黑", 16, "bold"), bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack(pady=15)
+        tk.Label(win, textvariable=result_var, font=(UI_FONT, 16, "bold"), bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack(pady=15)
 
         def draw():
             names = [n.strip() for n in text_box.get("1.0", tk.END).splitlines() if n.strip()]
@@ -501,12 +502,12 @@ class AppMixin:
 
         state = {"target": random.randint(1, 100), "tries": 0}
 
-        tk.Label(win, text="🔢 猜数字（1~100）", font=("微软雅黑", 14, "bold"), bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack(pady=20)
+        tk.Label(win, text="🔢 猜数字（1~100）", font=(UI_FONT, 14, "bold"), bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack(pady=20)
         msg = tk.StringVar(value="请输入你猜的数字")
-        tk.Label(win, textvariable=msg, font=("微软雅黑", 12), bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=10)
+        tk.Label(win, textvariable=msg, font=(UI_FONT, 12), bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(pady=10)
 
         var = tk.StringVar()
-        entry = tk.Entry(win, textvariable=var, font=("微软雅黑", 14), width=10, justify="center", bg=Theme.BG_PANEL, fg=Theme.TEXT, insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
+        entry = tk.Entry(win, textvariable=var, font=(UI_FONT, 14), width=10, justify="center", bg=Theme.BG_PANEL, fg=Theme.TEXT, insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
         entry.pack(pady=5, ipady=5)
         entry.focus_force()
 
@@ -538,9 +539,9 @@ class AppMixin:
         state = {"snake": [(100, 100), (80, 100)], "food": [random.randrange(0, GRID) * size, random.randrange(0, GRID) * size], "dx": size, "dy": 0, "score": 0, "running": True, "task_id": None}
 
         score_var = tk.StringVar(value="分数：0")
-        tk.Label(win, textvariable=score_var, bg=Theme.BG_MAIN, fg=Theme.TEXT, font=("微软雅黑", 12)).pack()
+        tk.Label(win, textvariable=score_var, bg=Theme.BG_MAIN, fg=Theme.TEXT, font=(UI_FONT, 12)).pack()
         hint_var = tk.StringVar(value="⌨ 方向键控制 · 空格暂停")
-        tk.Label(win, textvariable=hint_var, bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, font=("微软雅黑", 9)).pack(pady=2)
+        tk.Label(win, textvariable=hint_var, bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, font=(UI_FONT, 9)).pack(pady=2)
 
         ctrl = tk.Frame(win, bg=Theme.BG_MAIN)
         ctrl.pack(pady=6)
@@ -658,7 +659,7 @@ class AppMixin:
         info_frame.pack(pady=6)
 
         tip = tk.StringVar(value="⚫ 黑棋落子")
-        tip_label = tk.Label(info_frame, textvariable=tip, font=("微软雅黑", 15, "bold"), bg=Theme.BG_MAIN, fg=Theme.TEXT)
+        tip_label = tk.Label(info_frame, textvariable=tip, font=(UI_FONT, 15, "bold"), bg=Theme.BG_MAIN, fg=Theme.TEXT)
         tip_label.pack()
 
         def restart():
@@ -718,13 +719,13 @@ class AppMixin:
                 state["game_over"] = True
                 winner_name = "黑棋" if player == 1 else "白棋"
                 tip.set(f"🎉 {winner_name} 五子连珠，获胜！")
-                tip_label.config(fg=Theme.GOLD, font=("微软雅黑", 16, "bold"))
+                tip_label.config(fg=Theme.GOLD, font=(UI_FONT, 16, "bold"))
                 for (r, c) in win_line:
                     hx, hy = margin + c * cell, margin + r * cell
                     canvas.create_oval(hx - radius - 4, hy - radius - 4, hx + radius + 4, hy + radius + 4, outline=Theme.GOLD, width=3)
                 center = canvas_size // 2
-                canvas.create_text(center, center - 40, text=f"🎉 {winner_name} 获胜！", font=("微软雅黑", 34, "bold"), fill=Theme.GOLD)
-                canvas.create_text(center, center + 15, text="点击「重新开始」再战", font=("微软雅黑", 14), fill="#333333")
+                canvas.create_text(center, center - 40, text=f"🎉 {winner_name} 获胜！", font=(UI_FONT, 34, "bold"), fill=Theme.GOLD)
+                canvas.create_text(center, center + 15, text="点击「重新开始」再战", font=(UI_FONT, 14), fill="#333333")
                 win.after(200, lambda: messagebox.showinfo("🎉 游戏结束", f"{winner_name} 五子连珠，获胜！", parent=win))
                 return
 
@@ -866,7 +867,7 @@ class AppMixin:
         title = tk.Frame(win, bg=Theme.BG_CARD, height=40)
         title.pack(fill=tk.X)
         title.pack_propagate(False)
-        tk.Label(title, text="📁 文件管理器（虚拟磁盘）", font=("微软雅黑", 12, "bold"),
+        tk.Label(title, text="📁 文件管理器（虚拟磁盘）", font=(UI_FONT, 12, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=15, pady=10)
 
         main = tk.Frame(win, bg=Theme.BG_MAIN)
@@ -874,7 +875,7 @@ class AppMixin:
 
         left = tk.Frame(main, bg=Theme.BG_PANEL)
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        listbox = tk.Listbox(left, font=("微软雅黑", 11), bg=Theme.BG_PANEL,
+        listbox = tk.Listbox(left, font=(UI_FONT, 11), bg=Theme.BG_PANEL,
                              fg=Theme.TEXT, selectbackground=Theme.BG_HOVER,
                              selectforeground=Theme.TEXT, relief=tk.FLAT, bd=0,
                              highlightthickness=0)
@@ -1003,12 +1004,12 @@ class AppMixin:
         header = tk.Frame(win, bg=Theme.BG_CARD, height=50)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="📊 任务管理器", font=("微软雅黑", 12, "bold"),
+        tk.Label(header, text="📊 任务管理器", font=(UI_FONT, 12, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.ACCENT).pack(side=tk.LEFT, padx=15)
-        tk.Label(header, text="性能 · 进程", font=("微软雅黑", 8),
+        tk.Label(header, text="性能 · 进程", font=(UI_FONT, 8),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.LEFT, pady=(4, 0))
         count_var = tk.StringVar(value="窗口 -- 个")
-        tk.Label(header, textvariable=count_var, font=("微软雅黑", 9),
+        tk.Label(header, textvariable=count_var, font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=15)
 
         # ---------------- 性能面板 ----------------
@@ -1035,11 +1036,11 @@ class AppMixin:
                                 fill=CARD_BG, outline=shade(CARD_BG, 16))
                 draw_round_rect(c, 15, 15, 19, 45, 2, fill=color)      # 左侧色条
                 c.create_text(29, 20, text=title, anchor="w",
-                              fill=Theme.TEXT_DIM, font=("微软雅黑", 9))
+                              fill=Theme.TEXT_DIM, font=(UI_FONT, 9))
                 c.create_text(27, 32, text=st["v"], anchor="nw",
-                              fill=color, font=("微软雅黑", 16, "bold"))
+                              fill=color, font=(UI_FONT, 16, "bold"))
                 c.create_text(27, 62, text=st["sub"], anchor="nw",
-                              fill=Theme.TEXT_DIM, font=("微软雅黑", 8))
+                              fill=Theme.TEXT_DIM, font=(UI_FONT, 8))
                 bx1, bx2, by = 27, w - 16, h - 12                  # 底部细进度条
                 draw_round_rect(c, bx1, by, bx2, by + 5, 2, fill=shade(CARD_BG, -18))
                 fw = (bx2 - bx1) * max(0.0, min(100.0, st["pct"])) / 100.0
@@ -1081,7 +1082,7 @@ class AppMixin:
                 y = bottom - (bottom - top) * pct / 100.0
                 chart.create_line(gx1, y, gx2, y, fill=shade(CARD_BG, -12), dash=(2, 4))
                 chart.create_text(gx1 - 10, y, text=str(pct), anchor="e",
-                                  fill=Theme.TEXT_DIM, font=("微软雅黑", 7))
+                                  fill=Theme.TEXT_DIM, font=(UI_FONT, 7))
             chart.create_line(gx1, bottom, gx2, bottom, fill=shade(CARD_BG, -20))
 
             span = gx2 - gx1
@@ -1107,11 +1108,11 @@ class AppMixin:
 
             # 底部图例
             chart.create_text(gx1, h_ - 8, text="● CPU", anchor="w",
-                              fill=Theme.ACCENT, font=("微软雅黑", 8))
+                              fill=Theme.ACCENT, font=(UI_FONT, 8))
             chart.create_text(gx1 + 56, h_ - 8, text="● 内存", anchor="w",
-                              fill="#9b59b6", font=("微软雅黑", 8))
+                              fill="#9b59b6", font=(UI_FONT, 8))
             chart.create_text(gx2, h_ - 8, text="最近 60 秒 · 每秒采样", anchor="e",
-                              fill=Theme.TEXT_DIM, font=("微软雅黑", 8))
+                              fill=Theme.TEXT_DIM, font=(UI_FONT, 8))
 
         def tick():
             try:
@@ -1147,9 +1148,9 @@ class AppMixin:
         # ---------------- 窗口列表 ----------------
         list_head = tk.Frame(win, bg=Theme.BG_MAIN)
         list_head.pack(fill=tk.X, padx=14, pady=(10, 0))
-        tk.Label(list_head, text="运行中的窗口", font=("微软雅黑", 9, "bold"),
+        tk.Label(list_head, text="运行中的窗口", font=(UI_FONT, 9, "bold"),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
-        tk.Label(list_head, text="双击可直接结束", font=("微软雅黑", 8),
+        tk.Label(list_head, text="双击可直接结束", font=(UI_FONT, 8),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT)
 
         list_frame = tk.Frame(win, bg=Theme.BG_PANEL)
@@ -1226,7 +1227,7 @@ class AppMixin:
         HoverButton(bottom, "🛑 结束进程", kill_process, Theme.BTN_DANGER).pack(side=tk.LEFT, padx=4)
 
         status = tk.StringVar(value="选中一个窗口，点「结束进程」把它关掉")
-        tk.Label(win, textvariable=status, font=("微软雅黑", 9), bg=Theme.BG_MAIN,
+        tk.Label(win, textvariable=status, font=(UI_FONT, 9), bg=Theme.BG_MAIN,
                  fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, padx=14, pady=(0, 4))
 
         tree.bind("<Double-Button-1>", lambda e: kill_process())
@@ -1318,7 +1319,7 @@ class PyEditorMixin:
         bar.pack(fill=tk.X)
         bar.pack_propagate(False)
 
-        tk.Label(bar, text="💻 Python 编辑器", font=("微软雅黑", 14, "bold"),
+        tk.Label(bar, text="💻 Python 编辑器", font=(UI_FONT, 14, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=(16, 14))
 
         def btn(text, color, cmd, width=7):
@@ -1334,7 +1335,7 @@ class PyEditorMixin:
         btn("另存为", Theme.BTN_DEFAULT, lambda: save_as(), 6)
         btn("打开", Theme.BTN_DEFAULT, lambda: open_dialog(), 5)
 
-        ui["title_lbl"] = tk.Label(bar, text="未命名.py（未保存）", font=("微软雅黑", 9),
+        ui["title_lbl"] = tk.Label(bar, text="未命名.py（未保存）", font=(UI_FONT, 9),
                                    bg=Theme.BG_CARD, fg=Theme.TEXT_DIM, anchor="e")
         ui["title_lbl"].pack(side=tk.RIGHT, padx=(6, 16))
 
@@ -1348,7 +1349,7 @@ class PyEditorMixin:
 
         lh = tk.Frame(left, bg=Theme.BG_PANEL)
         lh.pack(fill=tk.X, padx=10, pady=(8, 4))
-        tk.Label(lh, text="项目文件", font=("微软雅黑", 9, "bold"),
+        tk.Label(lh, text="项目文件", font=(UI_FONT, 9, "bold"),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
         HoverButton(lh, text="⟳", color=Theme.BTN_DEFAULT, width=2,
                     command=lambda: refresh_list()).pack(side=tk.RIGHT)
@@ -1395,7 +1396,7 @@ class PyEditorMixin:
         # 输出区
         out_head = tk.Frame(right, bg=Theme.BG_MAIN)
         out_head.pack(fill=tk.X, pady=(6, 2))
-        tk.Label(out_head, text="▤ 运行输出", font=("微软雅黑", 9, "bold"),
+        tk.Label(out_head, text="▤ 运行输出", font=(UI_FONT, 9, "bold"),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
         HoverButton(out_head, text="清空", color=Theme.BTN_DEFAULT, width=4,
                     command=lambda: clear_output()).pack(side=tk.RIGHT)
@@ -1416,7 +1417,7 @@ class PyEditorMixin:
         status = tk.Frame(win, bg=Theme.BG_CARD, height=26)
         status.pack(fill=tk.X, side=tk.BOTTOM)
         status.pack_propagate(False)
-        ui["status"] = tk.Label(status, text="就绪", font=("微软雅黑", 9),
+        ui["status"] = tk.Label(status, text="就绪", font=(UI_FONT, 9),
                                bg=Theme.BG_CARD, fg=Theme.TEXT_DIM, anchor="w")
         ui["status"].pack(side=tk.LEFT, padx=12)
         ui["pos"] = tk.Label(status, text="行 1，列 1", font=("Consolas", 9),
@@ -2032,9 +2033,9 @@ class DefenderMixin:
         header = tk.Frame(win, bg=Theme.BG_CARD, height=56)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="🛡️ MiniOS Defender", font=("微软雅黑", 15, "bold"),
+        tk.Label(header, text="🛡️ MiniOS Defender", font=(UI_FONT, 15, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=18, pady=12)
-        state_lbl = tk.Label(header, text="", font=("微软雅黑", 9),
+        state_lbl = tk.Label(header, text="", font=(UI_FONT, 9),
                              bg=Theme.BG_CARD, fg=Theme.TEXT_DIM)
         state_lbl.pack(side=tk.RIGHT, padx=18)
 
@@ -2044,7 +2045,7 @@ class DefenderMixin:
         stat = tk.Frame(body, bg=Theme.BG_PANEL)
         stat.pack(fill=tk.X)
         tk.Label(stat, text="运行 Python 代码前的静态检查：只读代码，不执行、不改文件。",
-                 font=("微软雅黑", 9), bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM,
+                 font=(UI_FONT, 9), bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM,
                  anchor="w", justify="left").pack(fill=tk.X, padx=12, pady=(8, 2))
 
         btn_row = tk.Frame(stat, bg=Theme.BG_PANEL)
@@ -2131,7 +2132,7 @@ class DefenderMixin:
 
         out_head = tk.Frame(body, bg=Theme.BG_MAIN)
         out_head.pack(fill=tk.X, pady=(10, 4))
-        tk.Label(out_head, text="▤ 扫描结果", font=("微软雅黑", 9, "bold"),
+        tk.Label(out_head, text="▤ 扫描结果", font=(UI_FONT, 9, "bold"),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
 
         out_wrap = tk.Frame(body, bg=Theme.BG_MAIN)
@@ -2306,7 +2307,7 @@ class ChangelogMixin:
         header = tk.Frame(win, bg=Theme.BG_CARD, height=58)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="📜 更新日志", font=("微软雅黑", 16, "bold"),
+        tk.Label(header, text="📜 更新日志", font=(UI_FONT, 16, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=18, pady=13)
         self._cl_cur = tk.StringVar(value="当前 " + (current_version_text() or "?"))
         tk.Label(header, textvariable=self._cl_cur, font=("Consolas", 11, "bold"),
@@ -2316,7 +2317,7 @@ class ChangelogMixin:
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
 
         self._cl_src = tk.StringVar(value="")
-        tk.Label(body, textvariable=self._cl_src, font=("微软雅黑", 8),
+        tk.Label(body, textvariable=self._cl_src, font=(UI_FONT, 8),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(0, 6))
 
         box = tk.Frame(body, bg=Theme.BG_PANEL)
@@ -2324,7 +2325,7 @@ class ChangelogMixin:
         self._cl_text = tk.Text(
             box, bg=Theme.BG_PANEL, fg=Theme.TEXT, bd=0, relief=tk.FLAT,
             wrap="word", padx=12, pady=10,
-            font=("微软雅黑", 10), insertbackground=Theme.TEXT,
+            font=(UI_FONT, 10), insertbackground=Theme.TEXT,
             spacing1=1, spacing3=3, cursor="arrow",
         )
         sb = tk.Scrollbar(box, command=self._cl_text.yview)
@@ -2338,25 +2339,25 @@ class ChangelogMixin:
         self._cl_text.tag_configure(
             "date", font=("Consolas", 9), foreground=Theme.TEXT_DIM)
         self._cl_text.tag_configure(
-            "latest", font=("微软雅黑", 8, "bold"), foreground=Theme.BTN_SUCCESS)
+            "latest", font=(UI_FONT, 8, "bold"), foreground=Theme.BTN_SUCCESS)
         self._cl_text.tag_configure(
-            "item", font=("微软雅黑", 10), foreground=Theme.TEXT,
+            "item", font=(UI_FONT, 10), foreground=Theme.TEXT,
             lmargin1=20, lmargin2=38, spacing3=3)
         self._cl_text.tag_configure(
-            "none", font=("微软雅黑", 10), foreground=Theme.TEXT_DIM)
+            "none", font=(UI_FONT, 10), foreground=Theme.TEXT_DIM)
 
         row = tk.Frame(body, bg=Theme.BG_MAIN)
         row.pack(fill=tk.X, pady=(10, 0))
         tk.Button(row, text="🔄 重新读取", command=self.changelog_render,
-                  font=("微软雅黑", 10, "bold"), bg=Theme.BTN_DEFAULT, fg="#ffffff",
+                  font=(UI_FONT, 10, "bold"), bg=Theme.BTN_DEFAULT, fg="#ffffff",
                   relief=tk.FLAT, bd=0, cursor="hand2", width=11, pady=6
                   ).pack(side=tk.LEFT)
         tk.Button(row, text="🛒 系统更新", command=self._changelog_updater,
-                  font=("微软雅黑", 10, "bold"), bg=Theme.BTN_PRIMARY, fg="#ffffff",
+                  font=(UI_FONT, 10, "bold"), bg=Theme.BTN_PRIMARY, fg="#ffffff",
                   relief=tk.FLAT, bd=0, cursor="hand2", width=11, pady=6
                   ).pack(side=tk.LEFT, padx=8)
         tk.Button(row, text="关闭", command=lambda: win._on_close(),
-                  font=("微软雅黑", 10, "bold"), bg=Theme.BTN_DANGER, fg="#ffffff",
+                  font=(UI_FONT, 10, "bold"), bg=Theme.BTN_DANGER, fg="#ffffff",
                   relief=tk.FLAT, bd=0, cursor="hand2", width=6, pady=6
                   ).pack(side=tk.RIGHT)
 
@@ -2570,7 +2571,7 @@ class BrowserMixin:
                              highlightbackground=Theme.BG_HOVER, highlightthickness=1)
         entry_box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 6), pady=8)
         self._br_entry = tk.Entry(entry_box, textvariable=self._br_url,
-                                  font=("微软雅黑", 10), bg=Theme.BG_PANEL,
+                                  font=(UI_FONT, 10), bg=Theme.BG_PANEL,
                                   fg=Theme.TEXT, insertbackground=Theme.ACCENT,
                                   relief=tk.FLAT, bd=0)
         self._br_entry.pack(fill=tk.X, padx=8, pady=5)
@@ -2578,11 +2579,11 @@ class BrowserMixin:
         self._br_entry.bind("<Control-a>", lambda e: (self._br_entry.select_range(0, "end"), "break")[1])
 
         tk.Button(bar, text="打开", command=self.browser_go,
-                  font=("微软雅黑", 9, "bold"), bg=Theme.BTN_PRIMARY, fg="#ffffff",
+                  font=(UI_FONT, 9, "bold"), bg=Theme.BTN_PRIMARY, fg="#ffffff",
                   relief=tk.FLAT, bd=0, cursor="hand2", width=6, pady=4
                   ).pack(side=tk.LEFT, pady=8)
         tk.Button(bar, text="系统浏览器", command=self.browser_external,
-                  font=("微软雅黑", 9), bg=Theme.BTN_DEFAULT, fg="#ffffff",
+                  font=(UI_FONT, 9), bg=Theme.BTN_DEFAULT, fg="#ffffff",
                   relief=tk.FLAT, bd=0, cursor="hand2", width=10, pady=4
                   ).pack(side=tk.LEFT, padx=(6, 10), pady=8)
 
@@ -2591,7 +2592,7 @@ class BrowserMixin:
         body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 4))
         self._br_text = tk.Text(
             body, bg=Theme.BG_PANEL, fg=Theme.TEXT, bd=0, relief=tk.FLAT,
-            wrap="word", padx=14, pady=10, font=("微软雅黑", 10),
+            wrap="word", padx=14, pady=10, font=(UI_FONT, 10),
             insertbackground=Theme.TEXT, cursor="arrow",
             spacing1=2, spacing3=6, undo=False,
         )
@@ -2603,18 +2604,18 @@ class BrowserMixin:
         self._br_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
 
-        self._br_text.tag_configure("h1", font=("微软雅黑", 15, "bold"), foreground=Theme.ACCENT,
+        self._br_text.tag_configure("h1", font=(UI_FONT, 15, "bold"), foreground=Theme.ACCENT,
                                     spacing1=10, spacing3=8)
-        self._br_text.tag_configure("p", font=("微软雅黑", 10), foreground=Theme.TEXT,
+        self._br_text.tag_configure("p", font=(UI_FONT, 10), foreground=Theme.TEXT,
                                     lmargin1=2, lmargin2=2)
-        self._br_text.tag_configure("dim", font=("微软雅黑", 8), foreground=Theme.TEXT_DIM)
-        self._br_text.tag_configure("link", font=("微软雅黑", 10), foreground="#7ec8ff",
+        self._br_text.tag_configure("dim", font=(UI_FONT, 8), foreground=Theme.TEXT_DIM)
+        self._br_text.tag_configure("link", font=(UI_FONT, 10), foreground="#7ec8ff",
                                     underline=True)
-        self._br_text.tag_configure("sep", font=("微软雅黑", 10), foreground=Theme.TEXT_DIM)
+        self._br_text.tag_configure("sep", font=(UI_FONT, 10), foreground=Theme.TEXT_DIM)
 
         # ---------- 状态栏 ----------
         self._br_status = tk.StringVar(value="就绪")
-        tk.Label(win, textvariable=self._br_status, font=("微软雅黑", 9),
+        tk.Label(win, textvariable=self._br_status, font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w"
                  ).pack(fill=tk.X, padx=12, pady=(0, 6))
 
@@ -2637,7 +2638,7 @@ class BrowserMixin:
     # ------------------------------------------------------------ 小部件
     def _br_tool(self, parent, text, cmd):
         b = tk.Button(parent, text=text, command=cmd,
-                      font=("微软雅黑", 11), bg=Theme.BG_CARD, fg=Theme.TEXT,
+                      font=(UI_FONT, 11), bg=Theme.BG_CARD, fg=Theme.TEXT,
                       activebackground=Theme.BG_HOVER, activeforeground=Theme.TEXT,
                       relief=tk.FLAT, bd=0, cursor="hand2", width=3, pady=4)
         b.pack(side=tk.LEFT, padx=(2, 0), pady=8)
@@ -2954,9 +2955,9 @@ class WeatherMixin:
         header = tk.Frame(win, bg=Theme.BG_CARD, height=56)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="🌤️ 天气预报", font=("微软雅黑", 16, "bold"),
+        tk.Label(header, text="🌤️ 天气预报", font=(UI_FONT, 16, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=18, pady=12)
-        tk.Label(header, text="数据源 Open-Meteo", font=("微软雅黑", 9),
+        tk.Label(header, text="数据源 Open-Meteo", font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=18)
 
         body = tk.Frame(win, bg=Theme.BG_MAIN)
@@ -2966,7 +2967,7 @@ class WeatherMixin:
         row = tk.Frame(body, bg=Theme.BG_MAIN)
         row.pack(fill=tk.X)
         city_var = tk.StringVar(value=city_name)
-        entry = tk.Entry(row, textvariable=city_var, font=("微软雅黑", 11),
+        entry = tk.Entry(row, textvariable=city_var, font=(UI_FONT, 11),
                          bg=Theme.BG_PANEL, fg=Theme.TEXT,
                          insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
         entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=7)
@@ -2989,20 +2990,20 @@ class WeatherMixin:
         tk.Label(temp_box, textvariable=temp_var, font=("Segoe UI", 30, "bold"),
                  bg=Theme.BG_PANEL, fg=Theme.ACCENT, anchor="w").pack(fill=tk.X)
         desc_var = tk.StringVar(value="等待数据")
-        tk.Label(temp_box, textvariable=desc_var, font=("微软雅黑", 11),
+        tk.Label(temp_box, textvariable=desc_var, font=(UI_FONT, 11),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT, anchor="w").pack(fill=tk.X)
         detail_var = tk.StringVar(value="")
-        tk.Label(temp_box, textvariable=detail_var, font=("微软雅黑", 9),
+        tk.Label(temp_box, textvariable=detail_var, font=(UI_FONT, 9),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(4, 0))
 
         # ---------- 未来几天 ----------
-        tk.Label(body, text="未来 7 天", font=("微软雅黑", 9, "bold"),
+        tk.Label(body, text="未来 7 天", font=(UI_FONT, 9, "bold"),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(14, 6))
         days_frame = tk.Frame(body, bg=Theme.BG_PANEL)
         days_frame.pack(fill=tk.BOTH, expand=True)
 
         status_var = tk.StringVar(value="")
-        tk.Label(body, textvariable=status_var, font=("微软雅黑", 8),
+        tk.Label(body, textvariable=status_var, font=(UI_FONT, 8),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(8, 0))
 
         # ---------- 渲染 ----------
@@ -3047,14 +3048,14 @@ class WeatherMixin:
                          fg=Theme.TEXT_DIM, width=13, anchor="w").pack(side=tk.LEFT, padx=(12, 4), pady=6)
                 tk.Label(line, text=de, font=("Segoe UI Emoji", 13), bg=bg,
                          fg=Theme.TEXT, width=3).pack(side=tk.LEFT)
-                tk.Label(line, text=dt, font=("微软雅黑", 10), bg=bg,
+                tk.Label(line, text=dt, font=(UI_FONT, 10), bg=bg,
                          fg=Theme.TEXT, width=9, anchor="w").pack(side=tk.LEFT)
                 temp_txt = "--" if hi is None or lo is None else \
                     f"{round(float(lo))}° / {round(float(hi))}°"
                 tk.Label(line, text=temp_txt, font=("Consolas", 10, "bold"), bg=bg,
                          fg=Theme.ACCENT, width=11, anchor="e").pack(side=tk.LEFT)
                 rain_txt = "" if rain is None else f"💧{round(float(rain))}%"
-                tk.Label(line, text=rain_txt, font=("微软雅黑", 9), bg=bg,
+                tk.Label(line, text=rain_txt, font=(UI_FONT, 9), bg=bg,
                          fg=Theme.TEXT_DIM, width=7, anchor="e").pack(side=tk.RIGHT, padx=(0, 12))
 
         # ---------- 加载 ----------
@@ -3282,7 +3283,7 @@ class NetMixin:
             self._net_tip = tk.Toplevel(self.root)
             self._net_tip.overrideredirect(True)
             self._net_tip.attributes("-topmost", True)
-            tk.Label(self._net_tip, text=text, font=("微软雅黑", 9),
+            tk.Label(self._net_tip, text=text, font=(UI_FONT, 9),
                      bg=Theme.BG_CARD, fg=Theme.TEXT, padx=10, pady=5,
                      bd=1, relief=tk.SOLID).pack()
             x = self._net_dock.winfo_rootx() - 90
@@ -3375,19 +3376,19 @@ class NetMixin:
         header = tk.Frame(win, bg=Theme.BG_CARD, height=52)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="🌐 网络状态", font=("微软雅黑", 14, "bold"),
+        tk.Label(header, text="🌐 网络状态", font=(UI_FONT, 14, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=16, pady=12)
-        tk.Label(header, text="每 30 秒自动重测", font=("微软雅黑", 9),
+        tk.Label(header, text="每 30 秒自动重测", font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=16)
 
         body = tk.Frame(win, bg=Theme.BG_MAIN)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
 
-        self._net_head = tk.Label(body, text="…", font=("微软雅黑", 18, "bold"),
+        self._net_head = tk.Label(body, text="…", font=(UI_FONT, 18, "bold"),
                                   bg=Theme.BG_MAIN, fg=Theme.TEXT, anchor="w")
         self._net_head.pack(fill=tk.X)
 
-        self._net_sub = tk.Label(body, text="", font=("微软雅黑", 9),
+        self._net_sub = tk.Label(body, text="", font=(UI_FONT, 9),
                                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w")
         self._net_sub.pack(fill=tk.X, pady=(2, 8))
 
@@ -3399,7 +3400,7 @@ class NetMixin:
         self._net_list.tag_config("slow", foreground=STATE_COLOR[STATE_SLOW])
         self._net_list.tag_config("down", foreground=STATE_COLOR[STATE_DOWN])
 
-        tk.Label(body, text="最近 40 次最优延迟", font=("微软雅黑", 9),
+        tk.Label(body, text="最近 40 次最优延迟", font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w").pack(
             fill=tk.X, pady=(10, 2))
         self._net_spark = tk.Canvas(body, height=54, bg=Theme.BG_PANEL,
@@ -3415,7 +3416,7 @@ class NetMixin:
                        bg=Theme.BG_MAIN, fg=Theme.TEXT,
                        activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
                        selectcolor=Theme.BG_PANEL, bd=0,
-                       font=("微软雅黑", 9), cursor="hand2").pack(
+                       font=(UI_FONT, 9), cursor="hand2").pack(
             side=tk.LEFT, padx=(12, 0))
 
         self._net_panel = win
@@ -3484,7 +3485,7 @@ class NetMixin:
         data = [v if v is not None else -1 for v in self._net_history][-slots:]
         if not data:
             c.create_text(w // 2, h // 2, text="还没有样本", fill=Theme.TEXT_DIM,
-                          font=("微软雅黑", 9))
+                          font=(UI_FONT, 9))
             return
         c.create_line(0, h - 12, w, h - 12, fill=Theme.BG_HOVER)
         sample_max = max([v for v in data if v > 0] or [200])
@@ -3504,7 +3505,7 @@ class NetMixin:
                      else STATE_COLOR[STATE_DOWN])
             c.create_rectangle(x, h - 12 - bar, x + bw, h - 12, fill=color, outline="")
         c.create_text(w - 12, 5, text=f"峰值 {sample_max} ms", anchor="ne",
-                      fill=Theme.TEXT_DIM, font=("微软雅黑", 8))
+                      fill=Theme.TEXT_DIM, font=(UI_FONT, 8))
 
     # ------------------------------------------------------------ 系统信息用
 
@@ -3588,10 +3589,10 @@ def open_blockly(main_app):
     head.pack_propagate(False)
 
     tk.Label(head, text="🧩", font=("Segoe UI Emoji", 16), bg=C["panel"], fg=C["accent"]).pack(side=tk.LEFT, padx=(14, 6))
-    tk.Label(head, text="积木编程", font=("微软雅黑", 15, "bold"),
+    tk.Label(head, text="积木编程", font=(UI_FONT, 15, "bold"),
              bg=C["panel"], fg=C["text"]).pack(side=tk.LEFT)
     tk.Label(head, text="点左侧积木添加 · 拖动不了也没事 · 右键/✕ 删除",
-             font=("微软雅黑", 9), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
+             font=(UI_FONT, 9), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
 
     status_var = tk.StringVar(value="就绪")
 
@@ -3604,7 +3605,7 @@ def open_blockly(main_app):
     left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6))
     left.pack_propagate(False)
 
-    tk.Label(left, text="积木工具箱", font=("微软雅黑", 11, "bold"),
+    tk.Label(left, text="积木工具箱", font=(UI_FONT, 11, "bold"),
              bg=C["panel"], fg=C["text"]).pack(pady=(10, 8))
 
     # ---------- 中：程序区 ----------
@@ -3614,9 +3615,9 @@ def open_blockly(main_app):
 
     mid_head = tk.Frame(mid, bg=C["panel"])
     mid_head.pack(fill=tk.X, padx=8, pady=(8, 4))
-    tk.Label(mid_head, text="程序", font=("微软雅黑", 11, "bold"),
+    tk.Label(mid_head, text="程序", font=(UI_FONT, 11, "bold"),
              bg=C["panel"], fg=C["text"]).pack(side=tk.LEFT)
-    block_count = tk.Label(mid_head, text="0 块", font=("微软雅黑", 9),
+    block_count = tk.Label(mid_head, text="0 块", font=(UI_FONT, 9),
                            bg=C["panel"], fg=C["dim"])
     block_count.pack(side=tk.RIGHT)
 
@@ -3638,7 +3639,7 @@ def open_blockly(main_app):
 
     # 空态提示
     empty_hint = tk.Label(inner, text="这里还是空的\n\n从左边点一块积木开始",
-                          font=("微软雅黑", 10), bg=C["panel"], fg=C["dim"], justify=tk.CENTER)
+                          font=(UI_FONT, 10), bg=C["panel"], fg=C["dim"], justify=tk.CENTER)
 
     # ---------- 右：舞台 + 日志 ----------
     right = tk.Frame(body, bg=C["panel"])
@@ -3646,9 +3647,9 @@ def open_blockly(main_app):
 
     stage_head = tk.Frame(right, bg=C["panel"])
     stage_head.pack(fill=tk.X, padx=10, pady=(8, 2))
-    tk.Label(stage_head, text="舞台（海龟从这里出发）", font=("微软雅黑", 10, "bold"),
+    tk.Label(stage_head, text="舞台（海龟从这里出发）", font=(UI_FONT, 10, "bold"),
              bg=C["panel"], fg=C["text"]).pack(side=tk.LEFT)
-    tk.Label(stage_head, textvariable=status_var, font=("微软雅黑", 9),
+    tk.Label(stage_head, textvariable=status_var, font=(UI_FONT, 9),
              bg=C["panel"], fg=C["accent"]).pack(side=tk.RIGHT)
 
     stage = tk.Canvas(right, width=480, height=320, bg=C["stage"],
@@ -3659,7 +3660,7 @@ def open_blockly(main_app):
                         bg=C["panel"], fg=C["dim"], anchor="w")
     var_line.pack(fill=tk.X, padx=12)
 
-    tk.Label(right, text="运行输出", font=("微软雅黑", 10, "bold"),
+    tk.Label(right, text="运行输出", font=(UI_FONT, 10, "bold"),
              bg=C["panel"], fg=C["text"], anchor="w").pack(fill=tk.X, padx=10, pady=(8, 0))
 
     log_box = scrolledtext.ScrolledText(right, height=7, font=("Consolas", 10),
@@ -3675,7 +3676,7 @@ def open_blockly(main_app):
         for j in range(0, 320, 40):
             stage.create_line(0, j, 480, j, fill=C["grid"])
         stage.create_text(8, 8, text="480×320 · 起点在中心", anchor="nw",
-                          fill="#4a5a78", font=("微软雅黑", 8))
+                          fill="#4a5a78", font=(UI_FONT, 8))
         draw_turtle()
 
     def draw_turtle():
@@ -3749,7 +3750,7 @@ def open_blockly(main_app):
         num = tk.Label(row, text="", width=2, font=("Consolas", 9, "bold"),
                        bg=color, fg="#ffffff")
         num.pack(side=tk.LEFT)
-        tk.Label(row, text=name, font=("微软雅黑", 10, "bold"),
+        tk.Label(row, text=name, font=(UI_FONT, 10, "bold"),
                  bg=color, fg="#ffffff").pack(side=tk.LEFT, padx=2)
 
         rec = {"type": kind, "frame": outer, "num": num, "params": {}}
@@ -3768,7 +3769,7 @@ def open_blockly(main_app):
             prow = tk.Frame(card, bg=color)
             prow.pack(fill=tk.X, padx=(22, 6), pady=(0, 5))
             for p_name in params:
-                tk.Label(prow, text=p_name, font=("微软雅黑", 9),
+                tk.Label(prow, text=p_name, font=(UI_FONT, 9),
                          bg=color, fg="#ffffff").pack(side=tk.LEFT)
                 ent = tk.Entry(prow, width=9, font=("Consolas", 9), bg="#ffffff",
                                fg="#1a1a2e", relief=tk.FLAT, insertbackground="#1a1a2e")
@@ -4047,11 +4048,11 @@ def open_blockly(main_app):
     # 工具箱按钮（在定义完 add_block 后填充）
     # 底部两个按钮先占位，保证贴底不被积木列表挤掉
     tk.Button(left, text="🗑 清空程序", command=clear_all,
-              font=("微软雅黑", 9), bg="#7f8c8d", fg="#ffffff", relief=tk.FLAT,
+              font=(UI_FONT, 9), bg="#7f8c8d", fg="#ffffff", relief=tk.FLAT,
               cursor="hand2", bd=0, pady=4,
               activebackground=C["hover"], activeforeground="#ffffff").pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(2, 8))
     tk.Button(left, text="⭐ 示例：画正方形", command=load_demo,
-              font=("微软雅黑", 9), bg=C["card"], fg=C["text"], relief=tk.FLAT,
+              font=(UI_FONT, 9), bg=C["card"], fg=C["text"], relief=tk.FLAT,
               cursor="hand2", bd=0, pady=4,
               activebackground=C["hover"], activeforeground="#ffffff").pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=2)
     tk.Frame(left, bg=C["border"], height=1).pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=6)
@@ -4059,13 +4060,13 @@ def open_blockly(main_app):
     for kind in BLOCK_SPEC.keys():
         name, color, _ = BLOCK_SPEC[kind]
         b = tk.Button(left, text=name, command=lambda k=kind: add_block(k),
-                      font=("微软雅黑", 10), bg=color, fg="#ffffff",
+                      font=(UI_FONT, 10), bg=color, fg="#ffffff",
                       relief=tk.FLAT, cursor="hand2", bd=0, pady=5,
                       activebackground=C["hover"], activeforeground="#ffffff")
         b.pack(fill=tk.X, padx=8, pady=2)
 
     # 右侧按钮（在 head 里，靠右）
-    btn_opts = dict(font=("微软雅黑", 10, "bold"), fg="#ffffff", relief=tk.FLAT,
+    btn_opts = dict(font=(UI_FONT, 10, "bold"), fg="#ffffff", relief=tk.FLAT,
                     cursor="hand2", bd=0, padx=14, pady=5,
                     activebackground=C["hover"], activeforeground="#ffffff")
     tk.Button(head, text="🗑 清空", command=clear_all, bg="#7f8c8d", **btn_opts).pack(side=tk.RIGHT, padx=(0, 12), pady=10)

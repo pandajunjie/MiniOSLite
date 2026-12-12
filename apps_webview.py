@@ -15,6 +15,8 @@ import socket
 import tempfile
 import subprocess
 
+from minios_ui import UI_FONT
+
 APP_TITLE = "MiniOS 浏览器"
 STATE_FILE = os.path.join(tempfile.gettempdir(), "minios_webview_state.json")
 DEFAULT_HOME = "https://www.bing.com"
@@ -297,12 +299,12 @@ def _open_control_panel(main_app, url):
     entry.bind("<Return>", goto)
 
     tk.Button(bar, text="前往", bg=ACCENT, fg="#08101f", relief="flat",
-              font=("微软雅黑", 9, "bold"), cursor="hand2", width=6,
+              font=(UI_FONT, 9, "bold"), cursor="hand2", width=6,
               command=goto).pack(side="left", padx=(4, 0))
 
     status_var = tk.StringVar(value="浏览器在独立进程中运行，关掉那个窗口即可释放内存")
     tk.Label(win, textvariable=status_var, bg=BG, fg=DIM,
-             font=("微软雅黑", 9), anchor="w").pack(fill="x", padx=14)
+             font=(UI_FONT, 9), anchor="w").pack(fill="x", padx=14)
 
     foot = tk.Frame(win, bg=BG)
     foot.pack(fill="x", padx=10, pady=8)
@@ -318,13 +320,13 @@ def _open_control_panel(main_app, url):
             status_var.set("已关闭浏览器，内存已释放")
 
     tk.Button(foot, text="启动窗口", bg=CARD, fg=TEXT, relief="flat",
-              font=("微软雅黑", 9), cursor="hand2",
+              font=(UI_FONT, 9), cursor="hand2",
               command=relaunch).pack(side="left")
     tk.Button(foot, text="关闭浏览器", bg=CARD, fg=TEXT, relief="flat",
-              font=("微软雅黑", 9), cursor="hand2",
+              font=(UI_FONT, 9), cursor="hand2",
               command=close_browser).pack(side="left", padx=8)
     tk.Label(foot, text="提示：浏览器是独立进程，不会拖慢 MiniOS",
-             bg=BG, fg=DIM, font=("微软雅黑", 8)).pack(side="right")
+             bg=BG, fg=DIM, font=(UI_FONT, 8)).pack(side="right")
 
 
 # ==================== 子进程入口 ====================

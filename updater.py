@@ -27,6 +27,7 @@ import shutil
 import threading
 import time
 import tkinter as tk
+from minios_ui import UI_FONT
 from tkinter import messagebox
 import urllib.error
 import urllib.request
@@ -633,9 +634,9 @@ class UpdateWindow:
         header = tk.Frame(win, bg=Theme.BG_CARD, height=56)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="🔄 系统更新", font=("微软雅黑", 16, "bold"),
+        tk.Label(header, text="🔄 系统更新", font=(UI_FONT, 16, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=18, pady=12)
-        tk.Label(header, text="从 GitHub 拉取最新代码", font=("微软雅黑", 9),
+        tk.Label(header, text="从 GitHub 拉取最新代码", font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=18)
 
         body = tk.Frame(win, bg=Theme.BG_MAIN)
@@ -650,14 +651,14 @@ class UpdateWindow:
         self._ver_row(ver_box, "远程版本", self.new_var, Theme.ACCENT)
 
         # ---- 状态文本 ----
-        tk.Label(body, text="更新日志", font=("微软雅黑", 9, "bold"),
+        tk.Label(body, text="更新日志", font=(UI_FONT, 9, "bold"),
                  bg=Theme.BG_MAIN, fg=self.T.TEXT_DIM,
                  anchor="w").pack(fill=tk.X, pady=(12, 4))
         text_box = tk.Frame(body, bg=Theme.BG_PANEL)
         text_box.pack(fill=tk.BOTH, expand=True)
         self.log = tk.Text(text_box, height=9, bg=Theme.BG_PANEL,
                            fg=Theme.TEXT, bd=0, relief=tk.FLAT,
-                           font=("微软雅黑", 9), wrap="word",
+                           font=(UI_FONT, 9), wrap="word",
                            insertbackground=Theme.TEXT)
         sb = tk.Scrollbar(text_box, command=self.log.yview)
         self.log.configure(yscrollcommand=sb.set)
@@ -674,7 +675,7 @@ class UpdateWindow:
                                                   fill=Theme.BTN_SUCCESS, outline="")
 
         self.status = tk.StringVar(value="就绪")
-        tk.Label(body, textvariable=self.status, font=("微软雅黑", 9),
+        tk.Label(body, textvariable=self.status, font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=self.T.TEXT_DIM, anchor="w").pack(fill=tk.X)
 
         # ---- 按钮 ----
@@ -696,7 +697,7 @@ class UpdateWindow:
             row=0, column=4, sticky="ew", padx=(4, 0))
 
         tk.Label(body, text=f"源：{self.net.base.split('{')[0]}...（仓库 {self.net.repo}）",
-                 font=("微软雅黑", 8), bg=Theme.BG_MAIN,
+                 font=(UI_FONT, 8), bg=Theme.BG_MAIN,
                  fg=self.T.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(8, 0))
 
         # 启动时把上一次更新结果读出来
@@ -714,7 +715,7 @@ class UpdateWindow:
     def _ver_row(self, parent, label, var, color):
         row = tk.Frame(parent, bg=self.T.BG_PANEL)
         row.pack(fill=tk.X, padx=14, pady=6)
-        tk.Label(row, text=label, font=("微软雅黑", 9),
+        tk.Label(row, text=label, font=(UI_FONT, 9),
                  bg=self.T.BG_PANEL, fg=self.T.TEXT_DIM, width=8,
                  anchor="w").pack(side=tk.LEFT)
         tk.Label(row, textvariable=var, font=("Consolas", 13, "bold"),
@@ -725,7 +726,7 @@ class UpdateWindow:
         # 「下载并安装」就被按钮边缘切掉半截。交给 Tk 按文字自适应，再配合
         # 外层 grid 的等权列，整排按钮一眼齐平，也不会再切字。
         b = tk.Button(parent, text=text, command=cmd,
-                      font=("微软雅黑", 10, "bold"),
+                      font=(UI_FONT, 10, "bold"),
                       bg=color, fg="#ffffff",
                       activebackground=self.T.BG_HOVER,
                       activeforeground=self.T.TEXT,
@@ -920,15 +921,15 @@ class VersionWindow:
         header = tk.Frame(win, bg=Theme.BG_CARD, height=56)
         header.pack(fill=tk.X)
         header.pack_propagate(False)
-        tk.Label(header, text="📚 历史版本", font=("微软雅黑", 16, "bold"),
+        tk.Label(header, text="📚 历史版本", font=(UI_FONT, 16, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=18, pady=12)
-        tk.Label(header, text=f"来源 {self.net.repo} 的提交历史", font=("微软雅黑", 9),
+        tk.Label(header, text=f"来源 {self.net.repo} 的提交历史", font=(UI_FONT, 9),
                  bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=18)
 
         body = tk.Frame(win, bg=Theme.BG_MAIN)
         body.pack(fill=tk.BOTH, expand=True, padx=18, pady=12)
 
-        tk.Label(body, text="每行是一个可回滚的版本（双击即恢复）", font=("微软雅黑", 9),
+        tk.Label(body, text="每行是一个可回滚的版本（双击即恢复）", font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(0, 6))
 
         lb_box = tk.Frame(body, bg=Theme.BG_PANEL)
@@ -944,23 +945,23 @@ class VersionWindow:
         self.lb.bind("<Double-Button-1>", lambda e: self.restore())
 
         self.status = tk.StringVar(value="正在读取提交历史…")
-        tk.Label(body, textvariable=self.status, font=("微软雅黑", 9),
+        tk.Label(body, textvariable=self.status, font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(8, 0))
 
         row = tk.Frame(body, bg=Theme.BG_MAIN)
         row.pack(fill=tk.X, pady=(10, 0))
         self.refresh_btn = tk.Button(row, text="🔄 刷新", command=lambda: self.reload(force=True),
-                                     font=("微软雅黑", 10, "bold"), bg=Theme.BTN_DEFAULT,
+                                     font=(UI_FONT, 10, "bold"), bg=Theme.BTN_DEFAULT,
                                      fg="#fff", relief=tk.FLAT, bd=0, cursor="hand2",
                                      width=8, pady=6)
         self.refresh_btn.pack(side=tk.LEFT)
         self.restore_btn = tk.Button(row, text="↩ 恢复到选中版本", command=self.restore,
-                                     font=("微软雅黑", 10, "bold"), bg=Theme.BTN_WARNING,
+                                     font=(UI_FONT, 10, "bold"), bg=Theme.BTN_WARNING,
                                      fg="#fff", relief=tk.FLAT, bd=0, cursor="hand2",
                                      width=16, pady=6, state=tk.DISABLED)
         self.restore_btn.pack(side=tk.LEFT, padx=8)
         tk.Button(row, text="关闭", command=lambda: win._on_close(),
-                  font=("微软雅黑", 10, "bold"), bg=Theme.BTN_DANGER, fg="#fff",
+                  font=(UI_FONT, 10, "bold"), bg=Theme.BTN_DANGER, fg="#fff",
                   relief=tk.FLAT, bd=0, cursor="hand2", width=6, pady=6).pack(side=tk.RIGHT)
 
         self.win.after(120, self.reload)

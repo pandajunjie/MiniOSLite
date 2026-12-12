@@ -15,6 +15,16 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
+# ---------- 界面字体（全系统共用一套） ----------
+# 所有控件都按 UI_FONT 建字体：设置中心换了字体，新窗口立刻是新字体，
+# Canvas 类的界面每帧重画，所以也是即时生效。
+UI_FONT = "微软雅黑"
+UI_MONO = "Consolas"          # 数字/代码用的等宽字体
+# 下拉里排在最前面的推荐字体：Windows 自带，或装了就能用
+UI_FONT_CHOICES = ["微软雅黑", "等线", "黑体", "宋体", "楷体", "幼圆",
+                   "Noto Sans SC", "Segoe UI Variable Text", "Segoe UI",
+                   "Arial", "Tahoma"]
+
 
 # ======================================================================
 # 一、圆角控件（Canvas 自绘，零依赖）
@@ -65,7 +75,8 @@ class RoundButton(tk.Canvas):
 
     def __init__(self, master, text="", command=None,
                  color="#533483", hover_color=None, width=None, height=None,
-                 font=("微软雅黑", 10), radius=10, shadow=True, **kwargs):
+                 font=None, radius=10, shadow=True, **kwargs):
+        font = font or (UI_FONT, 10)
         self._parent_bg = self._pick_bg(master, kwargs)
         super().__init__(master, bg=self._parent_bg, highlightthickness=0, bd=0,
                          cursor=kwargs.get("cursor", "hand2"))
@@ -396,7 +407,7 @@ class _FlatButton(tk.Button):
 
     def __init__(self, master, text, command=None, color=Theme.BTN_DEFAULT,
                  hover_color=None, width=None, height=None, **kwargs):
-        kwargs.setdefault("font", ("微软雅黑", 10))
+        kwargs.setdefault("font", (UI_FONT, 10))
         kwargs.setdefault("fg", Theme.TEXT)
         kwargs.setdefault("relief", tk.FLAT)
         kwargs.setdefault("bd", 0)
@@ -437,7 +448,7 @@ class _RoundButton(RoundButton):
 
     def __init__(self, master, text, command=None, color=Theme.BTN_DEFAULT,
                  hover_color=None, width=None, height=None, **kwargs):
-        kwargs.setdefault("font", ("微软雅黑", 10))
+        kwargs.setdefault("font", (UI_FONT, 10))
         radius = kwargs.pop("radius", 10)
         shadow = kwargs.pop("shadow", True)
         super().__init__(master, text=text, command=command, color=color,
@@ -786,21 +797,21 @@ def apply_global_styles(root):
     # Treeview（进程管理器等处）
     safe(lambda: style.configure("Treeview",
                                  background=Theme.BG_PANEL, fieldbackground=Theme.BG_PANEL,
-                                 foreground=Theme.TEXT, font=("微软雅黑", 10),
+                                 foreground=Theme.TEXT, font=(UI_FONT, 10),
                                  rowheight=28, borderwidth=0))
     safe(lambda: style.configure("Treeview.Heading",
                                  background=Theme.BG_CARD, foreground=Theme.ACCENT,
-                                 font=("微软雅黑", 10, "bold"), borderwidth=0, relief="flat"))
+                                 font=(UI_FONT, 10, "bold"), borderwidth=0, relief="flat"))
     safe(lambda: style.map("Treeview",
                            background=[("selected", Theme.BG_HOVER)],
                            foreground=[("selected", Theme.TEXT)]))
     # 自定义名（老代码一直在用）
     safe(lambda: style.configure("Custom.Treeview",
                                  background=Theme.BG_PANEL, fieldbackground=Theme.BG_PANEL,
-                                 foreground=Theme.TEXT, font=("微软雅黑", 10), rowheight=28))
+                                 foreground=Theme.TEXT, font=(UI_FONT, 10), rowheight=28))
     safe(lambda: style.configure("Custom.Treeview.Heading",
                                  background=Theme.BG_CARD, foreground=Theme.TEXT,
-                                 font=("微软雅黑", 10, "bold")))
+                                 font=(UI_FONT, 10, "bold")))
     safe(lambda: style.map("Custom.Treeview",
                            background=[("selected", Theme.BG_HOVER)],
                            foreground=[("selected", Theme.TEXT)]))
