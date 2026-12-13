@@ -502,6 +502,14 @@ class AppMixin:
         except Exception as e:
             messagebox.showerror("启动失败", f"守夜人协议启动失败：\n{e}")
 
+    def game_outsider(self):
+        """山村敲门怪谈：门外人。"""
+        try:
+            from apps_outsider import open_outsider
+            return open_outsider(self)
+        except Exception as e:
+            messagebox.showerror("启动失败", f"门外人启动失败：\n{e}")
+
     def game_guess(self):
         win = self.register_window(tk.Toplevel())
         win.title("猜数字")

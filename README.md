@@ -91,7 +91,7 @@ archive/          历史归档：versions/ 版本快照、merged_*/ 已合并的
 
 ## 版本
 
-当前 **v2.8.7**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
+当前 **v3.0**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
 
 更新走 `update.json` + GitHub raw 直链，不需要 token；只有在下载失败时才会退回本地缓存并提示。
 
