@@ -1,12 +1,12 @@
 {
-  "version": "2.8.3",
+  "version": "2.8.4",
   "notes": [
-    "修复历史版本恢复体检误扫遗留脚本"
+    "设置中心加入家庭单语言版语言提示"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "a80ff6cd974345cd4dcbb34eb32df97abf08aa255cbb7f5b7e8f76ad4126df86",
-      "size": 201329
+      "sha256": "00dee4a4a28347b44a7dd29ad5dda77445980dc37ea439e4cc7de749b1b110a5",
+      "size": 202628
     },
     "apps_core.py": {
       "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
@@ -41,8 +41,8 @@
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "91fb27376587504bbc6d951fd65b37a4318b7da2ac8756731c1592b52f88ca10",
-      "size": 6437
+      "sha256": "476d9427f805d0b7a6644726530b9d74ee45a5c8177857384dba2a6f163f9eb8",
+      "size": 6631
     }
   }
 }

@@ -1,5 +1,5 @@
 """
-MiniOS Lite v2.8.3 - 完整核心主系统
+MiniOS Lite v2.8.4 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -39,7 +39,7 @@ except Exception:
     _ICON_DATA = {}
     _PET_DATA = {}
 
-SYS_NAME = "MiniOS Lite v2.8.3"
+SYS_NAME = "MiniOS Lite v2.8.4"
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
@@ -2779,7 +2779,7 @@ def run(app):
             full = name
             key = self._icon_key(full)
             label = (full[:8] + "…") if len(full) > 8 else full
-            # 窗口刚注册时标题还是 "MiniOS Lite v2.8.3"，那时查不到图标；
+            # 窗口刚注册时标题还是 "MiniOS Lite v2.8.4"，那时查不到图标；
             # 标题补回来之后，顺手把小图标也补上。
             # 注意：Tk 按钮的 image 选项默认是空字符串（不是 None），
             # 判断必须用「空不空」，否则永远不会走到补图这一步，
@@ -4121,6 +4121,29 @@ def run(app):
             font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
             justify="left", wraplength=580)
         crisp_tip.pack(anchor="w", padx=12, pady=(0, 8))
+
+        # ================= 0.8 语言 =================
+        gl = make_group("🌐 语言")
+        rowl = tk.Frame(gl, bg=Theme.BG_MAIN)
+        rowl.pack(anchor="w", padx=12, pady=(8, 2))
+        tk.Label(rowl, text="显示语言", font=(UI_FONT, 10), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT).pack(side=tk.LEFT, padx=(0, 8))
+        tk.Label(rowl, text="简体中文（中国）", font=(UI_FONT, 10, "bold"),
+                 bg=Theme.BG_MAIN, fg=Theme.GOLD).pack(side=tk.LEFT)
+
+        def lang_notice():
+            messagebox.showinfo(
+                "语言设置",
+                "当前系统是 Windows 11 家庭单语言版。\n\n"
+                "这个版本只预装并支持一种显示语言，不能像专业版那样安装 English 语言包，\n"
+                "所以设置里不提供语言切换。",
+                parent=win)
+
+        HoverButton(rowl, "🌐 语言设置", lang_notice, Theme.BTN_DEFAULT,
+                    width=12).pack(side=tk.LEFT, padx=(18, 0))
+        tk.Label(gl, text="当前版本：Windows 11 家庭单语言版（Home Single Language），仅支持简体中文。",
+                 font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+                 justify="left", wraplength=580).pack(anchor="w", padx=12, pady=(0, 8))
 
         # ================= 1. 壁纸 =================
         g1 = make_group("🎨 桌面壁纸")
