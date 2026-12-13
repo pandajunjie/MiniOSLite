@@ -1,15 +1,12 @@
 {
-  "version": "2.8",
+  "version": "2.8.1",
   "notes": [
-    "桌面图标可拖动排序",
-    "邻居炮台子弹可见",
-    "宿舍新增无尽模式",
-    "更新日志精简"
+    "补回 v2.7 及更早的更新日志"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "94afe2cb9dca272c84ae8075cfa2afdd5ff43ded722efc9829c7ef8fbd6100a8",
-      "size": 201323
+      "sha256": "baa80cba0d292e08a8ef3f670cbc035c1f7994c448c66b26834462608d2bdeae",
+      "size": 201329
     },
     "apps_core.py": {
       "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
@@ -44,8 +41,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "1cb62558906e1f0e81da135d4d62f124de7a6925b29b1af232f5fd2b779df40b",
-      "size": 1326
+      "sha256": "27a0a161b2680d0528fde4fe550cd423ebd1b0c90feca818360c7a03738ab3a2",
+      "size": 12321
     }
   }
 }
