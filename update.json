@@ -1,20 +1,21 @@
 {
-  "version": "3.1",
+  "version": "3.2",
   "notes": [
-    "v3.1：桌面与开始菜单图标重构"
+    "设置中心视觉重做",
+    "猛鬼宿舍：打死鬼彻底通关，没打死回巢回血、下一夜满血回来"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "72deccdadf7e89bc8d7c6a7470bebecebc0a93d334d3619fbc331f0d95e2e384",
-      "size": 207125
+      "sha256": "92616f2fcb45e3e070042ea24ec18d8216805c44849775965e9a648590cec7d8",
+      "size": 211282
     },
     "apps_core.py": {
       "sha256": "a559f99385b685c945532f0df8bae57d8dd6dd446426d128842144ca8d71e9ce",
       "size": 170784
     },
     "apps_games.py": {
-      "sha256": "1a1a2653bb8a626297a7d143c9c35a18327be60cfbef593f4f96e1b43643fe85",
-      "size": 154702
+      "sha256": "ff1c3ed7267434ffa89ee93f6ffb1d54e8ca4016f0396ed882926287300a6bde",
+      "size": 160214
     },
     "dorm_tech.py": {
       "sha256": "691feb01873cf9ffb1f4bb349f732a075d6759ea13071cf74a6d1229ba0d2200",
@@ -29,8 +30,8 @@
       "size": 208813
     },
     "app_store.py": {
-      "sha256": "e22a46121ceeb868618727ef1d56d866a0e0a5c95aa29650bf696369e2e53543",
-      "size": 76351
+      "sha256": "65c57d5b07e4dfce3e07378c011d5666bcbaa6c61c7ab6a19382e7907a1ac5f6",
+      "size": 76387
     },
     "apps_webview.py": {
       "sha256": "7d3b147ea8b0ecfed86952240a1a4041d78f6b732d0160df5cff8d482fc39957",
@@ -49,8 +50,8 @@
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "e52e611e1b314a3a6fc45866557fc1eb91825762e771b4039812bd153424a871",
-      "size": 8005
+      "sha256": "17d87b7dcdc9c3d85a81efa4ee35f8a5fea19378843f7eca7227f8575965e0d7",
+      "size": 8527
     }
   }
 }

@@ -83,6 +83,9 @@ GHOST_SPD = 46.0
 GHOST_SPD_PER_NIGHT = 2.2
 GHOST_RAGE_AFTER = 60.0      # 一夜打超过这么多秒，鬼开始暴怒
 GHOST_RAGE_STEP = 0.04       # 暴怒后每秒伤害 +6%，逼出结局，别让一夜拖几分钟
+GHOST_FLEE_AT = 0.15         # 血量低于 15% 时转身逃跑：真正的濒死补刀窗口
+GHOST_FLEE_SPD = 0.80        # 逃跑速度：比正常慢，给炮台留出补刀时间
+GHOST_ESCAPE_X = ROOM_W + 150  # 跑出这条线就逃掉了
 
 # ---------- 矿场：只能用闪电建/升，产金更猛 ----------
 MINE_COST = 120              # 人机参考造价（玩家不花金币）
@@ -166,8 +169,8 @@ AI_GUN_DPS = 5.2             # 人机每级炮台的每秒伤害（比玩家的�
 AI_MAX_GUNS = 4              # 人机最多摆几台炮
 AI_BED_REGEN = 0.012         # 人机床每秒自回 1.2% 上限，别一晚上被打穿
 
-# 通关目标：守住这么多夜算赢，之后可以继续无尽（每次 +5 夜）
-WIN_NIGHT = 8
+# 标准模式只有一只鬼：打死它才算彻底通关；没打死它会逃回巢穴回血，下一夜满血回来。
+WIN_NIGHT = 1
 
 # 炮台每 5 级换一次外观
 GUN_TIER_COLORS = ["#00d4ff", "#7cf3ff", "#ffd24a", "#ff9f6e", "#ff6ad5"]
@@ -207,6 +210,12 @@ class DormGame:
         self.spawn_cd = 0.0
         self.spawn_plan = []
         self.kills = 0
+        self.night_killed = False      # 今晚这只鬼是否被真正打死
+        self.night_escaped = False     # 今晚这只鬼是否逃掉了
+        self.escaped = 0              # 逃跑次数：标准模式是同一只鬼回巢回血
+        self.boss_kind = None          # 标准模式固定一只鬼，逃跑后还是它回来
+        self.boss_lv = 1               # 标准模式的鬼等级（回血不加等级）
+        self.lose_reason = ""          # bed
         self.won = False               # 通关标记
         self.mode = getattr(self, "mode", "standard")
         self.win_night = 10 ** 9 if self.mode == "endless" else WIN_NIGHT
@@ -677,18 +686,36 @@ class DormGame:
         self.phase = "fight"
         self.night += 1
         self.night_t = 0.0
-        kind = self.night_kind(self.night)
+        self.night_killed = False
+        self.night_escaped = False
+        if self.mode == "standard":
+            if self.boss_kind is None:
+                self.boss_kind = self.night_kind(1)
+            kind = self.boss_kind
+            lv = self.boss_lv
+        else:
+            kind = self.night_kind(self.night)
+            lv = self.night
         self.spawn_plan = [kind]
         self.spawn_left = 1
         self.spawn_cd = 0.5
         rooms = self.alive_rooms()
-        # 轮流挑一家：自己 / 阿强 / 小美 / 老王
-        self._night_target = rooms[self.night % len(rooms)]
-        self.events.append({"type": "wave", "n": self.night,
+        # 标准模式的胜利条件是「把鬼打死」，所以鬼必须来玩家门口；
+        # 无尽模式保留轮流砸邻居家的混战感。
+        if self.mode == "endless":
+            self._night_target = rooms[self.night % len(rooms)]
+        else:
+            self._night_target = 0
+        self.events.append({"type": "wave", "n": self.night, "lv": lv,
                             "count": 1, "kind": kind,
-                            "target": self._night_target})
-        self.msg = (f"第 {self.night} 夜：{GHOSTS[kind]['name']} "
-                    f"Lv{self.night} 来了")
+                            "target": self._night_target,
+                            "healed": bool(self.mode == "standard" and self.escaped)})
+        if self.mode == "standard" and self.escaped:
+            self.msg = (f"第 {self.night} 夜：{GHOSTS[kind]['name']} "
+                        f"Lv{lv} 回血回来了")
+        else:
+            self.msg = (f"第 {self.night} 夜：{GHOSTS[kind]['name']} "
+                        f"Lv{lv} 来了")
 
     @staticmethod
     def ghost_stop(r):
@@ -698,7 +725,7 @@ class DormGame:
     def _spawn(self):
         kind = self.spawn_plan.pop() if self.spawn_plan else "small"
         spec = GHOSTS[kind]
-        n = self.night
+        n = self.boss_lv if self.mode == "standard" else self.night
         hp = GHOST_HP * (GHOST_HP_MULT ** (n - 1)) * spec["hp"]
         room = getattr(self, "_night_target", 0)
         if room and not self.ai[room - 1]["alive"]:
@@ -718,6 +745,8 @@ class DormGame:
             "r": rr,
             "reward": int((8 + 4 * n) * spec["reward"]),
             "hit": 0.0, "stun": 0.0,
+            "fleeing": False,             # 低血量后转身往走廊外跑
+            "escape_x": float(GHOST_ESCAPE_X),
         })
         self.spawn_left -= 1
         if room:
@@ -784,14 +813,20 @@ class DormGame:
                 self.spawn_cd = base * self.rng.uniform(0.8, 1.2)
 
         self._update_ghosts(dt)
+        if self.phase == "over":
+            return
         self._update_furn(dt)
         self._update_bullets(dt)
 
         alive = []
         for gh in self.ghosts:
+            if gh.get("escaped"):
+                continue                   # 逃掉的鬼不算击杀，也不再参与场景
             if gh["hp"] <= 0:
                 self.kills += 1
                 room = gh.get("room", 0)
+                if room == 0 and not gh.get("escaped"):
+                    self.night_killed = True
                 if room == 0:
                     self.coins += gh["reward"]
                     self.events.append({"type": "kill", "x": gh["x"], "y": gh["y"],
@@ -814,37 +849,52 @@ class DormGame:
         if self.bed_hp <= 0:
             self.bed_hp = 0.0
             self.sleeping = False
+            self.lose_reason = "bed"
             self.phase = "over"
             self.msg = f"床被拆了……坚持到第 {self.night} 夜，击杀 {self.kills} 只"
             self.events.append({"type": "over"})
             return
 
         if self.spawn_left == 0 and not self.ghosts:
-            if self.mode != "endless" and self.night >= self.win_night and not self.won:
+            if (self.mode == "standard" and self.kills >= 1
+                    and self.night_killed and not self.won):
                 self.phase = "win"
                 self.won = True
                 self.tech.add(2)       # 通关额外奖励
-                self.msg = f"守住了第 {self.night} 夜，通关！科研 +2 点"
+                self.msg = f"第 {self.night} 夜把鬼打死了，彻底通关！科研 +2 点"
                 self.events.append({"type": "win"})
                 self.events.append({"type": "tech", "value": 2})
                 return
             self.phase = "prep"
-            self.timer = float(max(9.0, PREP_TIME - 2 * self.night))
-            self.coins += CLEAR_BONUS + 3 * self.night
-            self.tech.add(1)           # 守过一夜：科研 +1 点
-            self.events.append({"type": "tech", "value": 1})
-            self.msg = f"第 {self.night} 夜守住了！科研 +1 点，下一波 {int(self.timer)} 秒后"
+            self.timer = float(PREP_TIME if self.mode == "standard"
+                               else max(9.0, PREP_TIME - 2 * self.night))
+            if self.night_escaped:
+                # 逃掉不判负，但这只不计击杀，也不给守夜奖励
+                self.msg = (f"鬼逃回巢穴回血了，下一夜会满血回来"
+                            f"（{int(self.timer)} 秒后）")
+            elif self.night_killed:
+                self.coins += CLEAR_BONUS + 3 * self.night
+                self.tech.add(1)           # 打死鬼并守过一夜：科研 +1 点
+                self.events.append({"type": "tech", "value": 1})
+                self.msg = (f"第 {self.night} 夜的鬼已打死！科研 +1 点，"
+                            f"下一波 {int(self.timer)} 秒后")
+            else:
+                self.msg = (f"第 {self.night} 夜结束，下一波 "
+                            f"{int(self.timer)} 秒后")
 
     def continue_endless(self):
-        """通关之后继续玩：目标再往后推 5 夜"""
+        """打完标准模式的那只鬼后，进入无尽：鬼重新按夜数变强。"""
         if self.phase != "win":
-            return False, f"还没通关，先守住第 {self.win_night} 夜"
-        self.win_night += 5
-        self.won = False               # 下一段里程碑还能再触发一次通关
-        self.phase = "prep"
-        self.timer = float(PREP_TIME)
-        self.msg = f"继续冲：再守 5 夜，目标第 {self.win_night} 夜"
-        return True, self.msg
+            return False, "还没通关，先把这只鬼打死"
+        if self.mode == "standard":
+            self.mode = "endless"
+            self.win_night = 10 ** 9
+            self.won = False
+            self.phase = "prep"
+            self.timer = float(PREP_TIME)
+            self.msg = "进入无尽模式：鬼会越来越强，杀到床被拆"
+            return True, self.msg
+        return False, "无尽模式没有终点，守住就行"
 
     def rage_mult(self):
         """一夜拖太久，鬼会越来越凶"""
@@ -859,6 +909,18 @@ class DormGame:
             # 被闪电麻痹：既不砸门也不走
             if gh.get("stun", 0.0) > 0:
                 gh["stun"] = max(0.0, gh["stun"] - dt)
+                continue
+
+            # 血量见底：不再砸门，转身往走廊外逃；必须在它逃出去前补掉
+            if gh.get("fleeing"):
+                self._update_fleeing(gh, dt)
+                continue
+            if (gh.get("hp", 0) > 0 and not gh.get("room", 0)
+                    and gh["hp"] <= gh["max"] * GHOST_FLEE_AT):
+                gh["fleeing"] = True
+                self.msg = "鬼要跑了！补刀，别让它逃出走廊！"
+                self.events.append({"type": "flee", "x": gh["x"], "y": gh["y"]})
+                self._update_fleeing(gh, dt)
                 continue
 
             # 这一只正跑去邻居家：不在自己的画布里，单独结算
@@ -898,6 +960,19 @@ class DormGame:
             if d <= reach:
                 self.bed_hp -= gh["atk"] * rage * dt
                 self.flash = 0.18
+
+    def _update_fleeing(self, gh, dt):
+        """濒死逃跑：只往门口/走廊外跑，不再造成伤害。"""
+        gh["y"] += (DOOR_Y - gh["y"]) * min(1.0, dt * 2.2)
+        gh["x"] += gh["spd"] * GHOST_FLEE_SPD * dt
+        gh["hit"] = max(0.0, gh.get("hit", 0.0))
+        if gh["x"] < gh.get("escape_x", GHOST_ESCAPE_X):
+            return
+        gh["escaped"] = True
+        self.night_escaped = True
+        self.escaped += 1
+        self.msg = "鬼逃回巢穴回血了，下一夜满血回来"
+        self.events.append({"type": "escape", "x": gh["x"], "y": gh["y"]})
 
     def _update_ghost_vs_ai(self, gh, dt, rage):
         """鬼在邻居家：砸那边的门，人家的炮台也还手"""
@@ -1579,6 +1654,13 @@ def draw_ghosts(cv, game):
             cv.create_oval(gx - r * 0.28, gy + r * 0.05 + bob,
                            gx + r * 0.28, gy + r * 0.45 + bob,
                            fill=spec["eye"], width=0)
+        # 逃跑状态：金色虚线圈 + 头顶“逃”字，明确告诉玩家补刀窗口
+        if gh.get("fleeing"):
+            cv.create_oval(gx - r - 8, gy - r - 8 + bob,
+                           gx + r + 8, gy + r * 0.9 + bob,
+                           outline="#ffd24a", width=2, dash=(3, 3))
+            cv.create_text(gx, gy - r - 22 + bob, text="逃!",
+                           font=(UI_FONT, 9, "bold"), fill="#ffd24a")
         # 头顶留一条小血条，等级信息统一放到顶部 boss 条
         _bar(cv, gx - r, gy - r - 12 + bob, gx + r, gy - r - 7 + bob,
              gh["hp"] / gh["max"], "#e94560", back="#2a0d16")
@@ -1596,9 +1678,11 @@ def draw_boss(cv, game):
     ratio = max(0.0, min(1.0, gh["hp"] / gh["max"]))
     if ratio > 0:
         cv.create_rectangle(cx - hw + 1, cy - 11, cx - hw + 1 + (hw * 2 - 2) * ratio,
-                            cy + 11, fill="#cf3350", width=0)
+                            cy + 11, fill="#ffd24a" if gh.get("fleeing") else "#cf3350",
+                            width=0)
     cv.create_text(cx, cy, text=f"{spec['name']}  Lv{gh['lv']}   "
-                                f"{int(max(0, gh['hp']))}/{int(gh['max'])}",
+                                f"{int(max(0, gh['hp']))}/{int(gh['max'])}"
+                                + ("   ▶ 逃跑中!" if gh.get("fleeing") else ""),
                    font=(UI_FONT, 9, "bold"), fill="#ffffff")
 
 
@@ -1769,10 +1853,12 @@ def draw_over(cv, game):
                    font=(UI_FONT, 26, "bold"),
                    fill="#ffd24a" if win else C["ghost"])
     cv.create_text(ROOM_W // 2, ROOM_H // 2 + 8,
-                   text=f"守住 {game.night} 夜 · 击杀 {game.kills} 只",
+                   text=(f"鬼已打死 · 第 {game.night} 夜"
+                         if win else
+                         (f"床被拆了 · 击杀 {game.kills} 只")),
                    font=(UI_FONT, 12), fill=C["text"])
     cv.create_text(ROOM_W // 2, ROOM_H // 2 + 40,
-                   text=("点右下「无尽」再冲 5 夜"
+                   text=("点右下「无尽」继续挑战"
                          if win else "点右侧「重新开始」再来一局"),
                    font=(UI_FONT, 10), fill=C["dim"])
 
@@ -2034,7 +2120,7 @@ def draw_start(cv, ui, t):
                            fill="#7cf3ff", width=0)
 
     # 标题
-    ty = h * 0.30
+    ty = h * 0.28
     cv.create_text(w / 2 + 3, ty + 3, text="猛 鬼 宿 舍",
                    font=(UI_FONT, 40, "bold"), fill="#2a0a16")
     cv.create_text(w / 2, ty, text="猛 鬼 宿 舍",
@@ -2042,15 +2128,15 @@ def draw_start(cv, ui, t):
     cv.create_line(w / 2 - 96, ty + 34, w / 2 + 96, ty + 34,
                    fill="#e94560", width=3)
     cv.create_text(w / 2, ty + 58,
-                   text="守住第 8 夜 · 或者一直守下去",
+                   text="打死这只鬼就彻底通关 · 没打死它会回血再来",
                    font=(UI_FONT, 12), fill="#9fb0cc")
 
     # 三条规则
     rules = ("左键 建造 / 升级      右键 拆除",
              "床产金币 · 矿场躺赚 · 游戏机产闪电",
-             "每守过一夜 +1 科技点，右下角科研中心升级")
+             "鬼残血会逃跑；没补掉就回巢回血，下一夜满血回来")
     for i, line in enumerate(rules):
-        cv.create_text(w / 2, h * 0.43 + i * 23, text=line,
+        cv.create_text(w / 2, h * 0.40 + i * 20, text=line,
                        font=(UI_FONT, 9), fill="#7f90ad")
 
     def mode_button(bx, by, bw, bh, title, sub, fill, edge, tag):
@@ -2073,10 +2159,10 @@ def draw_start(cv, ui, t):
     bx = w / 2 - bw / 2
     by = h * 0.53
     ui["start_btn"] = mode_button(bx, by, bw, 58,
-                                  "▶  标准模式", "守住第 8 夜就通关",
+                                  "▶  标准模式", "打死这只鬼就彻底通关",
                                   "#0d3546", "#2d7590", "standard")
     ui["endless_btn"] = mode_button(bx, by + 70, bw, 50,
-                                    "♾  无尽模式", "鬼一波接一波，守到床被拆",
+                                    "♾  无尽模式", "鬼一波接一波，杀到床被拆",
                                     "#3a2440", "#7c4a86", "endless")
 
     cv.create_text(w / 2, h - 22, text="MiniOS · 猛鬼宿舍",
@@ -2375,7 +2461,7 @@ def open_dorm(main_app):
         hud.set(f"金{int(game.coins)}  电{int(game.lightning)}"
                 f"({game.bolt_rate:.2f}/s)  技{game.tech.points}  夜{game.night}  鬼{left}  "
                 f"活{len(game.alive_rooms())}/4  "
-                f"目标{game.night}/{'∞' if game.mode == 'endless' else game.win_night}  "
+                f"击杀{game.kills}/{'∞' if game.mode == 'endless' else game.win_night}  "
                 f"{door_txt}  床Lv{game.bed_lv} {game.income:.1f}/s"
                 + (f"  ⛏{game.mine_count} {game.mine_rate:.1f}/s"
                    if game.mine_count else ""))
@@ -2443,19 +2529,32 @@ def open_dorm(main_app):
                 ui["floats"].append({"x": ROOM_W - 80, "y": 64,
                                      "text": f"{game.ai[ev['idx']]['name']} 打死了鬼",
                                      "color": "#9fe6ff", "life": 1.4})
+            elif t == "flee":
+                ui["banner"] = {"title": "鬼 要 跑 了",
+                                "sub": "它只剩一口气，补刀！别让它逃出走廊",
+                                "kind": "door_break", "life": 1.8}
+                ui["floats"].append({"x": ev.get("x", ROOM_W - 80),
+                                     "y": ev.get("y", 240),
+                                     "text": "逃!", "color": "#ffd24a", "life": 1.1})
+            elif t == "escape":
+                ui["banner"] = {"title": "鬼 逃 了",
+                                "sub": "它回巢回血了，下一夜满血回来",
+                                "kind": "door_break", "life": 2.4}
             elif t == "wave":
                 nm = GHOSTS[ev["kind"]]["name"]
                 tgt = ev.get("target", 0)
-                if tgt:
+                if ev.get("healed"):
+                    where = "回血回来了，满血"
+                elif tgt:
                     where = f"先去砸 {game.ai[tgt - 1]['name']} 的门"
                 else:
                     where = "冲着你家来了，守住门"
                 ui["banner"] = {"title": f"第 {ev['n']} 夜",
-                                "sub": f"{nm} Lv{ev['n']} {where}",
+                                "sub": f"{nm} Lv{ev.get('lv', ev['n'])} {where}",
                                 "kind": "wave", "life": 1.7}
             elif t == "win":
                 ui["banner"] = {"title": "🏁 通 关 !",
-                                "sub": f"守住第 {game.win_night} 夜，点右侧可继续无尽",
+                                "sub": "鬼被打死了，点右侧进入无尽",
                                 "kind": "wave", "life": 3.0}
             elif t == "door_break":
                 ui["banner"] = {"title": "门 被 砸 开", "sub": "鬼进屋了！",
@@ -2532,8 +2631,8 @@ def open_dorm(main_app):
                 game.msg = ("无尽模式：没有终点，鬼一波比一波强；"
                             "先躺下攒金币，右下角科研中心能升级")
             else:
-                game.msg = ("天黑了：先躺下攒金币，右下角科研中心能升"
-                            "攻速 / 产金 / 门血")
+                game.msg = ("天黑了：先躺下攒金币，把这只鬼打死就彻底通关；"
+                            "没打死它会逃回巢穴回血，下一夜满血回来")
             try:
                 fr.destroy()
             except Exception:

@@ -1,5 +1,5 @@
 """
-MiniOS Lite v3.1 - 完整核心主系统
+MiniOS Lite v3.2 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -43,7 +43,7 @@ try:
 except Exception:
     _UI_ICON_DATA = {}
 
-SYS_NAME = "MiniOS Lite v3.1"
+SYS_NAME = "MiniOS Lite v3.2"
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
@@ -3915,8 +3915,8 @@ def run(app):
         # 尺寸统一交给 minios_ui.fit_window：按屏幕实际高度收窄并居中偏上，
         # 不会再出现「底部按钮被切到屏幕外」的情况（1080p@125% 只剩 816 高）
         # 窗口宽度跟着「字号」倍率走：字大了窗口还 680 宽，右边会被切掉
-        _w0 = max(680, int(680 * self.ui_scale()))
-        minios_ui.fit_window(win, _w0, 820, min_w=520, min_h=480)
+        _w0 = max(760, int(760 * self.ui_scale()))
+        minios_ui.fit_window(win, _w0, 840, min_w=560, min_h=500)
         win.configure(bg=Theme.BG_MAIN)
         win.resizable(True, True)
 
@@ -3925,17 +3925,35 @@ def run(app):
         win.grid_columnconfigure(0, weight=1)
         win.grid_rowconfigure(1, weight=1)
 
-        header = tk.Frame(win, bg=Theme.BG_CARD, height=56)
+        # 顶部做成一整块「控制台」：不再只是一行标题，给设置中心一个明确的视觉入口。
+        header = tk.Frame(win, bg=Theme.BG_PANEL, height=96)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
-        tk.Label(header, text="⚙️ 系统设置", font=(UI_FONT, 16, "bold"),
-                 bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=20, pady=12)
-        tk.Label(header, text="改动即时生效，并自动保存", font=(UI_FONT, 9),
-                 bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=20)
+        head_inner = tk.Frame(header, bg=Theme.BG_PANEL)
+        head_inner.pack(fill=tk.BOTH, expand=True, padx=22, pady=14)
+
+        logo = tk.Label(head_inner, text="⚙", font=(UI_FONT, 24),
+                        bg=Theme.BG_MAIN, fg=Theme.ACCENT,
+                        width=3, height=1, bd=0)
+        logo.pack(side=tk.LEFT, padx=(0, 14))
+        head_text = tk.Frame(head_inner, bg=Theme.BG_PANEL)
+        head_text.pack(side=tk.LEFT, fill=tk.Y)
+        tk.Label(head_text, text="设置中心", font=(UI_FONT, 19, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT, anchor="w").pack(anchor="w")
+        tk.Label(head_text, text="外观、桌面和系统偏好，改完立即生效",
+                 font=(UI_FONT, 9), bg=Theme.BG_PANEL,
+                 fg=Theme.TEXT_DIM, anchor="w").pack(anchor="w", pady=(3, 0))
+
+        head_right = tk.Frame(head_inner, bg=Theme.BG_PANEL)
+        head_right.pack(side=tk.RIGHT, fill=tk.Y)
+        tk.Label(head_right, text="● 自动保存", font=(UI_FONT, 9, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.BTN_SUCCESS).pack(anchor="e")
+        tk.Label(head_right, text=SYS_NAME.split()[-1], font=("Consolas", 9),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="e", pady=(4, 0))
 
         # 底部按钮条先创建、先 pack：pack 的顺序决定谁先抢到空间，
         # 后 pack 的控件在窗口不够高时会被挤掉半截
-        bar = tk.Frame(win, bg=Theme.BG_MAIN)
+        bar = tk.Frame(win, bg=Theme.BG_PANEL)
         bar.grid(row=3, column=0, sticky="ew", padx=Theme.PAD_OUT, pady=(0, Theme.PAD_IN))
 
         # 正文和底部按钮条之间一条 1px 细线，视觉上把两块分开
@@ -3944,7 +3962,7 @@ def run(app):
 
         # 设置项变多了，正文放进可滚动的画布，窗口再小也能翻到底
         holder = tk.Frame(win, bg=Theme.BG_MAIN)
-        holder.grid(row=1, column=0, sticky="nsew", padx=(18, 6), pady=(12, 6))
+        holder.grid(row=1, column=0, sticky="nsew", padx=(18, 6), pady=(14, 6))
         canvas = tk.Canvas(holder, bg=Theme.BG_MAIN, bd=0, highlightthickness=0)
         vbar = tk.Scrollbar(holder, orient=tk.VERTICAL, command=canvas.yview,
                             width=14)
@@ -4005,15 +4023,74 @@ def run(app):
 
         win.bind("<Destroy>", unbind_wheel, add="+")
 
+        # 顶部快速定位：设置项多了以后，比一路滚更省事。
+        quick = tk.Frame(content, bg=Theme.BG_MAIN)
+        quick.pack(fill=tk.X, pady=(0, 10))
+        tk.Label(quick, text="快速定位", font=(UI_FONT, 9),
+                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT,
+                                                            padx=(2, 10))
+
+        def scroll_to(label):
+            card = group_cards.get(label)
+            if card is None:
+                return
+            content.update_idletasks()
+            total = max(1, content.winfo_height())
+            canvas.yview_moveto(max(0.0, min(1.0, card.winfo_y() / total)))
+
+        def build_quick_nav():
+            for text, target in (("外观", "主题"), ("桌面", "时间与任务栏"),
+                                 ("应用", "第三方应用"), ("安全", "MiniOS Defender"),
+                                 ("账户", "账户")):
+                tk.Button(quick, text=text, command=lambda t=target: scroll_to(t),
+                          bg=Theme.BG_PANEL, fg=Theme.TEXT,
+                          activebackground=Theme.BG_HOVER,
+                          activeforeground=Theme.TEXT, relief=tk.FLAT,
+                          bd=0, font=(UI_FONT, 9), cursor="hand2",
+                          padx=10, pady=3).pack(side=tk.LEFT, padx=(0, 6))
+
+        group_cards = {}
+
         def make_group(title):
-            # 前面留一个空格：分组标题的 emoji 贴着边框画，左边会被裁掉半个字形
-            g = tk.LabelFrame(content, text=" " + title, font=(UI_FONT, 10, "bold"),
-                              bg=Theme.BG_MAIN, fg=Theme.ACCENT, bd=0,
-                              relief=tk.FLAT, labelanchor="nw",
-                              highlightthickness=1,
-                              highlightbackground=Theme.BORDER)
-            g.pack(fill=tk.X, pady=(0, Theme.GAP))
-            return g
+            """一块设置卡片：左侧色条 + 顶部小标题 + 干净的内容区。"""
+            raw = title.strip()
+            parts = raw.split(" ", 1)
+            if len(parts) == 2 and parts[0] and not parts[0][0].isalnum():
+                icon, label = parts[0], parts[1]
+            else:
+                icon, label = "", raw
+            tone = {
+                "主题": Theme.ACCENT, "界面字体": Theme.ACCENT2,
+                "语言": "#66d9ff", "桌面壁纸": Theme.GOLD,
+                "时间与任务栏": "#7cf3ff", "桌面": Theme.ACCENT,
+                "桌面小组件": "#8ef0c0", "第三方应用": "#c07bff",
+                "MiniOS Defender": Theme.BTN_WARNING, "账户": Theme.BTN_SUCCESS,
+                "关于": Theme.TEXT_DIM,
+            }.get(label, Theme.ACCENT)
+
+            card = tk.Frame(content, bg=Theme.BG_MAIN,
+                            highlightthickness=1,
+                            highlightbackground=Theme.BORDER)
+            card.pack(fill=tk.X, pady=(0, 10))
+            rail = tk.Frame(card, bg=tone, width=3)
+            rail.pack(side=tk.LEFT, fill=tk.Y)
+            wrap = tk.Frame(card, bg=Theme.BG_MAIN)
+            wrap.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+            head = tk.Frame(wrap, bg=Theme.BG_MAIN)
+            head.pack(fill=tk.X, padx=15, pady=(11, 0))
+            if icon:
+                tk.Label(head, text=icon, font=(UI_FONT, 11),
+                         bg=Theme.BG_MAIN, fg=tone).pack(side=tk.LEFT,
+                                                          padx=(0, 7))
+            tk.Label(head, text=label, font=(UI_FONT, 11, "bold"),
+                     bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                     anchor="w").pack(side=tk.LEFT)
+
+            body = tk.Frame(wrap, bg=Theme.BG_MAIN)
+            body.pack(fill=tk.X, padx=15, pady=(7, 12))
+            group_cards[label] = card
+            return body
 
         def make_check(parent_, text, var, key):
             return tk.Checkbutton(parent_, text=text, variable=var,
@@ -4530,6 +4607,9 @@ def run(app):
         HoverButton(row, "ℹ️ 打开关于", self.about, Theme.BTN_PURPLE,
                     width=10).pack(side=tk.RIGHT)
 
+        # 所有分组都建好之后，再把快速定位按钮插进顶部导航。
+        build_quick_nav()
+
         # ================= 底部按钮（固定在窗口底部，不随正文滚动） =================
 
         def do_reset():
@@ -4547,12 +4627,15 @@ def run(app):
             except Exception:
                 pass
 
+        tk.Label(bar, text="设置会自动保存到 data/settings.json",
+                 font=(UI_FONT, 8), bg=Theme.BG_PANEL,
+                 fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=(2, 14))
         HoverButton(bar, "♻️ 恢复默认设置", do_reset, Theme.BTN_DEFAULT,
                     width=14).pack(side=tk.LEFT)
         HoverButton(bar, "📂 打开虚拟磁盘", self.file_manager, Theme.BTN_PRIMARY,
                     width=14).pack(side=tk.LEFT, padx=Theme.GAP)
         HoverButton(bar, "🗑 关闭", lambda: win._on_close(), Theme.BTN_DANGER,
-                    width=14).pack(side=tk.RIGHT)
+                    width=10).pack(side=tk.RIGHT)
 
         # ---------- 长文字自动换行 ----------
         # 换成大字（字号 ×1.3）以后，原来那些「一行到底」的说明文字会超出窗口右边，
