@@ -1,0 +1,11 @@
+build/
+data/
+repo/
+__pycache__/
+*.py[cod]
+*.spec
+
+/preview*.png
+/fullscreen.png
+/taskbar_strip.png
+/assets/icon_preview.png
