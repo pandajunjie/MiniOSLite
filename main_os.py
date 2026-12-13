@@ -4134,14 +4134,14 @@ def run(app):
         def lang_notice():
             messagebox.showinfo(
                 "语言设置",
-                "当前系统是 Windows 11 家庭单语言版。\n\n"
-                "这个版本只预装并支持一种显示语言，不能像专业版那样安装 English 语言包，\n"
+                "当前系统是 MiniOS Lite 家庭单语言版。\n\n"
+                "这个版本只预装并支持一种显示语言，不能像多语言版那样安装 English 语言包，\n"
                 "所以设置里不提供语言切换。",
                 parent=win)
 
         HoverButton(rowl, "🌐 语言设置", lang_notice, Theme.BTN_DEFAULT,
                     width=12).pack(side=tk.LEFT, padx=(18, 0))
-        tk.Label(gl, text="当前版本：Windows 11 家庭单语言版（Home Single Language），仅支持简体中文。",
+        tk.Label(gl, text="当前版本：MiniOS Lite 家庭单语言版（Single Language），仅支持简体中文。",
                  font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
                  justify="left", wraplength=580).pack(anchor="w", padx=12, pady=(0, 8))
 

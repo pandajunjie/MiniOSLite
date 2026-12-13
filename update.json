@@ -1,11 +1,11 @@
 {
   "version": "2.8.4",
   "notes": [
-    "设置中心加入家庭单语言版语言提示"
+    "语言提示改为 MiniOS Lite 家庭单语言版"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "00dee4a4a28347b44a7dd29ad5dda77445980dc37ea439e4cc7de749b1b110a5",
+      "sha256": "d4f3740e4a6c45d537a3af8d0c7192272de07913053b5145f81d5256ff997052",
       "size": 202628
     },
     "apps_core.py": {
@@ -41,8 +41,8 @@
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "476d9427f805d0b7a6644726530b9d74ee45a5c8177857384dba2a6f163f9eb8",
-      "size": 6631
+      "sha256": "c4b9ceb0c47ea64d7249e28468514d08a84020469ac72516900210f1e4f87e31",
+      "size": 6632
     }
   }
 }
