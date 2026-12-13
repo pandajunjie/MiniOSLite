@@ -331,9 +331,10 @@ class AppStore:
 
         self.window = self.main_app.register_window(tk.Toplevel(self.parent))
         self.window.title("🛍️ MiniOS App Store")
-        self.window.geometry("720x520")
+        self.window.geometry("760x560")
+        self.window.minsize(640, 480)
         self.window.configure(bg=Theme.BG_MAIN)
-        self.window.resizable(False, False)
+        self.window.resizable(True, True)
 
         header = tk.Frame(self.window, bg=Theme.BG_CARD, height=60)
         header.pack(fill=tk.X)
@@ -361,12 +362,14 @@ class AppStore:
         )
 
         # 将 list_frame 放入 Canvas
-        self.canvas_window = self.canvas.create_window((0, 0), window=self.list_frame, anchor="nw", width=680)
+        self.canvas_window = self.canvas.create_window((0, 0), window=self.list_frame, anchor="nw", width=700)
         self.canvas.configure(yscrollcommand=scrollbar.set)
 
         self.canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
+        # 让卡片宽度跟着 Canvas 走，窗口缩放时按钮不会被挤出右侧
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
         # 绑定鼠标滚轮事件
         self.window.bind_all("<MouseWheel>", self._on_mousewheel)
         # ========================================================
@@ -386,6 +389,7 @@ class AppStore:
             return
 
         # 清空旧列表
+        self._desc_labels = []
         for widget in self.list_frame.winfo_children():
             widget.destroy()
 
@@ -394,25 +398,64 @@ class AppStore:
 
         # 强制刷新一下，确保滚动区域计算正确
         self.list_frame.update_idletasks()
+        self._on_canvas_configure()
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas_configure(self, event=None):
+        """让 Canvas 内的列表宽度始终等于可见宽度，避免右侧按钮被裁掉。"""
+        if not getattr(self, "canvas_window", None):
+            return
+        try:
+            width = int(event.width) if event is not None else self.canvas.winfo_width()
+        except Exception:
+            width = self.canvas.winfo_width()
+        width = max(1, width)
+        try:
+            self.canvas.itemconfigure(self.canvas_window, width=width)
+        except Exception:
+            return
+        self._sync_desc_wrap(width)
+
+    def _sync_desc_wrap(self, width=None):
+        """根据剩余宽度调整描述换行，左侧标题和右侧按钮永远留出空间。"""
+        if width is None:
+            try:
+                width = self.canvas.winfo_width()
+            except Exception:
+                width = 680
+        wrap = max(190, int(width) - 420)
+        for label in list(getattr(self, "_desc_labels", [])):
+            try:
+                if label.winfo_exists():
+                    label.configure(wraplength=wrap)
+            except Exception:
+                pass
 
     def _create_app_card(self, app_id, info):
         card = tk.Frame(self.list_frame, bg=Theme.BG_PANEL, bd=1, relief=tk.SOLID)
         card.pack(fill=tk.X, pady=6, padx=5)
+        # 中间描述列吃掉剩余空间，左右两列固定；比原来的 pack 更抗缩窄
+        card.grid_columnconfigure(1, weight=1)
 
         left = tk.Frame(card, bg=Theme.BG_PANEL)
-        left.pack(side=tk.LEFT, fill=tk.Y, padx=15, pady=10)
-        tk.Label(left, text=f"{info['icon']} {info['name']}", font=(UI_FONT, 14, "bold"), 
+        left.grid(row=0, column=0, sticky="nw", padx=(15, 10), pady=10)
+        tk.Label(left, text=f"{info['icon']} {info['name']}", font=(UI_FONT, 14, "bold"),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(anchor="w")
-        
+
         meta_text = f"版本: {info['version']}  |  开发者: {info['author']}"
-        tk.Label(left, text=meta_text, font=(UI_FONT, 9), 
+        tk.Label(left, text=meta_text, font=(UI_FONT, 9),
                  bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w", pady=(3, 0))
 
+        right = tk.Frame(card, bg=Theme.BG_PANEL)
+        right.grid(row=0, column=2, sticky="ne", padx=(10, 15), pady=10)
+
         mid = tk.Frame(card, bg=Theme.BG_PANEL)
-        mid.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
-        tk.Label(mid, text=info["desc"], font=(UI_FONT, 10), 
-                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM, wraplength=350, justify="left").pack(anchor="w")
+        mid.grid(row=0, column=1, sticky="nsew", padx=10, pady=10)
+        desc = tk.Label(mid, text=info["desc"], font=(UI_FONT, 10),
+                        bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM,
+                        wraplength=260, justify="left")
+        desc.pack(anchor="w")
+        self._desc_labels.append(desc)
 
         # 安装位置提示：桌面可见 / 仅磁盘
         if app_id in self.installed_apps:
@@ -423,9 +466,6 @@ class AppStore:
                      bg=Theme.BG_PANEL,
                      fg=Theme.BTN_SUCCESS if on_desktop else Theme.TEXT_DIM
                      ).pack(anchor="w", pady=(6, 0))
-
-        right = tk.Frame(card, bg=Theme.BG_PANEL)
-        right.pack(side=tk.RIGHT, fill=tk.Y, padx=15, pady=10)
 
         if app_id in self.installed_apps:
             tk.Button(right, text="▶ 打开", font=(UI_FONT, 10, "bold"),

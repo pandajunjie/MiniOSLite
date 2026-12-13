@@ -1,11 +1,11 @@
 {
-  "version": "2.8.5",
+  "version": "2.8.6",
   "notes": [
-    "新增《守夜人协议》规则怪谈解谜游戏，支持四夜流程、随机规则与多结局"
+    "修复 App Store 窄窗口下按钮被截断，卡片支持自适应缩放"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "9b0a9bcd36a41033d4ad578e4966c475bb771731d7d8eee51ce764a6c5f4f765",
+      "sha256": "e183d4d3b027d7b40f08a0912377bf093a8b898d05f8408d8ee90281a8d8f1fc",
       "size": 202877
     },
     "apps_core.py": {
@@ -29,8 +29,8 @@
       "size": 151095
     },
     "app_store.py": {
-      "sha256": "312989b39c37efa4d6b54119f7469e56202b94c668f6fb4d6eb798a574d2dc9b",
-      "size": 74703
+      "sha256": "e22a46121ceeb868618727ef1d56d866a0e0a5c95aa29650bf696369e2e53543",
+      "size": 76351
     },
     "apps_webview.py": {
       "sha256": "7d3b147ea8b0ecfed86952240a1a4041d78f6b732d0160df5cff8d482fc39957",
@@ -45,8 +45,8 @@
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "dbf62b17671a1e626e159353641d257099c3feacad785221796d8b48e35c131c",
-      "size": 6972
+      "sha256": "561259755caca1b053c58ab34d261140ff562c405e5dab1d7fa17ec78a5d4905",
+      "size": 7165
     }
   }
 }
