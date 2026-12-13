@@ -1,5 +1,5 @@
 """
-MiniOS Lite v3.0 - 完整核心主系统
+MiniOS Lite v3.1 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -38,8 +38,12 @@ try:
 except Exception:
     _ICON_DATA = {}
     _PET_DATA = {}
+try:
+    from icons_data import UI_ICONS as _UI_ICON_DATA
+except Exception:
+    _UI_ICON_DATA = {}
 
-SYS_NAME = "MiniOS Lite v3.0"
+SYS_NAME = "MiniOS Lite v3.1"
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
@@ -2196,6 +2200,33 @@ def run(app):
         cache[key] = small
         return small
 
+    def _ui_icon(self, name, size=24):
+        """开始菜单等系统控件用的小图标（和桌面图标同一套绘制语言）。"""
+        b64 = _UI_ICON_DATA.get(name)
+        if not b64:
+            return None
+        cache = getattr(self, "_ui_icon_cache", None)
+        if cache is None:
+            cache = self._ui_icon_cache = {}
+        key = (name, int(size))
+        if key in cache:
+            return cache[key]
+        img = None
+        try:
+            import base64 as _b64
+            import io as _io
+            from PIL import Image as _Im, ImageTk as _ImTk
+            raw = _Im.open(_io.BytesIO(_b64.b64decode(b64))).convert("RGBA")
+            img = _ImTk.PhotoImage(raw.resize((int(size), int(size)), _Im.LANCZOS))
+        except Exception:
+            try:
+                img = tk.PhotoImage(data=b64)
+            except Exception:
+                img = None
+        if img is not None:
+            cache[key] = img
+        return img
+
     def _icon_palette(self):
         """(底色, 悬停色, 文字色)：悬停色按壁纸明暗往白/黑调，深桌面亮一点、浅桌面暗一点"""
         if self._wallpaper_lum is not None:
@@ -2781,7 +2812,7 @@ def run(app):
             full = name
             key = self._icon_key(full)
             label = (full[:8] + "…") if len(full) > 8 else full
-            # 窗口刚注册时标题还是 "MiniOS Lite v3.0"，那时查不到图标；
+            # 窗口刚注册时标题还是 "MiniOS Lite v3.1"，那时查不到图标；
             # 标题补回来之后，顺手把小图标也补上。
             # 注意：Tk 按钮的 image 选项默认是空字符串（不是 None），
             # 判断必须用「空不空」，否则永远不会走到补图这一步，
@@ -3135,8 +3166,14 @@ def run(app):
         user_frame = tk.Frame(self.start_menu, bg=Theme.BG_CARD, height=60)
         user_frame.pack(fill=tk.X)
         user_frame.pack_propagate(False)
-        tk.Label(user_frame, text="👤", font=("Segoe UI Emoji", 20),
-                 bg=Theme.BG_CARD, fg=Theme.ACCENT).pack(side=tk.LEFT, padx=15)
+        user_img = self._ui_icon("user", 30)
+        if user_img is not None:
+            user_lbl = tk.Label(user_frame, image=user_img, bg=Theme.BG_CARD)
+            user_lbl.image = user_img
+        else:
+            user_lbl = tk.Label(user_frame, text="👤", font=("Segoe UI Emoji", 20),
+                                bg=Theme.BG_CARD, fg=Theme.ACCENT)
+        user_lbl.pack(side=tk.LEFT, padx=15)
         tk.Label(user_frame, text=self.login_user, font=(UI_FONT, 13, "bold"),
                  bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, pady=18)
 
@@ -3147,8 +3184,14 @@ def run(app):
                               highlightbackground=Theme.BG_HOVER,
                               highlightthickness=1)
         search_box.pack(fill=tk.X)
-        tk.Label(search_box, text="🔍", bg=Theme.BG_CARD, fg=Theme.TEXT_DIM,
-                 font=("Segoe UI Emoji", 11)).pack(side=tk.LEFT, padx=8, pady=6)
+        search_img = self._ui_icon("search", 20)
+        if search_img is not None:
+            search_lbl = tk.Label(search_box, image=search_img, bg=Theme.BG_CARD)
+            search_lbl.image = search_img
+            search_lbl.pack(side=tk.LEFT, padx=8, pady=6)
+        else:
+            tk.Label(search_box, text="🔍", bg=Theme.BG_CARD, fg=Theme.TEXT_DIM,
+                     font=("Segoe UI Emoji", 11)).pack(side=tk.LEFT, padx=8, pady=6)
         self.search_entry = tk.Entry(search_box, font=(UI_FONT, 10),
                                       bg=Theme.BG_CARD, fg=Theme.TEXT,
                                       insertbackground=Theme.ACCENT,
@@ -3185,14 +3228,34 @@ def run(app):
                                        bg=Theme.START_BG, fg=Theme.TEXT_DIM)
         self.menu_ver_label.pack(side=tk.RIGHT)
 
-        self.menu_listbox = tk.Listbox(
-            list_frame, font=(UI_FONT, 11), bg=Theme.START_BG, fg=Theme.TEXT,
-            selectbackground=Theme.BG_HOVER, selectforeground=Theme.TEXT,
-            relief=tk.FLAT, bd=0, highlightthickness=0, activestyle="none"
+        # 开始菜单改成带图标的列表。旧版是 Listbox + emoji 文本前缀，
+        # emoji 在 Tk 8.6 里只有单色轮廓；现在用和桌面同源的彩色 PNG。
+        style = ttk.Style(self.start_menu)
+        style.configure(
+            "MiniOSStart.Treeview",
+            background=Theme.START_BG, fieldbackground=Theme.START_BG,
+            foreground=Theme.TEXT, borderwidth=0, relief="flat",
+            rowheight=max(28, int(32 * _z)), font=(UI_FONT, 10),
         )
-        self.menu_listbox.pack(fill=tk.BOTH, expand=True)
-        self.menu_listbox.bind("<ButtonRelease-1>", self._on_menu_select)
-        self.menu_listbox.bind("<Return>", self._on_menu_select)
+        style.map(
+            "MiniOSStart.Treeview",
+            background=[("selected", Theme.START_HOVER)],
+            foreground=[("selected", Theme.TEXT)],
+        )
+        self.menu_tree = ttk.Treeview(
+            list_frame, show="tree", selectmode="browse",
+            style="MiniOSStart.Treeview",
+        )
+        self.menu_tree.column("#0", width=max(250, int(285 * _z)), stretch=True)
+        menu_scroll = ttk.Scrollbar(list_frame, orient="vertical",
+                                    command=self.menu_tree.yview)
+        self.menu_tree.configure(yscrollcommand=menu_scroll.set)
+        self.menu_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        menu_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.menu_tree.bind("<ButtonRelease-1>", self._on_menu_select)
+        self.menu_tree.bind("<Return>", self._on_menu_select)
+        self._menu_item_map = {}
+        self._menu_images = []
 
         # ==========================================
         # 1. 重置列表（防止重复添加）
@@ -3245,11 +3308,23 @@ def run(app):
         bottom_frame.pack_propagate(False)
         tk.Frame(bottom_frame, bg=Theme.BG_CARD, height=1).pack(fill=tk.X)
 
-        self.power_btn = tk.Button(
-            bottom_frame, text="⏻ 电源", command=self._popup_power_menu,
-            font=(UI_FONT, 10, "bold"), bg=Theme.START_BG, fg=Theme.BTN_DANGER,
-            activebackground=Theme.BG_HOVER, relief=tk.FLAT, cursor="hand2", bd=0, padx=15
-        )
+        power_img = self._ui_icon("power", 16)
+        if power_img is not None:
+            self.power_btn = tk.Button(
+                bottom_frame, text=" 电源", image=power_img, compound="left",
+                command=self._popup_power_menu,
+                font=(UI_FONT, 10, "bold"), bg=Theme.START_BG, fg=Theme.BTN_DANGER,
+                activebackground=Theme.BG_HOVER, relief=tk.FLAT, cursor="hand2",
+                bd=0, padx=12,
+            )
+            self.power_btn.image = power_img
+        else:
+            self.power_btn = tk.Button(
+                bottom_frame, text="⏻ 电源", command=self._popup_power_menu,
+                font=(UI_FONT, 10, "bold"), bg=Theme.START_BG, fg=Theme.BTN_DANGER,
+                activebackground=Theme.BG_HOVER, relief=tk.FLAT, cursor="hand2",
+                bd=0, padx=15,
+            )
         self.power_btn.pack(side=tk.RIGHT, pady=6)
         self.power_btn.bind("<Enter>", lambda e: self.power_btn.config(bg=Theme.BG_HOVER))
         self.power_btn.bind("<Leave>", lambda e: self.power_btn.config(bg=Theme.START_BG))
@@ -3257,10 +3332,26 @@ def run(app):
         self.start_menu_open = False
 
     def _populate_menu(self, apps):
-        self.menu_listbox.delete(0, tk.END)
+        self.menu_tree.delete(*self.menu_tree.get_children())
         self.menu_filtered = list(apps)
-        for icon, name, _ in apps:
-            self.menu_listbox.insert(tk.END, f"  {icon}  {name}")
+        self._menu_item_map = {}
+        self._menu_images = []
+        for idx, (icon, name, _cmd) in enumerate(apps):
+            img = self._icon_small(name, 2)
+            # Treeview 的 image 参数不能直接吃 None，用空字符串回退到 emoji 文本
+            iid = self.menu_tree.insert(
+                "", "end",
+                text=f"  {name}" if img is not None else f"  {icon}  {name}",
+                image=img if img is not None else "",
+                values=(name,),
+            )
+            self._menu_item_map[iid] = idx
+            if img is not None:
+                self._menu_images.append(img)
+        children = self.menu_tree.get_children()
+        if children:
+            self.menu_tree.selection_set(children[0])
+            self.menu_tree.focus(children[0])
 
     def _filter_menu(self, event=None):
         keyword = self.search_entry.get().strip().lower()
@@ -3319,10 +3410,16 @@ def run(app):
         return 0
 
     def _on_menu_select(self, event=None):
-        sel = self.menu_listbox.curselection()
-        if not sel: return
-        idx = sel[0]
-        if idx >= len(self.menu_filtered): return
+        sel = self.menu_tree.selection()
+        if not sel:
+            iid = self.menu_tree.focus()
+            if not iid:
+                return
+        else:
+            iid = sel[0]
+        idx = self._menu_item_map.get(iid)
+        if idx is None or idx >= len(self.menu_filtered):
+            return
         _, _, cmd = self.menu_filtered[idx]
         self.hide_start_menu()
         self.root.after(80, cmd)
@@ -3414,7 +3511,7 @@ def run(app):
             btn_x = self.root.winfo_x() + 10
             btn_y = self.root.winfo_y() + self.root.winfo_height() - 60
 
-        menu_w, menu_h = 320, 500
+        menu_w, menu_h = int(320 * self.zoom()), int(500 * self.zoom())
         screen_h = self.root.winfo_screenheight()
         x, y = btn_x, btn_y - menu_h - 5
         if y < 0: y = 5
@@ -3431,7 +3528,7 @@ def run(app):
 
         self.search_entry.delete(0, tk.END)
         self._populate_menu(self.all_apps)
-        self.menu_listbox.focus_set()
+        self.menu_tree.focus_set()
         self.start_menu.bind("<FocusOut>", self._on_menu_focus_out)
 
     def _on_menu_focus_out(self, event):

@@ -26,6 +26,7 @@
 - 界面整体缩放：85% / 100% / 115% / 130%，窗口、桌面图标、任务栏、开始菜单按比例重排
 - 高 DPI 清晰渲染开关：125% 缩放下不再被 Windows 整块位图放大，字边变锐利
 - 桌面小组件：时钟、便签、磁盘占用、天气，可拖动、位置记进配置
+- 桌面/开始菜单图标统一为深色圆角牌 + 线性图形，按 4 倍画布绘制后重采样；开始菜单改为带图标的列表，不再用 emoji 前缀
 - 三块工作区：`Ctrl+1/2/3` 直接切、`Ctrl+←/→` 轮换，任务栏 1 2 3 方块亮着的是当前区，切区时窗口自动收起/恢复
 
 **内置应用**（二十多个）
@@ -80,7 +81,8 @@ update.json       自更新清单
 
 data/             运行期数据（用户设置、已装应用、天气缓存、待办）
 tools/            开发工具，不随程序一起发布
-  make_icons.py     重新生成图标
+  make_icons.py     图标生成旧入口（转交 make_icons_v2.py）
+  make_icons_v2.py  绘制统一风格的桌面/开始菜单图标
   make_update.py    生成 update.json
   make_snapshot.py  打版本快照
   publish_github.py 发布到仓库
@@ -93,7 +95,7 @@ archive/          历史归档：versions/ 版本快照、merged_*/ 已合并的
 
 ## 版本
 
-当前 **v3.0**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
+当前 **v3.1**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
 
 更新走 `update.json` + GitHub raw 直链，不需要 token；只有在下载失败时才会退回本地缓存并提示。
 

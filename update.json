@@ -1,12 +1,12 @@
 {
-  "version": "3.0",
+  "version": "3.1",
   "notes": [
-    "v3.0：新增《门外人》山村敲门怪谈，多夜流程与隐藏反转"
+    "v3.1：桌面与开始菜单图标重构"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "73c0e2b95cd6e3c62dea047b5421e226769a6c7a0ce503592107a5dd47a44afd",
-      "size": 203096
+      "sha256": "72deccdadf7e89bc8d7c6a7470bebecebc0a93d334d3619fbc331f0d95e2e384",
+      "size": 207125
     },
     "apps_core.py": {
       "sha256": "a559f99385b685c945532f0df8bae57d8dd6dd446426d128842144ca8d71e9ce",
@@ -25,8 +25,8 @@
       "size": 41908
     },
     "icons_data.py": {
-      "sha256": "95c33b8254ad259d658ce31d867737bc1d3e24a399915a388c93a488bcc286ad",
-      "size": 158159
+      "sha256": "1928ec8d3585f13cf8faf6716b613c3082ac94c8ad32cd6c800479d18bc230d0",
+      "size": 208813
     },
     "app_store.py": {
       "sha256": "e22a46121ceeb868618727ef1d56d866a0e0a5c95aa29650bf696369e2e53543",
@@ -49,8 +49,8 @@
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "3e84ba842fc70b309c934207f25abd9cf57855a625e1423a119a8c118fcd45a2",
-      "size": 7654
+      "sha256": "e52e611e1b314a3a6fc45866557fc1eb91825762e771b4039812bd153424a871",
+      "size": 8005
     }
   }
 }
