@@ -494,6 +494,14 @@ class AppMixin:
 
         HoverButton(win, "🎲 开始抽签", draw, Theme.BTN_PRIMARY, width=14).pack(pady=5)
 
+    def game_nightwatch(self):
+        """规则怪谈叙事解谜：守夜人协议。"""
+        try:
+            from apps_nightwatch import open_nightwatch
+            return open_nightwatch(self)
+        except Exception as e:
+            messagebox.showerror("启动失败", f"守夜人协议启动失败：\n{e}")
+
     def game_guess(self):
         win = self.register_window(tk.Toplevel())
         win.title("猜数字")

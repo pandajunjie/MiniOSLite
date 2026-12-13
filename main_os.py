@@ -1,5 +1,5 @@
 """
-MiniOS Lite v2.8.4 - 完整核心主系统
+MiniOS Lite v2.8.5 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -39,7 +39,7 @@ except Exception:
     _ICON_DATA = {}
     _PET_DATA = {}
 
-SYS_NAME = "MiniOS Lite v2.8.4"
+SYS_NAME = "MiniOS Lite v2.8.5"
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
@@ -2028,6 +2028,7 @@ def run(app):
             ("🔢", "计算器", self.calculator),
             ("⏱", "倒计时", self.timer_tool),
             ("🌤️", "天气预报", self.weather),
+            ("🕯", "守夜人协议", self.game_nightwatch),
         ]
 
         # 读取 App Store 已安装的应用
@@ -2779,7 +2780,7 @@ def run(app):
             full = name
             key = self._icon_key(full)
             label = (full[:8] + "…") if len(full) > 8 else full
-            # 窗口刚注册时标题还是 "MiniOS Lite v2.8.4"，那时查不到图标；
+            # 窗口刚注册时标题还是 "MiniOS Lite v2.8.5"，那时查不到图标；
             # 标题补回来之后，顺手把小图标也补上。
             # 注意：Tk 按钮的 image 选项默认是空字符串（不是 None），
             # 判断必须用「空不空」，否则永远不会走到补图这一步，
@@ -3207,6 +3208,7 @@ def run(app):
             ("🐍", "贪吃蛇", self.game_snake),
             ("⚫", "五子棋", self.game_gobang),
             ("💣", "扫雷", self.game_mine),
+            ("🕯", "守夜人协议", self.game_nightwatch),
             ("🎨", "更换壁纸", self.change_wallpaper),
             ("🌤️", "天气预报", self.weather),
             ("🌐", "网络状态", self.net_panel_window),
@@ -3285,6 +3287,7 @@ def run(app):
         "贪吃蛇": ["蛇", "贪吃", "游戏", "好玩", "娱乐", "tcs", "snake"],
         "五子棋": ["五子", "棋", "下棋", "游戏", "好玩", "娱乐", "wzq", "gomoku"],
         "扫雷": ["扫雷", "雷", "游戏", "好玩", "娱乐", "sl", "mine"],
+        "守夜人协议": ["守夜", "守夜人", "规则", "怪谈", "恐怖", "解谜", "剧情", "syr", "nightwatch"],
         "更换壁纸": ["壁纸", "背景", "换背景", "桌面", "bz", "wallpaper"],
         "天气预报": ["天气", "气温", "下雨", "温度", "tq", "weather"],
         "网络状态": ["网络", "网速", "延迟", "wifi", "wl", "net"],

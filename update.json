@@ -1,16 +1,16 @@
 {
-  "version": "2.8.4",
+  "version": "2.8.5",
   "notes": [
-    "语言提示改为 MiniOS Lite 家庭单语言版"
+    "新增《守夜人协议》规则怪谈解谜游戏，支持四夜流程、随机规则与多结局"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "d4f3740e4a6c45d537a3af8d0c7192272de07913053b5145f81d5256ff997052",
-      "size": 202628
+      "sha256": "9b0a9bcd36a41033d4ad578e4966c475bb771731d7d8eee51ce764a6c5f4f765",
+      "size": 202877
     },
     "apps_core.py": {
-      "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
-      "size": 170166
+      "sha256": "851f6e1692d096d92483c2b203a6b0baae93206bf881b40964ccfab1e7c7c89f",
+      "size": 170488
     },
     "apps_games.py": {
       "sha256": "1a1a2653bb8a626297a7d143c9c35a18327be60cfbef593f4f96e1b43643fe85",
@@ -25,8 +25,8 @@
       "size": 41908
     },
     "icons_data.py": {
-      "sha256": "8967a60c44703e0d9b79629eca58e73afa31e6c77f879f7f112cd0ba7ac5bb5e",
-      "size": 146778
+      "sha256": "955e4537e332cbf6d1b99763ba212712af68d5b84b6542a2d39e2a69c632255e",
+      "size": 151095
     },
     "app_store.py": {
       "sha256": "312989b39c37efa4d6b54119f7469e56202b94c668f6fb4d6eb798a574d2dc9b",
@@ -36,13 +36,17 @@
       "sha256": "7d3b147ea8b0ecfed86952240a1a4041d78f6b732d0160df5cff8d482fc39957",
       "size": 11399
     },
+    "apps_nightwatch.py": {
+      "sha256": "5539664aafafedf2f9ada3b65b93e11512d0308d3796544088b755fc639f0872",
+      "size": 50602
+    },
     "updater.py": {
       "sha256": "8822a2fe7b824d33593a2ad5b93ffcb5ac61427d936777616d1aedc16207e55c",
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "c4b9ceb0c47ea64d7249e28468514d08a84020469ac72516900210f1e4f87e31",
-      "size": 6632
+      "sha256": "dbf62b17671a1e626e159353641d257099c3feacad785221796d8b48e35c131c",
+      "size": 6972
     }
   }
 }
