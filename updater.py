@@ -33,7 +33,8 @@ import urllib.error
 import urllib.request
 
 # ---------------- 可配置 ----------------
-DEFAULT_REPO = "Pandajunjie/MiniOS"
+DEFAULT_REPO = "pandajunjie/MiniOSLite"
+LEGACY_REPOS = {"pandajunjie/minios", "pandajunjie/minioslite"}
 DEFAULT_BRANCH = "main"
 DEFAULT_BASE = "https://raw.githubusercontent.com/{repo}/{branch}/{name}"
 
@@ -467,7 +468,8 @@ class History:
         try:
             with open(self.cache_path, encoding="utf-8") as f:
                 data = json.load(f)
-            if data.get("repo") != self.repo or data.get("branch") != self.branch:
+            repo = str(data.get("repo") or "").lower()
+            if repo not in LEGACY_REPOS or data.get("branch") != self.branch:
                 return None
             entries = data.get("entries") or []
             if not isinstance(entries, list) or not entries:
@@ -507,21 +509,24 @@ class History:
             raise
 
     def _manifest_at(self, sha):
-        """按 commit 直接读 update.json：走 raw 直链，不消耗 API 配额。
+        """按 commit 直接读 update.json。
 
-        老实现用 api.github.com/contents?ref=…，一个版本列表要点十几次接口，
-        很容易撞上限流；raw 直链按 sha 取文件，内容固定、无配额。
+        依次尝试 jsDelivr、代理、官方 raw；每个通道只等 8 秒，
+        避免某个通道卡住时整个“历史版本”窗口几分钟读不出来。
         """
-        url = RAW_REV.format(repo=self.repo, rev=sha, name=MANIFEST_NAME)
-        for attempt in range(2):
+        for url in self.net.urls_for(MANIFEST_NAME, rev=sha):
             try:
                 req = urllib.request.Request(
-                    url, headers={"User-Agent": "MiniOS-Updater/1.0"})
-                with urllib.request.urlopen(req, timeout=self.net.timeout) as r:
+                    url,
+                    headers={
+                        "User-Agent": "MiniOS-Updater/1.0",
+                        "Cache-Control": "no-cache",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=8) as r:
                     return json.loads(r.read(1 << 20).decode("utf-8-sig"))
             except Exception:
-                if attempt == 0:
-                    time.sleep(0.5)
+                continue
         return None
 
     @staticmethod
@@ -573,12 +578,15 @@ class History:
         self._stale = ""
         if isinstance(commits, dict):
             commits = [commits]
+        commits = [c for c in commits if c.get("sha")]
+        # 12 个 commit 串行拉 update.json，遇到 raw 超时就要等好几分钟；
+        # 这里并发 6 路，顺序不变，最慢也就一两个通道的超时时间。
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            manifests = list(pool.map(lambda c: self._manifest_at(c["sha"]), commits))
         out = []
-        for c in commits:
-            sha = c.get("sha")
-            if not sha:
-                continue
-            m = self._manifest_at(sha)
+        for c, m in zip(commits, manifests):
+            sha = c["sha"]
             if not (m and isinstance(m.get("files"), dict) and "main_os.py" in m["files"]):
                 # 没有 update.json 的 commit 连每个文件的哈希都没有，
                 # 回滚过去无法校验，不当版本点（以前还会去列目录，白烧配额）。

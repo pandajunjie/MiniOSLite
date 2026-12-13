@@ -1,11 +1,11 @@
 {
-  "version": "2.8.1",
+  "version": "2.8.2",
   "notes": [
-    "补回 v2.7 及更早的更新日志"
+    "修复历史版本读取：新仓库地址、旧缓存兼容、并发拉取"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "baa80cba0d292e08a8ef3f670cbc035c1f7994c448c66b26834462608d2bdeae",
+      "sha256": "ba0f7ee3b15041c200ef8423c94792050176b39f2d91f0f997ab47088bd96fa9",
       "size": 201329
     },
     "apps_core.py": {
@@ -37,12 +37,12 @@
       "size": 11399
     },
     "updater.py": {
-      "sha256": "29a2e09e6391d21ef34f1fd0487edbdece928ae5520e664e97f7ea20fb540a7a",
-      "size": 46712
+      "sha256": "123c93b8210e27362fed1328fd4b51bae3941c5617326ef0fadd1c438b5c4e85",
+      "size": 47173
     },
     "CHANGELOG.md": {
-      "sha256": "27a0a161b2680d0528fde4fe550cd423ebd1b0c90feca818360c7a03738ab3a2",
-      "size": 12321
+      "sha256": "7782f8e43710a57ed84aebec1c2940a6d1058d02c27e262537ac8032594dc96d",
+      "size": 12517
     }
   }
 }
