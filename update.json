@@ -1,7 +1,7 @@
 {
   "version": "2.8.3",
   "notes": [
-    "计算器图标换新"
+    "计算器图标换新；v2.7 日志精简"
   ],
   "files": {
     "main_os.py": {
@@ -41,8 +41,8 @@
       "size": 47173
     },
     "CHANGELOG.md": {
-      "sha256": "4578f01f27d9b2236735ca36ee4d9359f536864ac8a42689dcfa886500bc0a6e",
-      "size": 12655
+      "sha256": "bb8170abb60d2f69cfe4c09718a4a5b267bedc85c74658c79f64bfa6e6163145",
+      "size": 6143
     }
   }
 }
