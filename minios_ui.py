@@ -457,8 +457,88 @@ class _FlatButton(tk.Button):
                 self.configure(width=int(need / unit) + 1)
         except Exception:
             pass
-        self.bind("<Enter>", lambda e: self._safe_bg(self._hover))
-        self.bind("<Leave>", lambda e: self._safe_bg(self._color))
+        # 悬停"呼吸"：字体大 1pt + 内边距多 2px，用 ease_out_back 弹一下
+        self._hover_serial = 0
+        self._hover_job = None
+        self._base_padx = int(self.cget("padx"))
+        self._base_pady = int(self.cget("pady"))
+        self._font_obj = None
+        self._font_size = None
+        try:
+            self._font_obj = tkfont.Font(font=self.cget("font"))
+            self.configure(font=self._font_obj)
+            self._font_size = int(self._font_obj.cget("size"))
+        except Exception:
+            self._font_obj = None
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+
+    def _stop_hover(self):
+        try:
+            if self._hover_job:
+                self.after_cancel(self._hover_job)
+        except Exception:
+            pass
+        self._hover_job = None
+
+    def _on_enter(self, _=None):
+        self._safe_bg(self._hover)
+        self._hover_to(True)
+
+    def _on_leave(self, _=None):
+        self._safe_bg(self._color)
+        self._hover_to(False)
+
+    def _hover_to(self, on):
+        """鼠标进/出：字体与内边距平滑涨缩（ease_out_back 带回弹）"""
+        if self._font_obj is None or self._font_size is None:
+            return
+        try:
+            if str(self.cget("state")) == "disabled":
+                return
+        except Exception:
+            return
+        self._hover_serial += 1
+        serial = self._hover_serial
+        self._stop_hover()
+        base, base_px = self._font_size, self._base_padx
+        try:
+            f0 = int(self._font_obj.cget("size"))
+            p0 = int(self.cget("padx"))
+        except Exception:
+            return
+        target = base + 1 if on else base
+        target_px = base_px + 2 if on else base_px
+        import time as _t
+        t0 = _t.perf_counter()
+        ms, interval = 150, 16
+
+        def frame():
+            if serial != self._hover_serial or not _alive(self):
+                return
+            f = (_t.perf_counter() - t0) * 1000.0 / ms
+            done = f >= 1.0
+            e = (Easing.ease_out_back(min(1.0, f)) if on
+                 else Easing.ease_out_cubic(min(1.0, f)))
+            try:
+                self._font_obj.configure(size=int(round(f0 + (target - f0) * e)))
+                self.configure(padx=int(round(p0 + (target_px - p0) * e)))
+            except Exception:
+                return
+            if not done:
+                try:
+                    self._hover_job = self.after(interval, frame)
+                except Exception:
+                    pass
+            else:
+                self._hover_job = None
+                try:
+                    self._font_obj.configure(size=target)
+                    self.configure(padx=target_px)
+                except Exception:
+                    pass
+
+        frame()
 
     def _safe_bg(self, c):
         try:
@@ -507,10 +587,35 @@ STEP_MS = 16        # 每帧间隔，16ms ≈ 60fps
 STEPS = 8
 
 
+class Easing:
+    """纯数学缓动曲线：只算 0~1 的进度，不睡线程，节奏一律交给 after。"""
+
+    @staticmethod
+    def clamp(t):
+        return 0.0 if t < 0.0 else (1.0 if t > 1.0 else float(t))
+
+    @staticmethod
+    def ease_out_cubic(t):
+        """先快后慢：绝大多数 UI 动效都用这条，收尾不生硬"""
+        t = Easing.clamp(t)
+        return 1.0 - (1.0 - t) ** 3
+
+    @staticmethod
+    def ease_out_back(t, s=1.70158):
+        """带回弹的弹簧：先冲过目标一点点再落回来（适合放大/弹出）"""
+        t = Easing.clamp(t)
+        c3 = s + 1.0
+        return 1.0 + c3 * (t - 1.0) ** 3 + s * (t - 1.0) ** 2
+
+    @staticmethod
+    def ease_in_out_cubic(t):
+        t = Easing.clamp(t)
+        return 4 * t ** 3 if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2
+
+
 def ease_out_cubic(t):
-    """先快后慢：绝大多数 UI 动效都用这条曲线，收尾不生硬"""
-    t = max(0.0, min(1.0, t))
-    return 1.0 - (1.0 - t) ** 3
+    """兼容老代码：模块级同名函数"""
+    return Easing.ease_out_cubic(t)
 
 
 def _rgb(color):
@@ -533,11 +638,12 @@ def mix(c1, c2, t):
         int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
 
 
-def tween(widget, ms, on_frame, on_done=None, fps=60):
+def tween(widget, ms, on_frame, on_done=None, fps=60, easing=None):
     """通用补间：在 ms 毫秒内反复调 on_frame(进度0~1)。
 
     同一个控件上后来居上：再调一次 tween 会把上一个打断，不会两个动画打架。
-    on_frame 里画东西就好，进度已经过 ease_out_cubic 处理过了。
+    on_frame 里画东西就好，进度已经过 easing（默认 ease_out_cubic）处理过了。
+    easing 传 Easing.ease_out_back 时可以超过 1.0（回弹过冲），调用方自己处理。
     """
     if not _alive(widget):
         if on_done:
@@ -560,7 +666,7 @@ def tween(widget, ms, on_frame, on_done=None, fps=60):
         f = (_t.perf_counter() - start[0]) * 1000.0 / max(1, ms)
         done = f >= 1.0
         try:
-            on_frame(min(1.0, ease_out_cubic(f)))
+            on_frame((easing or Easing.ease_out_cubic)(min(1.0, f)))
         except Exception:
             pass
         if not done:
@@ -671,6 +777,117 @@ def pop_in(win, dy=10, steps=STEPS):
             win.after(STEP_MS, lambda: step(i + 1))
 
     win.after(STEP_MS, step)
+
+
+def cancel_open(win, restore=True):
+    """取消窗口弹出动画：关窗/切工作区时先调，避免 after 回调打到已销毁的窗口"""
+    if win is None:
+        return
+    try:
+        job = getattr(win, "_open_job", None)
+        if job:
+            win.after_cancel(job)
+    except Exception:
+        pass
+    try:
+        win._open_job = None
+        win._open_serial = getattr(win, "_open_serial", 0) + 1
+    except Exception:
+        pass
+    if restore:
+        try:
+            if win.winfo_exists():
+                win.attributes("-alpha", 1.0)
+        except Exception:
+            pass
+
+
+def open_anim(win, dy=30, ms=200, fps=60, on_done=None):
+    """窗口弹出：透明度 0→1 + 从下方 dy 像素浮到原位。
+
+    节奏全由 after 驱动，按真实耗时算进度（机器慢就自动少画几帧，不会拖成慢动作）。
+    每一步都可被 cancel_open 打断：窗口提前关掉不会留下野回调。
+    """
+    if not _alive(win):
+        return
+    cancel_open(win, restore=False)
+    try:
+        win.attributes("-alpha", 0.0)      # 先藏起来，避免"闪一下再跳下去"
+    except Exception:
+        return
+    serial = getattr(win, "_open_serial", 0)
+    interval = max(8, int(1000 / max(1, fps)))
+    import time as _t
+    state = {"t0": None, "geom": None, "tries": 0}
+
+    def start():
+        if not _alive(win) or getattr(win, "_open_serial", 0) != serial:
+            return
+        try:
+            mapped = bool(win.winfo_ismapped())
+            if ((not mapped or win.winfo_width() <= 1 or win.winfo_height() <= 1)
+                    and state["tries"] < 80):
+                state["tries"] += 1      # 调用方还没把 geometry 设好 / 还没真正上屏
+                win._open_job = win.after(8, start)
+                return
+            if not mapped:
+                # 一直藏着不显示的窗口（比如只是注册备用）：别演了，直接还原
+                win.attributes("-alpha", 1.0)
+                win._open_job = None
+                return
+            win.update_idletasks()
+            x, y = win.winfo_x(), win.winfo_y()
+            w, h = win.winfo_width(), win.winfo_height()
+        except Exception:
+            return
+        state["geom"] = (x, y, w, h)
+        # 刚上屏那一下，Tk 要把整窗画出来（重窗口要几百毫秒）。等它画完再起表，
+        # 否则计时器会把这段卡顿算进动画里，一帧就从 0 跳到 1。
+        win._open_job = win.after(70, begin)
+
+    def begin():
+        if not _alive(win) or getattr(win, "_open_serial", 0) != serial:
+            return
+        state["t0"] = _t.perf_counter()
+        frame()
+
+    def frame():
+        if not _alive(win) or getattr(win, "_open_serial", 0) != serial:
+            return
+        f = (_t.perf_counter() - state["t0"]) * 1000.0 / max(1, ms)
+        done = f >= 1.0
+        p = Easing.ease_out_cubic(min(1.0, f))
+        x, y, w, h = state["geom"]
+        try:
+            win.attributes("-alpha", round(p, 3))
+            win.geometry("%dx%d+%d+%d" % (w, h, x, int(y + dy * (1.0 - p))))
+        except Exception:
+            return
+        if not done:
+            try:
+                win._open_job = win.after(interval, frame)
+            except Exception:
+                return
+        else:
+            try:
+                win.attributes("-alpha", 1.0)
+                win.geometry("%dx%d+%d+%d" % (w, h, x, y))
+            except Exception:
+                pass
+            win._open_job = None
+            if on_done:
+                try:
+                    on_done()
+                except Exception:
+                    pass
+
+    try:
+        win._open_job = win.after(0, start)
+        win.bind("<Destroy>",
+                 lambda e, w=win: cancel_open(w, restore=False) if e.widget is w else None,
+                 add="+")
+    except Exception:
+        pass
 
 
 def menu_in(win, dy=12, steps=STEPS):

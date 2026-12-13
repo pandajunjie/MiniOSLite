@@ -473,12 +473,20 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             except Exception:
                 pass
         if self.anim_on() and anim is not None:
-            # 等调用方把 geometry 设好再播，否则会从 (0,0) 滑过来
-            win.after(60, lambda w=win: self._anim_pop(w))
+            # 先把窗口藏成透明，再等调用方把 geometry 设好，从下方 30px 浮上来 + 淡入
+            try:
+                anim.open_anim(win, 30)
+            except Exception:
+                pass
         return win
 
     def close_window_now(self, win):
         """立刻销毁（供 close_all_windows 和动画的收尾共用）"""
+        try:
+            if anim is not None:
+                anim.cancel_open(win, restore=False)   # 先掐掉弹出动画的 after
+        except Exception:
+            pass
         try:
             if hasattr(win, "_after_ids"):
                 for aid in list(win._after_ids):
@@ -487,14 +495,6 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
                     except Exception:
                         pass
             win.destroy()
-        except Exception:
-            pass
-
-    def _anim_pop(self, win):
-        if not win.winfo_exists():
-            return
-        try:
-            anim.pop_in(win, 10)
         except Exception:
             pass
 
@@ -2503,6 +2503,10 @@ def run(app):
                 else:
                     if win.state() != "withdrawn":
                         win._ws_hidden = True
+                        try:
+                            anim.cancel_open(win)   # 动画没播完就收起来时，恢复不透明
+                        except Exception:
+                            pass
                         win.withdraw()
             except Exception:
                 pass
@@ -4435,10 +4439,6 @@ def run(app):
                     width=6).pack(side=tk.RIGHT)
 
         self._about_win = win
-        try:
-            minios_ui.pop_in(win)
-        except Exception:
-            pass
         return win
 
     def doctor(self):
