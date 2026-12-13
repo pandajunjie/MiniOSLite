@@ -531,24 +531,21 @@ class History:
 
     @staticmethod
     def _dedupe(entries):
-        """同一版本号重复提交过（比如同一批文件传了两次）时只留一条。
+        """同一版本号只保留最新的一条提交。
 
-        out 本来就是新的在前，所以先出现的（较新的那个 commit）会被保留。
-        另外，没有 update.json 清单的 commit 也一并丢掉：它连每个文件的哈希
-        都没有，回滚过去无法校验，属于不可靠的版本点。
+        以前按“版本号 + 文件哈希”去重，结果是 v2.7 的每个中间提交
+        都占一行，历史版本窗口看起来像十来个 v2.7。现在改成按版本号
+        去重：同一个版本号只取最前面（最新）的 commit，中间提交不单列。
         """
         unique, seen = [], set()
         for e in entries:
-            version = e.get("version")
+            version = str(e.get("version") or "").strip()
             if not version:
                 continue
-            files = e.get("files") or {}
-            fingerprint = (version, tuple(sorted(
-                (name, (meta or {}).get("sha256") or (meta or {}).get("size") or 0)
-                for name, meta in files.items())))
-            if fingerprint in seen:
+            key = version.lower().lstrip("v")
+            if key in seen:
                 continue
-            seen.add(fingerprint)
+            seen.add(key)
             unique.append(e)
         return unique
 
@@ -937,7 +934,7 @@ class VersionWindow:
         body = tk.Frame(win, bg=Theme.BG_MAIN)
         body.pack(fill=tk.BOTH, expand=True, padx=18, pady=12)
 
-        tk.Label(body, text="每行是一个可回滚的版本（双击即恢复）", font=(UI_FONT, 9),
+        tk.Label(body, text="每行是一个可回滚的版本（同一版本号只留最新提交，双击恢复）", font=(UI_FONT, 9),
                  bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(0, 6))
 
         lb_box = tk.Frame(body, bg=Theme.BG_PANEL)
