@@ -223,7 +223,7 @@ class Installer:
         self.state_path = os.path.join(self.root, "updates", "state.json")
 
     def _target(self, name):
-        """只放行程序目录下的 .py 文件：数据文件（.json/.txt）永远不碰。
+        """只放行程序目录下的 .py 文件和 CHANGELOG.md。
 
         以前这里比对写死的小名单，一改结构（比如把 main_os 拆成几个模块）
         旧客户端就会因为「清单里有不认识的文件」整次中止。改成规则校验后，
@@ -233,8 +233,10 @@ class Installer:
             raise RuntimeError("清单里的文件名不合法")
         if os.path.basename(name) != name:
             raise RuntimeError(f"文件名不能带路径：{name}")
+        if name == "CHANGELOG.md":
+            return os.path.join(self.root, name)
         if not name.endswith(".py") or name.startswith("_"):
-            raise RuntimeError(f"只允许下发 .py 文件：{name}")
+            raise RuntimeError(f"只允许下发 .py 文件和 CHANGELOG.md：{name}")
         return os.path.join(self.root, name)
 
     def download_all(self, manifest, net, progress=None, rev=None):
@@ -323,8 +325,8 @@ class Installer:
             raise RuntimeError("没有找到任何备份，无法回滚")
         restored = []
         for name in sorted(os.listdir(bdir)):
-            # 与 _target 同一套规则：备份里有什么 .py 就恢复什么
-            if not name.endswith(".py") or name.startswith("_"):
+            # 与 _target 同一套规则：恢复 .py 和 CHANGELOG.md
+            if not ((name.endswith(".py") and not name.startswith("_")) or name == "CHANGELOG.md"):
                 continue
             src = os.path.join(bdir, name)
             if not os.path.isfile(src):

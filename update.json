@@ -1,7 +1,7 @@
 {
   "version": "2.8.3",
   "notes": [
-    "历史版本读取所有发布提交"
+    "修复历史版本恢复：允许 CHANGELOG.md"
   ],
   "files": {
     "main_os.py": {
@@ -37,12 +37,12 @@
       "size": 11399
     },
     "updater.py": {
-      "sha256": "6f2baa2d8c1c55bf1b1968ba1c01879b5a6f799db29bedb5769686a6c7e12809",
-      "size": 47171
+      "sha256": "e6cb8d0d240e3ab0be7d891c546eba2d7cdaf6156ba2552d830a7a0402eb897d",
+      "size": 47268
     },
     "CHANGELOG.md": {
-      "sha256": "1cc755eb8ea611f52ecd0628a23b7dc35f0bf825131f044fc191626bbecca184",
-      "size": 6245
+      "sha256": "0ea38aa3da2450097ca41af41083103f4a38c7d0d45a0febe00bfa13303973ba",
+      "size": 6313
     }
   }
 }
