@@ -8,7 +8,7 @@
 import math
 import random
 import tkinter as tk
-from minios_ui import UI_FONT
+from minios_ui import UI_FONT, mix
 from dorm_tech import TechTree, TechPanel
 from tkinter import messagebox
 
@@ -664,6 +664,11 @@ class DormGame:
         self.msg = (f"第 {self.night} 夜：{GHOSTS[kind]['name']} "
                     f"Lv{self.night} 来了")
 
+    @staticmethod
+    def ghost_stop(r):
+        """鬼停在门外时，身体右缘刚好贴住门板，不插进门里"""
+        return DOOR_X - DOOR_HALF_W - 4 - r
+
     def _spawn(self):
         kind = self.spawn_plan.pop() if self.spawn_plan else "small"
         spec = GHOSTS[kind]
@@ -672,6 +677,7 @@ class DormGame:
         room = getattr(self, "_night_target", 0)
         if room and not self.ai[room - 1]["alive"]:
             room = 0
+        rr = spec["r"] + min(7, n * 0.35)
         self.ghosts.append({
             "kind": kind,
             "lv": n,
@@ -679,11 +685,11 @@ class DormGame:
             "room": room,                 # 0 = 自己的房间，1~3 = 邻居家
             "x": float(ROOM_W) + self.rng.uniform(30, 110),
             "y": DOOR_Y + self.rng.uniform(-DOOR_HALF + 30, DOOR_HALF - 30),
-            "stopx": GHOST_STOP_X + self.rng.uniform(-14, 4),
+            "stopx": self.ghost_stop(rr) + self.rng.uniform(-12, -2),
             "hp": hp, "max": hp,
             "spd": (GHOST_SPD + GHOST_SPD_PER_NIGHT * n) * spec["spd"],
             "atk": (GHOST_DPS * (GHOST_DPS_MULT ** (n - 1))) * spec["atk"],
-            "r": spec["r"] + min(7, n * 0.35),
+            "r": rr,
             "reward": int((8 + 4 * n) * spec["reward"]),
             "hit": 0.0, "stun": 0.0,
         })
@@ -857,9 +863,13 @@ class DormGame:
             spd = gh["spd"] * self._slow_factor(gh)
             dx, dy = BED_X - gh["x"], BED_Y - gh["y"]
             d = math.hypot(dx, dy) or 1.0
-            gh["x"] += dx / d * spd * dt
-            gh["y"] += dy / d * spd * dt
-            if math.hypot(BED_X - gh["x"], BED_Y - gh["y"]) < 52 + gh["r"]:
+            reach = BED_W / 2 + gh["r"] + 6     # 床沿 + 身体半径，别再插进床里
+            if d > reach:
+                step = min(spd * dt, d - reach)  # 最后一步只走到床沿，不冲过头
+                gh["x"] += dx / d * step
+                gh["y"] += dy / d * step
+                d -= step
+            if d <= reach:
                 self.bed_hp -= gh["atk"] * rage * dt
                 self.flash = 0.18
 
@@ -870,7 +880,7 @@ class DormGame:
             # 那家已经没了 → 掉头来砸自己
             gh["room"] = 0
             gh["x"] = float(ROOM_W) + self.rng.uniform(20, 60)
-            gh["stopx"] = GHOST_STOP_X
+            gh["stopx"] = self.ghost_stop(gh["r"])
             gh["stun"] = 0.0
             return
 
@@ -904,7 +914,7 @@ class DormGame:
                                     "name": room["name"]})
                 gh["room"] = 0
                 gh["x"] = float(ROOM_W) + self.rng.uniform(20, 60)
-                gh["stopx"] = GHOST_STOP_X
+                gh["stopx"] = self.ghost_stop(gh["r"])
 
     def _blocking_furn(self, gh):
         for b in self.furn.values():
@@ -1672,9 +1682,13 @@ class _RoomView:
             if gh.get("room", 0) != idx:
                 continue
             g2 = dict(gh)
-            g2["x"] = GHOST_STOP_X + 12
+            # 关键：复制体要当成"本房间的鬼"，否则 draw_ghosts 看到 room!=0
+            # 会直接跳过——这就是"看邻居家时只看到门在抖、看不到鬼"的原因
+            g2["room"] = 0
+            sx = gh.get("stopx", GHOST_STOP_X)
+            g2["x"] = sx
             g2["y"] = DOOR_Y + (14 if len(self.ghosts) % 2 else -14)
-            g2["stopx"] = GHOST_STOP_X
+            g2["stopx"] = sx
             self.ghosts.append(g2)
 
 
@@ -1798,6 +1812,122 @@ def draw_neighbors(cv, game, width):
                  here[0]["hp"] / max(1.0, here[0]["max"]), "#ff6b81")
 
 
+# ==================== 开始界面 ====================
+def draw_start(cv, ui, t):
+    """整窗 title screen：夜空、月亮、宿舍剪影、一个开始按钮。"""
+    w = max(640, cv.winfo_width() or 0)
+    h = max(460, cv.winfo_height() or 0)
+    cv.delete("all")
+
+    # 夜空：上下渐变的横向色带
+    bands = 26
+    for i in range(bands):
+        k = i / float(bands - 1)
+        col = mix("#0c1528", "#04060c", k)
+        cv.create_rectangle(0, i * h / bands, w, (i + 1) * h / bands + 1,
+                            fill=col, width=0)
+
+    # 星星：位置固定，亮度按时间呼吸
+    for i in range(52):
+        sx = (math.sin(i * 12.9898 + 4.1) * 43758.5453) % 1.0 * w
+        sy = (math.sin(i * 78.233 + 1.7) * 12345.6789) % 1.0 * h * 0.62
+        tw = 0.5 + 0.5 * math.sin(t * 2.2 + i * 1.7)
+        rr = 0.8 + tw * 1.3
+        cv.create_oval(sx - rr, sy - rr, sx + rr, sy + rr,
+                       fill=mix("#3f557a", "#e8f6ff", tw), width=0)
+
+    # 月亮 + 两层光晕
+    mx, my, mr = w * 0.79, h * 0.17, 42
+    for extra in (36, 18):
+        cv.create_oval(mx - mr - extra, my - mr - extra,
+                       mx + mr + extra, my + mr + extra,
+                       outline="#16233f", width=1)
+    cv.create_oval(mx - mr, my - mr, mx + mr, my + mr, fill="#f7e8bb", width=0)
+    cv.create_oval(mx - mr * 0.55, my - mr * 0.45,
+                   mx - mr * 0.12, my - mr * 0.02, fill="#e3cf98", width=0)
+    cv.create_oval(mx + mr * 0.12, my + mr * 0.2,
+                   mx + mr * 0.52, my + mr * 0.58, fill="#e3cf98", width=0)
+
+    # 地面 + 宿舍剪影（屋顶、亮着的窗）
+    ground = h * 0.9
+    cv.create_rectangle(0, ground, w, h, fill="#05070c", width=0)
+    rx0, rx1 = w * 0.17, w * 0.83
+    roof_y = h * 0.76
+    cv.create_polygon(rx0 - 16, ground, rx0 + 36, roof_y,
+                      rx1 - 36, roof_y, rx1 + 16, ground,
+                      fill="#080c17", outline="#1b2a44", width=1)
+    cv.create_line(rx0 + 36, roof_y, rx1 - 36, roof_y,
+                   fill="#7a2a3c", width=2)
+    for row in range(2):
+        for col in range(8):
+            wx = rx0 + 46 + col * (rx1 - rx0 - 92) / 7.0
+            wy = roof_y + 26 + row * 34
+            lit = (row * 8 + col) % 4 == 0
+            cv.create_rectangle(wx - 11, wy - 8, wx + 11, wy + 8,
+                                fill="#ffcf7a" if lit else "#121a2b",
+                                outline="#1d2a44", width=1)
+            if lit:
+                cv.create_line(wx - 11, wy, wx + 11, wy, fill="#7a5a2a")
+
+    # 两只在夜里晃的鬼影
+    for gx, gy, ph, gr in ((w * 0.12, h * 0.54, 0.0, 22),
+                           (w * 0.88, h * 0.58, 1.9, 16)):
+        bob = math.sin(t * 2.0 + ph) * 5
+        yy = gy + bob
+        cv.create_oval(gx - gr, yy - gr, gx + gr, yy + gr * 0.8,
+                       fill="#242f49", outline="#3d4f70", width=1)
+        for k in (-1, 0, 1):
+            cv.create_oval(gx + k * gr * 0.55 - gr * 0.3, yy + gr * 0.45,
+                           gx + k * gr * 0.55 + gr * 0.3, yy + gr * 1.0,
+                           fill="#242f49", outline="", width=0)
+        for k in (-1, 1):
+            er = max(2.0, gr * 0.16)
+            cv.create_oval(gx + k * gr * 0.38 - er, yy - gr * 0.2 - er,
+                           gx + k * gr * 0.38 + er, yy - gr * 0.2 + er,
+                           fill="#7cf3ff", width=0)
+
+    # 标题
+    ty = h * 0.30
+    cv.create_text(w / 2 + 3, ty + 3, text="猛 鬼 宿 舍",
+                   font=(UI_FONT, 40, "bold"), fill="#2a0a16")
+    cv.create_text(w / 2, ty, text="猛 鬼 宿 舍",
+                   font=(UI_FONT, 40, "bold"), fill="#f4f8ff")
+    cv.create_line(w / 2 - 96, ty + 34, w / 2 + 96, ty + 34,
+                   fill="#e94560", width=3)
+    cv.create_text(w / 2, ty + 58,
+                   text="守 住 第 8 夜 · 别 让 鬼 砸 开 门",
+                   font=(UI_FONT, 12), fill="#9fb0cc")
+
+    # 三条规则
+    rules = ("左键 建造 / 升级      右键 拆除",
+             "床产金币 · 矿场躺赚 · 游戏机产闪电",
+             "每守过一夜 +1 科技点，右下角科研中心升级")
+    for i, line in enumerate(rules):
+        cv.create_text(w / 2, h * 0.45 + i * 23, text=line,
+                       font=(UI_FONT, 9), fill="#7f90ad")
+
+    # 开始按钮
+    bw, bh = 236, 54
+    bx, by = w / 2 - bw / 2, h * 0.64
+    hot = (bx <= ui.get("smx", -9999) <= bx + bw
+           and by <= ui.get("smy", -9999) <= by + bh)
+    cv.create_polygon(bx + 10, by + 5, bx + bw + 5, by + 5,
+                      bx + bw + 5, by + bh + 5, bx + 5, by + bh + 5,
+                      bx + 5, by + 15, fill="#03060c", outline="")
+    cv.create_polygon(bx + 8, by, bx + bw, by, bx + bw, by + bh,
+                      bx, by + bh, bx, by + 8,
+                      fill="#17566e" if hot else "#0d3546",
+                      outline="#7cf3ff" if hot else "#2d7590", width=2)
+    cv.create_line(bx + 10, by + 2, bx + bw - 10, by + 2,
+                   fill="#9ff4ff" if hot else "#2f8aa8", width=2)
+    cv.create_text(w / 2, by + bh / 2 + 1, text="▶   开 始 游 戏",
+                   font=(UI_FONT, 15, "bold"), fill="#eaffff")
+    ui["start_btn"] = (bx, by, bx + bw, by + bh)
+
+    cv.create_text(w / 2, h - 22, text="MiniOS · 猛鬼宿舍",
+                   font=(UI_FONT, 8), fill="#3f4d68")
+
+
 # ==================== 界面 ====================
 def open_dorm(main_app):
     parent = getattr(main_app, "root", None)
@@ -1817,7 +1947,10 @@ def open_dorm(main_app):
 
     game = DormGame()
     ui = {"kind": "gun", "running": True, "job": None,
-          "floats": [], "banner": None, "mx": -999, "my": -999}
+          "floats": [], "banner": None, "mx": -999, "my": -999,
+          "started": False, "start_t": 0.0, "smx": -9999, "smy": -9999}
+    start_frame = [None]
+    start_cv = [None]
 
     # ---------- 顶栏 ----------
     head = tk.Frame(win, bg=C["panel"], height=50)
@@ -2181,6 +2314,19 @@ def open_dorm(main_app):
             ui["running"] = False
             return
 
+        # 标题界面：游戏不推进，只让星空/鬼影动
+        if not ui.get("started"):
+            ui["start_t"] = ui.get("start_t", 0.0) + DT
+            sc = start_cv[0]
+            if sc is not None:
+                try:
+                    if sc.winfo_exists():
+                        draw_start(sc, ui, ui["start_t"])
+                except Exception:
+                    pass
+            ui["job"] = win.after(33, tick)
+            return
+
         game.step(DT)
         drain_events()
         if ui["banner"]:
@@ -2200,6 +2346,50 @@ def open_dorm(main_app):
         except Exception:
             pass
 
+    # ---------- 标题界面（盖住整个窗口，开始后销毁） ----------
+    def show_start():
+        if start_frame[0] is not None:
+            return
+        fr = tk.Frame(win, bg="#05070d")
+        fr.place(x=0, y=0, relwidth=1, relheight=1)
+        sc = tk.Canvas(fr, bg="#05070d", highlightthickness=0, bd=0)
+        sc.pack(fill=tk.BOTH, expand=True)
+        start_frame[0] = fr
+        start_cv[0] = sc
+        ui["started"] = False
+        ui["start_t"] = 0.0
+        ui["smx"] = ui["smy"] = -9999
+
+        def begin():
+            ui["started"] = True
+            game.timer = float(PREP_TIME)
+            game.msg = ("天黑了：先躺下攒金币，右下角科研中心能升"
+                        "攻速 / 产金 / 门血")
+            try:
+                fr.destroy()
+            except Exception:
+                pass
+            start_frame[0] = None
+            start_cv[0] = None
+            msg_var.set(game.msg)
+            refresh()
+
+        def start_click(e):
+            b = ui.get("start_btn")
+            if b and b[0] <= e.x <= b[2] and b[1] <= e.y <= b[3]:
+                begin()
+
+        def start_move(e):
+            ui["smx"], ui["smy"] = e.x, e.y
+
+        sc.bind("<Button-1>", start_click)
+        sc.bind("<Motion>", start_move)
+        sc.bind("<Return>", lambda e: begin())
+        sc.bind("<space>", lambda e: begin())
+        sc.focus_set()
+        fr.lift()
+        win.update_idletasks()
+
     win.bind("<Destroy>", lambda e: on_close() if e.widget is win else None)
 
     # 高度按内容算：别让底部提示条被裁
@@ -2212,6 +2402,7 @@ def open_dorm(main_app):
     refresh()
     draw_scene(cv, game, ui, DT)
     draw_neighbors(ncv, game, ROOM_W)
+    show_start()
     tick()
     return win
 

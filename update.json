@@ -1,9 +1,9 @@
 {
   "version": "2.7",
   "notes": [
-    "猛鬼宿舍科研中心",
-    "按钮悬停不再放大",
-    "任务栏图标补全"
+    "开始界面",
+    "邻居家能看见鬼",
+    "修复鬼穿模"
   ],
   "files": {
     "main_os.py": {
@@ -15,8 +15,8 @@
       "size": 170166
     },
     "apps_games.py": {
-      "sha256": "e85dfe627d0124c0f019a22d01544579013f125283e24dcf857edae6c0802a0b",
-      "size": 138258
+      "sha256": "0cbaad5ca1534f0618637e78aee3f7e9e84d7b18e62bacf17a07b51e6130c7f6",
+      "size": 146314
     },
     "dorm_tech.py": {
       "sha256": "691feb01873cf9ffb1f4bb349f732a075d6759ea13071cf74a6d1229ba0d2200",
@@ -43,8 +43,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "e7ebe07217cee5f7e5f2c3a25620fd7d40fc34cd8d60891b7a02005d7007a732",
-      "size": 9822
+      "sha256": "6d264dc6d59c2be25f2accd39ed14c7250b9dee21eac25f4e95c8d959a2440f4",
+      "size": 10329
     }
   }
 }
