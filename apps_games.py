@@ -9,6 +9,7 @@ import math
 import random
 import tkinter as tk
 from minios_ui import UI_FONT
+from dorm_tech import TechTree, TechPanel
 from tkinter import messagebox
 
 
@@ -171,10 +172,12 @@ class DormGame:
 
     def __init__(self, seed=None):
         self.rng = random.Random(seed)
+        self.tech = TechTree(3)
         self.reset()
 
     # ==================== 状态 ====================
     def reset(self):
+        self.tech.reset(3)             # 重开一局：科研回到 3 点
         self.coins = float(START_COINS)
         self.lightning = 0.0           # 闪电：后期升级材料
         self.bed_lv = 1
@@ -204,7 +207,8 @@ class DormGame:
         self.flashes = []              # 炮口火光
         self.uid = 1                   # 给每只鬼发个编号，子弹靠它锁定
         self.events = []
-        self.msg = "先躺下攒金币，再摆矿场躺着产金；🎁盲盒白开；鬼也会去砸邻居的门。"
+        self.msg = ("先躺下攒金币，再摆矿场躺着产金；🎁盲盒白开；"
+                    "守过一夜 +1 科技点，右下角科研中心升级。")
         # 金币结算：攒在池子里，到点一次性冒出来
         self.coin_cd = COIN_BURST_EVERY
         self.coin_pool = 0.0
@@ -232,7 +236,8 @@ class DormGame:
     @property
     def income(self):
         return (BED_INCOME * (1 + BED_INCOME_STEP * (self.bed_lv - 1))
-                * (SLEEP_MULT if self.sleeping else 1.0))
+                * (SLEEP_MULT if self.sleeping else 1.0)
+                * self.tech.gold_mul)
 
     @staticmethod
     def mine_income(lv):
@@ -244,8 +249,9 @@ class DormGame:
 
     @property
     def mine_rate(self):
-        return sum(self.mine_income(b["lv"]) for b in self.furn.values()
-                   if FURN[b["kind"]].get("mine"))
+        total = sum(self.mine_income(b["lv"]) for b in self.furn.values()
+                    if FURN[b["kind"]].get("mine"))
+        return total * self.tech.gold_mul
 
     @property
     def mine_count(self):
@@ -253,7 +259,8 @@ class DormGame:
 
     @property
     def door_max(self):
-        return DOOR_HP * (DOOR_HP_MULT ** (self.door_lv - 1))
+        return (DOOR_HP * (DOOR_HP_MULT ** (self.door_lv - 1))
+                * self.tech.door_mul)
 
     @property
     def door_alive(self):
@@ -690,7 +697,8 @@ class DormGame:
         for b in self.furn.values():
             if not FURN[b["kind"]].get("mine"):
                 continue
-            b["acc"] = b.get("acc", 0.0) + self.mine_income(b["lv"]) * dt
+            b["acc"] = b.get("acc", 0.0) + (self.mine_income(b["lv"])
+                                            * self.tech.gold_mul * dt)
             b["mcd"] = b.get("mcd", MINE_BURST_EVERY * 0.5) - dt
             if b["mcd"] <= 0:
                 n = int(b["acc"])
@@ -756,6 +764,9 @@ class DormGame:
                     self.coins += gh["reward"]
                     self.events.append({"type": "kill", "x": gh["x"], "y": gh["y"],
                                         "value": gh["reward"], "kind": gh["kind"]})
+                    if gh["kind"] == "big":     # 大鬼额外给科研点
+                        self.tech.add(1)
+                        self.events.append({"type": "tech", "value": 1})
                 else:
                     # 是邻居的炮台打死的：金币记在人家账上，玩家没份
                     self.ai[room - 1]["coins"] += gh["reward"]
@@ -780,13 +791,17 @@ class DormGame:
             if self.night >= self.win_night and not self.won:
                 self.phase = "win"
                 self.won = True
-                self.msg = f"守住了第 {self.night} 夜，通关！"
+                self.tech.add(2)       # 通关额外奖励
+                self.msg = f"守住了第 {self.night} 夜，通关！科研 +2 点"
                 self.events.append({"type": "win"})
+                self.events.append({"type": "tech", "value": 2})
                 return
             self.phase = "prep"
             self.timer = float(max(9.0, PREP_TIME - 2 * self.night))
             self.coins += CLEAR_BONUS + 3 * self.night
-            self.msg = f"第 {self.night} 夜守住了！下一波 {int(self.timer)} 秒后"
+            self.tech.add(1)           # 守过一夜：科研 +1 点
+            self.events.append({"type": "tech", "value": 1})
+            self.msg = f"第 {self.night} 夜守住了！科研 +1 点，下一波 {int(self.timer)} 秒后"
 
     def continue_endless(self):
         """通关之后继续玩：目标再往后推 5 夜"""
@@ -957,7 +972,7 @@ class DormGame:
                     "color": ("#ffe066" if spec["aoe"]
                               else GUN_TIER_COLORS[gun_tier(b["lv"])]),
                 })
-            b["cd"] = spec["cd"]
+            b["cd"] = spec["cd"] * self.tech.cd_mul
 
     def _ghost_by_uid(self, uid):
         for gh in self.ghosts:
@@ -1722,6 +1737,10 @@ def draw_scene(cv, game, ui, dt):
     draw_floats(cv, ui, dt)
     draw_banner(cv, ui)
     draw_over(cv, game)
+    # 科研中心永远画在最上层；结算界面就不挡了
+    panel = ui.get("tech_panel")
+    if panel is not None and game.phase not in ("over", "win"):
+        panel.draw()
 
 
 def draw_neighbors(cv, game, width):
@@ -1838,6 +1857,17 @@ def open_dorm(main_app):
     tk.Label(side, textvariable=msg_var, font=(UI_FONT, 9), bg=C["panel"],
              fg=C["dim"], wraplength=205, justify="left").pack(
         anchor="w", padx=12, pady=(6, 4))
+
+    # ---------- 科研中心（Canvas 右下角，独立模块） ----------
+    def _tech_done(key, msg):
+        # 门上限刚涨：把涨的这部分也补进当前门血，不然升完反而显示"不满"
+        if key == "door" and game.door_alive:
+            game.door_hp = min(game.door_max, game.door_hp + DOOR_HP * 0.15)
+        msg_var.set(msg)
+
+    tech_panel = TechPanel(cv, game.tech, font_family=UI_FONT,
+                           on_upgrade=_tech_done)
+    ui["tech_panel"] = tech_panel
 
 
     def make_btn(text, cmd, color=C["card"]):
@@ -1965,9 +1995,15 @@ def open_dorm(main_app):
     # ---------- 交互 ----------
     def on_move(e):
         ui["mx"], ui["my"] = e.x, e.y
+        panel = ui.get("tech_panel")
+        if panel is not None:
+            panel.hover(e.x, e.y)
 
     def on_leave(e):
         ui["mx"] = ui["my"] = -999
+        panel = ui.get("tech_panel")
+        if panel is not None:
+            panel.hover(-999, -999)
 
     def in_neighbor():
         if game.view:
@@ -1978,6 +2014,15 @@ def open_dorm(main_app):
     def on_click(event, right=False):
         if in_neighbor():
             return
+        # 科研面板最先接点击：它盖住的区域不再当成建造/拆设施
+        panel = ui.get("tech_panel")
+        if panel is not None and game.phase not in ("over", "win"):
+            used, info, _key = panel.click(event.x, event.y, left=not right)
+            if used:
+                if info and not right:
+                    msg_var.set(info)
+                refresh()
+                return
         # 先看有没有点到盲盒
         if not right:
             ok, info = game.open_box(event.x, event.y)
@@ -2034,7 +2079,7 @@ def open_dorm(main_app):
         door_txt = (f"门 {int(game.door_hp)}/{int(game.door_max)}"
                     if game.door_alive else "门已破")
         hud.set(f"金{int(game.coins)}  电{int(game.lightning)}"
-                f"({game.bolt_rate:.2f}/s)  夜{game.night}  鬼{left}  "
+                f"({game.bolt_rate:.2f}/s)  技{game.tech.points}  夜{game.night}  鬼{left}  "
                 f"活{len(game.alive_rooms())}/4  目标{game.night}/{game.win_night}  "
                 f"{door_txt}  床Lv{game.bed_lv} {game.income:.1f}/s"
                 + (f"  ⛏{game.mine_count} {game.mine_rate:.1f}/s"
@@ -2087,6 +2132,10 @@ def open_dorm(main_app):
                                      "life": 1.6})
                 ui["banner"] = {"title": "🎁 好运盲盒", "sub": ev["text"],
                                 "kind": "wave", "life": 1.5}
+            elif t == "tech":
+                ui["floats"].append({"x": ROOM_W - 110, "y": 304,
+                                     "text": f"科技点+{ev['value']}",
+                                     "color": "#8fe9ff", "life": 1.5})
             elif t == "ai_door":
                 ui["floats"].append({"x": ROOM_W - 60, "y": 40,
                                      "text": f"{ev['name']} 的门被砸开",

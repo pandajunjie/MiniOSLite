@@ -2089,6 +2089,27 @@ def run(app):
             result.append(item)
         return result
 
+    # 窗口标题和图标库名字对不上的几个：任务栏条目靠这张表找回彩色图标
+    ICON_ALIAS = {
+        "任务管理器": "进程管理器",
+        "Flappy Bird": "像素鸟",
+        "MiniOS App Store": "App Store",
+        "App Store": "App Store",
+    }
+
+    def _icon_key(self, name):
+        """窗口标题 → 图标库键名；查不到就原样返回（调用方会退回 emoji）"""
+        n = (name or "").strip()
+        for cand in (n, n.split(" — ")[0].strip(),
+                     n[7:].strip() if n.startswith("MiniOS ") else ""):
+            if not cand:
+                continue
+            if cand in _ICON_DATA:
+                return cand
+            if cand in self.ICON_ALIAS:
+                return self.ICON_ALIAS[cand]
+        return n
+
     def _icon_image(self, name):
         """取应用名对应的彩色图标（PhotoImage）。没有就返回 None，由调用方退回文本。"""
         b64 = _ICON_DATA.get(name)
@@ -2133,10 +2154,29 @@ def run(app):
         big = self._icon_image(name)
         if big is None:
             return None
+        small = None
         try:
             small = big.subsample(factor, factor)
         except Exception:
-            return None
+            small = None
+        if small is None:
+            # zoom≠1 时 _icon_image 返回的是 PIL.ImageTk.PhotoImage，
+            # 它没有 Tk PhotoImage 的 subsample()。这里直接从原图缩，
+            # 否则会掉到调用方的 emoji 兜底（Tk 8.6 只能画成黑白线条）。
+            try:
+                import base64 as _b64
+                import io as _io
+                from PIL import Image as _Im, ImageTk as _ImTk
+                raw = _Im.open(_io.BytesIO(_b64.b64decode(_ICON_DATA[name])))
+                size = max(16, int(raw.width * self.zoom() / factor))
+                small = _ImTk.PhotoImage(raw.resize((size, size), _Im.LANCZOS))
+            except Exception:
+                small = None
+        if small is None:
+            try:
+                small = tk.PhotoImage(data=_ICON_DATA[name]).subsample(factor, factor)
+            except Exception:
+                return None
         cache[key] = small
         return small
 
@@ -2568,12 +2608,13 @@ def run(app):
             return
 
         icon, name = self._split_title(win.title())
-        if len(name) > 8:
-            name = name[:8] + "…"
+        full = name or "窗口"
+        key = self._icon_key(full)          # 先用完整标题查图标，再截短文字
+        label = (full[:8] + "…") if len(full) > 8 else full
         # 有彩色图标就用小图 + 名字（按钮里的 emoji 会被画成方框，很丑）
-        small = self._icon_small(name.rstrip("…"), 3)
+        small = self._icon_small(key, 3)
         if small is not None:
-            btn = tk.Button(bar, text=name, image=small, compound="left",
+            btn = tk.Button(bar, text=label, image=small, compound="left",
                             font=(UI_FONT, 9),
                             bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT,
                             activebackground=Theme.BG_HOVER,
@@ -2582,7 +2623,7 @@ def run(app):
                             padx=6, pady=2)
             btn.image = small
         else:
-            btn = tk.Button(bar, text=f"{icon} {name}",
+            btn = tk.Button(bar, text=f"{icon} {label}",
                             font=(UI_FONT, 9),
                             bg=Theme.TASKBAR_HOVER, fg=Theme.TEXT,
                             activebackground=Theme.BG_HOVER,
@@ -2624,15 +2665,20 @@ def run(app):
             icon, name = self._split_title(win.title())
             if not name or name == SYS_NAME:
                 name = "窗口"
-            if len(name) > 8:
-                name = name[:8] + "…"
-            btn.config(text=name if getattr(btn, "image", None) else f"{icon} {name}")
-            # 窗口刚注册时标题还是 "MiniOS Lite v2.6"，那时查不到图标；
-            # 标题补回来之后，顺手把小图标也补上
-            if getattr(btn, "image", None) is None:
-                small = self._icon_small(name.rstrip("…"), 3)
+            full = name
+            key = self._icon_key(full)
+            label = (full[:8] + "…") if len(full) > 8 else full
+            # 窗口刚注册时标题还是 "MiniOS Lite v2.7"，那时查不到图标；
+            # 标题补回来之后，顺手把小图标也补上。
+            # 注意：Tk 按钮的 image 选项默认是空字符串（不是 None），
+            # 判断必须用「空不空」，否则永远不会走到补图这一步，
+            # 任务栏里就只剩下单色的 emoji 线框图标。
+            has_img = bool(str(btn.cget("image") or ""))
+            btn.config(text=label if has_img else f"{icon} {label}")
+            if not has_img:
+                small = self._icon_small(key, 3)
                 if small is not None:
-                    btn.config(image=small, compound="left", text=name)
+                    btn.config(image=small, compound="left", text=label)
                     btn.image = small
         except Exception:
             pass

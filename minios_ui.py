@@ -289,6 +289,9 @@ class RoundButton(tk.Canvas):
 # 二、配色与按钮
 # ======================================================================
 _ROUND_ON = False
+# 悬停是否放大按钮。字体 +1pt、内边距 +2px 放在一整排按钮里会把邻居挤动，
+# 观感不如只变色，默认关；以后想试回弹效果把它改 True 即可。
+HOVER_ZOOM = False
 
 
 def set_round(on):
@@ -490,7 +493,15 @@ class _FlatButton(tk.Button):
         self._hover_to(False)
 
     def _hover_to(self, on):
-        """鼠标进/出：字体与内边距平滑涨缩（ease_out_back 带回弹）"""
+        """鼠标进/出：悬停只换底色；放大回弹默认关闭（HOVER_ZOOM）"""
+        if not HOVER_ZOOM:
+            try:
+                if self._font_obj is not None and self._font_size is not None:
+                    self._font_obj.configure(size=self._font_size)
+                self.configure(padx=self._base_padx)
+            except Exception:
+                pass
+            return
         if self._font_obj is None or self._font_size is None:
             return
         try:

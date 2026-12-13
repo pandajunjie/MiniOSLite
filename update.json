@@ -1,31 +1,34 @@
 {
   "version": "2.7",
   "notes": [
-    "动效：窗口淡入 0→1 + 下方 30px 上浮（Easing 缓动，200ms，可安全取消）",
-    "按钮悬停呼吸：字体 +1pt、内边距 +2px，ease_out_back 回弹，移开复原",
-    "猛鬼宿舍：炮台每 5 级换外观、第 8 夜通关+无尽、邻居房间可查看、人机增强",
-    "性能：开机到桌面 4.7s→2.0s；开窗/关窗不再整窗淡入淡出（动效改为短时缓动）"
+    "猛鬼宿舍科研中心",
+    "按钮悬停不再放大",
+    "任务栏图标补全"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "7203abd45b1dd84c949df9c5c6fa01906793594c1c4fe60bbbdf5e94cf89d6c2",
-      "size": 194553
+      "sha256": "973aa583f4244bfce155a1441e62b40cd8617b1c31f345c2b497a488c43045fb",
+      "size": 196703
     },
     "apps_core.py": {
       "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
       "size": 170166
     },
     "apps_games.py": {
-      "sha256": "1cb7a489a8705eb630b83c228b418bdb08d1795a98be357c0c3bdf51ce5b6e44",
-      "size": 135800
+      "sha256": "e85dfe627d0124c0f019a22d01544579013f125283e24dcf857edae6c0802a0b",
+      "size": 138258
+    },
+    "dorm_tech.py": {
+      "sha256": "691feb01873cf9ffb1f4bb349f732a075d6759ea13071cf74a6d1229ba0d2200",
+      "size": 12111
     },
     "minios_ui.py": {
-      "sha256": "74f7d23bc8669cc33b58cf13b66f9bf1f01778b561b1fbff5ad4255377c05d17",
-      "size": 41383
+      "sha256": "67b93efb842e39a352494bfb9d0a59ac0a9d3f3bd6d882ef88453fdcac9f2d3c",
+      "size": 41908
     },
     "icons_data.py": {
-      "sha256": "147fd7697bf35e79520d69e55a002d7686674d24ee02083cf7ad1596eb6f300a",
-      "size": 144674
+      "sha256": "36990439825349fe99d9cf5936457236b4796408e8d2296290e508a938800ad6",
+      "size": 144355
     },
     "app_store.py": {
       "sha256": "312989b39c37efa4d6b54119f7469e56202b94c668f6fb4d6eb798a574d2dc9b",
@@ -40,8 +43,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "2799b8da7cb446901a3b66717eabcf616362534605b60c2ecd346303f3010d10",
-      "size": 9401
+      "sha256": "e7ebe07217cee5f7e5f2c3a25620fd7d40fc34cd8d60891b7a02005d7007a732",
+      "size": 9822
     }
   }
 }
