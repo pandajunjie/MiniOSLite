@@ -64,7 +64,9 @@ def base_url(repo=DEFAULT_REPO, branch=DEFAULT_BRANCH):
 JSDELIVR_BASE = "https://cdn.jsdelivr.net/gh/{repo}@{rev}/{name}"
 PROXY_REV = "https://ghfast.top/https://raw.githubusercontent.com/{repo}/{rev}/{name}"
 RAW_REV = "https://raw.githubusercontent.com/{repo}/{rev}/{name}"
-COMMITS_API = "https://api.github.com/repos/{repo}/commits?per_page={limit}&sha={branch}"
+# 只列“动过 update.json”的提交：每个发布版本都会改清单，
+# 这样能跨过 v2.7 的大量中间提交，直接拿到 v2.6 / v2.5 等更早版本。
+COMMITS_API = "https://api.github.com/repos/{repo}/commits?path=update.json&per_page={limit}&sha={branch}"
 # 分支最新提交 sha 的免配额来源：Atom 提交流是普通网页资源，
 # 不受 api.github.com「未登录 60 次/小时」的限制。
 ATOM_REV = "https://github.com/{repo}/commits/{branch}.atom"
@@ -436,17 +438,17 @@ def safe_install(installer, downloaded, manifest, log=None):
 # ==================== 历史版本 ====================
 
 class History:
-    """把 GitHub 的 commit 历史当版本库：一个 commit 就是一个可回滚的版本点。
+    """把 GitHub 的发布提交当版本库：一个版本对应一个可回滚的 commit。
 
-    不需要在仓库里额外建 versions/ 目录重复存文件 —— commit 本身就是快照，
-    按 sha 取文件永远是那个版本的原始内容，不受 CDN 缓存影响。
+    只读取动过 update.json 的提交，跳过同一版本里的中间提交；
+    不需要在仓库里额外建 versions/ 目录，按 sha 取文件就是那个版本的原始内容。
     """
 
-    def __init__(self, repo=DEFAULT_REPO, branch=DEFAULT_BRANCH, limit=12, net=None,
+    def __init__(self, repo=DEFAULT_REPO, branch=DEFAULT_BRANCH, limit=100, net=None,
                  cache_path=None):
         self.repo = repo
         self.branch = branch
-        self.limit = max(1, min(int(limit or 12), 30))
+        self.limit = max(1, min(int(limit or 100), 100))
         self.net = net or Net()
         self.cache_path = cache_path
         self._cache = None
@@ -454,8 +456,8 @@ class History:
         self._stale = ""      # 拿到的是缓存时，记一句原因（限流/断网），界面上提示
 
     # ---------- 本地缓存 ----------
-    # 一次列表要打十来个 API 请求（1 次提交列表 + 每个 commit 查一次 update.json），
-    # 未登录每小时只有 60 次，所以默认读缓存，只有明确点「刷新」才真去拉。
+    # 一次列表只打 1 次 API（提交列表），再按 commit 并发读 update.json；
+    # 未登录每小时只有 60 次 API，所以默认读缓存，只有点「刷新」才真去拉。
     def cached_at(self):
         if self._stamp is None:
             self._read_cache()
