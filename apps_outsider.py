@@ -129,13 +129,15 @@ class DoorGame:
         self.logs = list(save.get("logs", []) or [])
         self.facts = list(save.get("facts", []) or [])
         self.ending = save.get("ending")
-        self.current = None
-        self.evidence = []
-        self.used = set()
-        self.ask_count = 0
-        self.actions_left = 3
-        self.night_lines = []
-        self.door_open = False
+        self.current = save.get("current") if isinstance(save.get("current"), dict) else None
+        self.evidence = list(save.get("evidence", []) or [])
+        self.used = set(save.get("used", []) or [])
+        self.ask_count = int(save.get("ask_count", 0) or 0)
+        self.actions_left = int(save.get("actions_left", 3) or 0)
+        self.night_lines = list(save.get("night_lines", []) or [])
+        self.door_open = bool(save.get("door_open", False))
+        self._time = save.get("time", "23:00")
+        self.morning_text = save.get("morning_text", "")
         self._tick = 0
         self._anim_job = None
 
@@ -148,6 +150,13 @@ class DoorGame:
             self._show_reversal(from_load=True)
         elif self.stage == "finale":
             self._show_finale()
+        elif self.stage in ("knock", "result") and self.current is not None:
+            if self.stage == "knock":
+                self._restore_knock()
+            else:
+                self._restore_result()
+        elif self.stage == "morning" and self.morning_text:
+            self._restore_morning()
         else:
             self._start_night(self.night, restore=True)
 
@@ -518,7 +527,8 @@ class DoorGame:
             self.outside_text.insert(tk.END, self.current.get("claim", "") + "\n\n", "body")
             self.outside_text.tag_configure("body", foreground="#c4b8a6",
                                              font=(UI_FONT, 9))
-            self.outside_text.insert(tk.END, "你还没有开门。\n", "dim")
+            status = "门已经开了。你没有退路。" if self.door_open else "你还没有开门。"
+            self.outside_text.insert(tk.END, status + "\n", "dim")
             self.outside_text.tag_configure("dim", foreground="#776b5c",
                                              font=(UI_FONT, 8))
         self.outside_text.configure(state=tk.DISABLED)
@@ -712,6 +722,7 @@ class DoorGame:
         self._set_story(parts)
         self._set_decision()
         self.notice_var.set("你可以先验证，也可以直接决定。门一开，就关不上了。")
+        self._save_state()
 
     def _make_knock(self):
         if self.night == 1:
@@ -964,6 +975,7 @@ class DoorGame:
         self._set_story(parts)
         self._set_choices([("熬到天黑", self._next_night, "#1a1712")])
         self.notice_var.set("白天不会发生什么。至少看起来不会。")
+        self.morning_text = morning
         self._save_state()
 
     def _next_night(self):
@@ -1046,6 +1058,63 @@ class DoorGame:
         self.notice_var.set("结局已记录。")
         self._save_state()
 
+    def _restore_knock(self):
+        self.stage = "knock"
+        self._render_inside()
+        self._render_facts()
+        self._render_outside()
+        self._render_evidence()
+        self._update_header()
+        self._update_actions()
+        self._clear_ask()
+        parts = [
+            (self.current["title"] + "\n", "h"),
+            (f"{self._time} · 门外\n\n", "dim"),
+            (self.current["body"] + "\n", "body"),
+            (self.current["claim"] + "\n", "quote"),
+        ]
+        self._set_story(parts)
+        self._set_decision()
+        self.notice_var.set("你回到门后。门还没有开。")
+
+    def _restore_result(self):
+        self.stage = "result"
+        self._render_inside()
+        self._render_facts()
+        self._render_outside()
+        self._render_evidence()
+        self._update_header()
+        self._update_actions()
+        self._clear_ask()
+        status = "门已经开过。" if self.door_open else "门还锁着。"
+        parts = [
+            ("你回到门前\n", "h"),
+            (f"第 {self.night} 夜\n\n", "dim"),
+            (status + "屋里和门外都没有新的声音。\n\n", "body"),
+            ("你只能决定，怎么面对刚才发生的事。", "quote"),
+        ]
+        self._set_story(parts)
+        self._set_choices([("回到堂屋", self._after_decision, "#1a1712")])
+        self.notice_var.set("刚才的选择已经留在这间屋子里了。")
+
+    def _restore_morning(self):
+        self.stage = "morning"
+        self._render_inside()
+        self._render_facts()
+        self._render_outside()
+        self._update_header()
+        self._update_actions()
+        self._clear_ask()
+        parts = [
+            ("天亮了\n", "h"),
+            (f"第 {self.night} 夜结束\n\n", "dim"),
+            (self.morning_text + "\n\n", "body"),
+            ("你听见鸡叫。可村里已经没有鸡了。", "quote"),
+        ]
+        self._set_story(parts)
+        self._set_choices([("熬到天黑", self._next_night, "#1a1712")])
+        self.notice_var.set("白天不会发生什么。至少看起来不会。")
+
     def _reset(self):
         if not messagebox.askyesno("重新开始", "清空这次守夜的记录，从第一夜开始？",
                                    parent=self.win):
@@ -1066,6 +1135,7 @@ class DoorGame:
         self.ending = None
         self.current = None
         self.evidence = []
+        self.morning_text = ""
         self._start_night(1)
 
     def _save_state(self):
@@ -1080,6 +1150,15 @@ class DoorGame:
             "logs": self.logs,
             "facts": self.facts,
             "ending": self.ending,
+            "current": self.current,
+            "evidence": self.evidence,
+            "used": sorted(self.used),
+            "ask_count": self.ask_count,
+            "actions_left": self.actions_left,
+            "door_open": self.door_open,
+            "time": getattr(self, "_time", "23:00"),
+            "night_lines": self.night_lines,
+            "morning_text": self.morning_text,
         })
 
 

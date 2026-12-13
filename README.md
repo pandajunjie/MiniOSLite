@@ -30,7 +30,7 @@
 
 **内置应用**（二十多个）
 
-文件管理器、记事本、计算器、任务管理器（带最近 60 秒 CPU/内存曲线，ctypes 直读系统接口，不依赖 psutil）、设置中心、天气、网络状态、Python 编辑器、浏览器、文字解谜《写》……
+文件管理器、记事本、计算器、任务管理器（带最近 60 秒 CPU/内存曲线，ctypes 直读系统接口，不依赖 psutil）、设置中心、天气、网络状态、Python 编辑器、浏览器、文字解谜《写》、《守夜人协议》、《门外人》……
 
 **应用商店**
 
@@ -70,6 +70,8 @@ minios_ui.py      主题配色、悬停按钮、淡入淡出、全局 ttk 样式
 apps_core.py      基础应用：记事本/计算器/任务管理器/文件管理器/Python 编辑器/
                   Defender/更新日志/浏览器/天气/网络状态/积木编程
 apps_games.py     游戏：猛鬼宿舍、植物大战僵尸
+apps_nightwatch.py 《守夜人协议》规则怪谈 / 解谜
+apps_outsider.py  《门外人》山村敲门怪谈 / 心理恐怖
 app_store.py      应用商店 + 货架应用
 apps_webview.py   网页浏览器（WebView2，独立子进程，商店里可下载）
 icons_data.py     图标数据（Base64 PNG）
