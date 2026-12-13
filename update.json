@@ -1,11 +1,11 @@
 {
-  "version": "2.8.6",
+  "version": "2.8.7",
   "notes": [
-    "修复 App Store 窄窗口下按钮被截断，卡片支持自适应缩放"
+    "修复《守夜人协议》规则真伪判定文案矛盾"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "e183d4d3b027d7b40f08a0912377bf093a8b898d05f8408d8ee90281a8d8f1fc",
+      "sha256": "84b7271a856c41076fad7c973f467e7b5aa710703093367c638b9397626e2495",
       "size": 202877
     },
     "apps_core.py": {
@@ -37,16 +37,16 @@
       "size": 11399
     },
     "apps_nightwatch.py": {
-      "sha256": "5539664aafafedf2f9ada3b65b93e11512d0308d3796544088b755fc639f0872",
-      "size": 50602
+      "sha256": "a48f2af8bc3db7f2bd717b7f0c221ca9a61c14716a13118ea668e8716cd84701",
+      "size": 50899
     },
     "updater.py": {
       "sha256": "8822a2fe7b824d33593a2ad5b93ffcb5ac61427d936777616d1aedc16207e55c",
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "561259755caca1b053c58ab34d261140ff562c405e5dab1d7fa17ec78a5d4905",
-      "size": 7165
+      "sha256": "987a596035849ad27d18cf17b9e9c72e64cdca7bec4580e5653e8716c2867b36",
+      "size": 7362
     }
   }
 }

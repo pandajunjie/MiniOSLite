@@ -842,14 +842,20 @@ class NightWatchGame:
             self.correct += 1
             result = choice["good"]
             tag = "good"
-            verdict = f"第 {rid} 条今晚是真的。你照做了，活了下来。"
+            if clean:
+                verdict = f"第 {rid} 条今晚是真的。你照做了，活了下来。"
+            else:
+                verdict = f"第 {rid} 条今晚被污染了。你识破了它，没有照做，活了下来。"
             self.night_lines.append(f"{inc['time']}，{choice['label']}。{result}")
         else:
             self.wrong += 1
             self.sanity = max(0, self.sanity - 1)
             result = choice["bad"]
             tag = "danger"
-            verdict = f"第 {rid} 条今晚被污染了。你照做之后，值班室少了一点温度。"
+            if clean:
+                verdict = f"第 {rid} 条今晚是真的。你没有照做，差点没能回来。"
+            else:
+                verdict = f"第 {rid} 条今晚被污染了。你照做了，值班室少了一点温度。"
             self.night_lines.append(f"{inc['time']}，{choice['label']}。{result}")
         self.resolved.append({"rule": rid, "ok": ok, "choice": choice_id})
         self._render_rules()
