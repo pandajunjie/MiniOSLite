@@ -345,14 +345,17 @@ class Installer:
 
 # ==================== 安装后体检 ====================
 
-def health_check(root_dir, expect_version=None):
+def health_check(root_dir, expect_version=None, only=None):
     """换完文件先做静态体检，确认「能启动」再宣布更新成功。
 
     真启动程序会弹窗、开窗口，不适合在更新流程里跑；但今天踩的坑
     （main_os.py 还在 import 已经被合并掉的 apps_weather）完全可以静态查出来：
-    1. 所有 .py 能编译过
+    1. 清单里的 .py 能编译过（不扫用户自己放的同目录脚本）
     2. 每个 import 的模块要么在程序目录里有文件，要么标准库/三方能找得到
     3. 主程序里的版本号和清单里的 version 对得上
+
+    only 给定时只检查这些文件；不传时优先按程序目录的 update.json 清单检查，
+    避免 main_os_v23_broken.py 这类遗留文件把体检带偏。
 
     返回 (ok, problems)。
     """
@@ -360,7 +363,19 @@ def health_check(root_dir, expect_version=None):
     problems = []
     if not os.path.isdir(root):
         return False, [f"程序目录不存在：{root}"]
-    names = sorted(f for f in os.listdir(root) if f.endswith(".py"))
+    if only is None:
+        try:
+            with open(os.path.join(root, MANIFEST_NAME), encoding="utf-8") as f:
+                _m = json.load(f)
+            _files = _m.get("files")
+            only = list(_files) if isinstance(_files, dict) else [x["name"] for x in (_files or [])]
+        except Exception:
+            only = None
+    if only:
+        names = sorted(n for n in only if str(n).endswith(".py")
+                       and os.path.isfile(os.path.join(root, n)))
+    else:
+        names = sorted(f for f in os.listdir(root) if f.endswith(".py"))
     if "main_os.py" not in names:
         return False, ["程序目录里没有 main_os.py"]
 
@@ -421,7 +436,9 @@ def safe_install(installer, downloaded, manifest, log=None):
     返回 (ok, backup_dir, saved, problems)。
     """
     bdir, saved = installer.apply(downloaded)
-    ok, problems = health_check(installer.root, manifest.get("version"))
+    files = manifest.get("files")
+    only = list(files) if isinstance(files, dict) else [x["name"] for x in (files or [])]
+    ok, problems = health_check(installer.root, manifest.get("version"), only=only)
     if not ok:
         if log:
             log("✗ 体检没通过，正在自动回滚…")
