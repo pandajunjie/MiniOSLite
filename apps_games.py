@@ -24,11 +24,12 @@ APP_TITLE = "猛鬼宿舍"
 ROOM_W, ROOM_H = 720, 420
 BED_X, BED_Y = 96, 250
 BED_W, BED_H = 124, 168
-DOOR_X = ROOM_W - 44
+DOOR_X = ROOM_W - 116         # 门装在右侧墙上，右边留出真正的门外走廊
 DOOR_Y = 246
 DOOR_HALF = 74
 DOOR_HALF_W = 19              # 门板半宽
-GHOST_STOP_X = DOOR_X - 46    # 鬼在门外站定的位置，离最右一列设施留出空隙
+CORRIDOR_X = DOOR_X + 25      # 门外走廊起点（门框外沿）
+GHOST_STOP_X = CORRIDOR_X + 23  # 小幽灵在走廊里站定的位置（门外）
 
 # 屋里可摆设施的位置（55px 网格，避开床和门；
 # 最右一列停到 540，给门口留出走道，免得跟砸门的鬼叠在一起）
@@ -83,32 +84,43 @@ GHOST_SPD_PER_NIGHT = 2.2
 GHOST_RAGE_AFTER = 60.0      # 一夜打超过这么多秒，鬼开始暴怒
 GHOST_RAGE_STEP = 0.04       # 暴怒后每秒伤害 +6%，逼出结局，别让一夜拖几分钟
 
-# ---------- 矿场：自己建，跟床一样躺着产金 ----------
-MINE_COST = 120              # 一级矿场造价
-MINE_INCOME = 1.6            # 一级矿场每秒金币
-MINE_LV_MULT = 1.9           # 每升一级，产量 ×1.9
+# ---------- 矿场：只能用闪电建/升，产金更猛 ----------
+MINE_COST = 120              # 人机参考造价（玩家不花金币）
+MINE_BOLT_COST = 3           # 玩家建一座矿场要几道闪电
+MINE_UP_BOLTS = {1: 2, 2: 3, 3: 4, 4: 5}   # 当前等级 → 升下一级要的闪电
+MINE_INCOME = 3.2            # 一级矿场每秒金币（之前 1.6 太慢）
+MINE_LV_MULT = 2.0           # 每升一级，产量 ×2
 MINE_MAX_LV = 5              # 矿场封顶（铁 → 银 → 金 → 钻石 → 水晶）
-MINE_BURST_EVERY = 2.4       # 每 2.4 秒冒一次「金币+N」
+MINE_BURST_EVERY = 2.0       # 每 2 秒冒一次「金币+N」
 MINE_TIERS = [("铁矿", "#9aa7bd"), ("银矿", "#d8e2f0"), ("金矿", "#ffd24a"),
               ("钻石", "#7ef0ff"), ("水晶", "#c07bff")]
+
+# 游戏机按等级换外观：Lv1-2 街机 / Lv3-4 双屏 / Lv5-6 霓虹 / Lv7+ 旗舰
+ARCADE_TIER_NAMES = ["街机", "双屏", "霓虹", "旗舰"]
+ARCADE_TIER_COLORS = ["#8ef0c0", "#ff9fe0", "#7cf3ff", "#ffd24a"]
+
+
+def arcade_tier(lv):
+    lv = max(1, int(lv))
+    return 0 if lv < 3 else 1 if lv < 5 else 2 if lv < 7 else 3
 
 # 六种设施：三种打鬼，一种控场（电磁塔），一种产闪电（游戏机），一种产金币（矿场）
 BUILD_ICON = {"gun": "🔫", "bomb": "💥", "spike": "🕸", "bolt": "⚡",
               "game": "🎮", "mine": "⛏"}
 
 FURN = {
-    "gun":   {"name": "单体炮台", "cost": 80, "dmg": 13, "cd": 0.65, "range": 155,
+    "gun":   {"name": "单体炮台", "cost": 80, "dmg": 13, "cd": 0.65, "range": 172,
               "hp": 130, "aoe": False, "color": "#00d4ff"},
-    "bomb":  {"name": "范围炮台", "cost": 70, "dmg": 8, "cd": 0.9, "range": 115,
+    "bomb":  {"name": "范围炮台", "cost": 70, "dmg": 8, "cd": 0.9, "range": 132,
               "hp": 110, "aoe": True, "color": "#ffd700"},
-    "spike": {"name": "减速陷阱", "cost": 50, "dmg": 3, "cd": 0.5, "range": 78,
+    "spike": {"name": "减速陷阱", "cost": 50, "dmg": 3, "cd": 0.5, "range": 92,
               "hp": 90, "aoe": False, "slow": 0.55, "color": "#b06bff"},
-    "bolt":  {"name": "电磁塔", "cost": 110, "dmg": 15, "cd": 1.15, "range": 150,
+    "bolt":  {"name": "电磁塔", "cost": 110, "dmg": 15, "cd": 1.15, "range": 168,
               "hp": 100, "aoe": False, "stun": 0.55, "color": "#ffe066"},
     "game":  {"name": "游戏机", "cost": 140, "dmg": 0, "cd": 1.0, "range": 0,
               "hp": 150, "gen": True, "color": "#8ef0c0"},
-    "mine":  {"name": "矿场", "cost": MINE_COST, "dmg": 0, "cd": 1.0, "range": 0,
-              "hp": 120, "mine": True, "color": "#ffd24a", "bolt": 2},
+    "mine":  {"name": "矿场", "cost": 0, "dmg": 0, "cd": 1.0, "range": 0,
+              "hp": 120, "mine": True, "color": "#ffd24a", "bolt": MINE_BOLT_COST},
 }
 
 # 闪电：后期升级材料，只能靠游戏机产
@@ -207,8 +219,8 @@ class DormGame:
         self.flashes = []              # 炮口火光
         self.uid = 1                   # 给每只鬼发个编号，子弹靠它锁定
         self.events = []
-        self.msg = ("先躺下攒金币，再摆矿场躺着产金；🎁盲盒白开；"
-                    "守过一夜 +1 科技点，右下角科研中心升级。")
+        self.msg = ("先造游戏机产⚡，再用闪电建矿场；矿场躺着出金币；"
+                    "🎁盲盒白开；守过一夜 +1 科技点，右下角科研中心升级。")
         # 金币结算：攒在池子里，到点一次性冒出来
         self.coin_cd = COIN_BURST_EVERY
         self.coin_pool = 0.0
@@ -244,8 +256,8 @@ class DormGame:
         return MINE_INCOME * (MINE_LV_MULT ** (max(1, lv) - 1))
 
     @staticmethod
-    def mine_up_cost(lv):
-        return int(MINE_COST * 0.9 * (1.45 ** (max(1, lv) - 1)))
+    def mine_up_bolt(lv):
+        return MINE_UP_BOLTS.get(max(1, int(lv)), 5)
 
     @property
     def mine_rate(self):
@@ -604,7 +616,8 @@ class DormGame:
         self.furn[idx] = {"kind": kind, "lv": 1, "hp": float(spec["hp"]),
                           "max": float(spec["hp"]), "cd": 0.0, "slot": idx,
                           "hit": 0.0}
-        return True, f"放好了{spec['name']}"
+        return True, (f"放好了{spec['name']}（耗⚡{bolt}）"
+                      if bolt else f"放好了{spec['name']}")
 
     def upgrade_furn(self, idx):
         b = self.furn.get(idx)
@@ -614,15 +627,16 @@ class DormGame:
         if spec.get("mine"):
             if b["lv"] >= MINE_MAX_LV:
                 return False, f"矿场已经满级（Lv{MINE_MAX_LV}）"
-            cost = self.mine_up_cost(b["lv"])
-            if self.coins < cost:
-                return False, f"金币不够（要 {cost}）"
-            self.coins -= cost
+            bolts = self.mine_up_bolt(b["lv"])
+            if self.lightning < bolts:
+                return False, f"闪电不够（要 ⚡{bolts}，矿场只能靠闪电升级）"
+            self.lightning -= bolts
             b["lv"] += 1
             b["max"] += 25
             b["hp"] = b["max"]
             tier = MINE_TIERS[b["lv"] - 1][0]
-            return True, (f"矿场升级成{tier}：{self.mine_income(b['lv']):.1f}/秒")
+            return True, (f"矿场升级成{tier}（耗⚡{bolts}）："
+                          f"{self.mine_income(b['lv']):.1f}/秒")
         cost = int(spec["cost"] * 0.7) * b["lv"]
         if self.coins < cost:
             return False, f"金币不够（要 {cost}）"
@@ -636,6 +650,9 @@ class DormGame:
         b = self.furn.pop(idx, None)
         if not b:
             return False, "这里什么都没有"
+        if FURN[b["kind"]].get("mine"):
+            self.lightning += 1
+            return True, "拆掉矿场，返还 ⚡1"
         back = FURN[b["kind"]]["cost"] // 2
         self.coins += back
         return True, f"拆掉，返还 {back}"
@@ -666,8 +683,8 @@ class DormGame:
 
     @staticmethod
     def ghost_stop(r):
-        """鬼停在门外时，身体右缘刚好贴住门板，不插进门里"""
-        return DOOR_X - DOOR_HALF_W - 4 - r
+        """鬼站在门外走廊里砸门：身体左缘在门框外侧，不进屋里"""
+        return DOOR_X + DOOR_HALF_W + 14 + r
 
     def _spawn(self):
         kind = self.spawn_plan.pop() if self.spawn_plan else "small"
@@ -685,7 +702,7 @@ class DormGame:
             "room": room,                 # 0 = 自己的房间，1~3 = 邻居家
             "x": float(ROOM_W) + self.rng.uniform(30, 110),
             "y": DOOR_Y + self.rng.uniform(-DOOR_HALF + 30, DOOR_HALF - 30),
-            "stopx": self.ghost_stop(rr) + self.rng.uniform(-12, -2),
+            "stopx": self.ghost_stop(rr) + self.rng.uniform(2, 12),
             "hp": hp, "max": hp,
             "spd": (GHOST_SPD + GHOST_SPD_PER_NIGHT * n) * spec["spd"],
             "atk": (GHOST_DPS * (GHOST_DPS_MULT ** (n - 1))) * spec["atk"],
@@ -1066,10 +1083,16 @@ def draw_room(cv, game):
     cv.create_line(325, 0, 325, 13, fill="#3a4460")
     cv.create_line(250, 6, 400, 6, fill="#3a4460")
     cv.create_text(380, 7, text="🌙", font=("Segoe UI Emoji", 7), fill="#7b88b0")
-    # 门外走廊
-    cv.create_rectangle(ROOM_W - 14, 0, ROOM_W, ROOM_H, fill="#080b14", width=0)
-    for gy in range(0, ROOM_H, 26):
-        cv.create_line(ROOM_W - 14, gy, ROOM_W, gy + 12, fill="#101423")
+
+    # 门外走廊：门右侧整条暗走廊，鬼站在这里砸门，不再出现在屋里
+    cv.create_rectangle(CORRIDOR_X, 0, ROOM_W, ROOM_H, fill="#080b14", width=0)
+    cv.create_rectangle(CORRIDOR_X, 0, CORRIDOR_X + 3, ROOM_H, fill="#1a1f30", width=0)
+    for gy in range(18, ROOM_H, 30):                 # 走廊地砖缝
+        cv.create_line(CORRIDOR_X + 4, gy, ROOM_W, gy - 8, fill="#121728")
+    for gx in range(CORRIDOR_X + 16, ROOM_W, 18):
+        cv.create_line(gx, 14, ROOM_W - 6, ROOM_H - 12, fill="#0d1220")
+    cv.create_oval(ROOM_W - 52, 6, ROOM_W - 24, 20, fill="#20283c", width=0)
+    cv.create_text(ROOM_W - 38, 13, text="💡", font=("Segoe UI Emoji", 7), fill="#ffe9a8")
 
     # 空位小点
     for i, (sx, sy) in enumerate(SLOTS):
@@ -1168,8 +1191,9 @@ def draw_door(cv, game):
                                         for gh in game.ghosts)
     dx = math.sin(game.t * 34) * 1.8 if being_hit else 0
 
-    # 墙上的门洞（门开着时能看到外面一片黑）
-    cv.create_rectangle(ROOM_W - 18, dy0 - 10, ROOM_W, dy1 + 10,
+    # 门洞：门就装在走廊入口，黑的是门外
+    cv.create_rectangle(DOOR_X - DOOR_HALF_W - 8, dy0 - 10,
+                        CORRIDOR_X + 2, dy1 + 10,
                         fill="#080b14", width=0)
 
     if game.door_alive:
@@ -1315,6 +1339,102 @@ def draw_gun(cv, sx, sy, lv, t, r=None, color=None):
     return r
 
 
+def draw_arcade(cv, sx, sy, lv, t, r, col):
+    """游戏机：Lv1 街机 / Lv3 双屏 / Lv5 霓虹 / Lv7 旗舰，档位越高越花"""
+    tier = arcade_tier(lv)
+    body = ("#243447", "#2d2440", "#12303c", "#3a2a12")[tier]
+    trim = ARCADE_TIER_COLORS[tier]
+    w = (14, 17, 19, 22)[tier]
+    top = sy - r - 4 - tier * 2
+    bot = min(ROOM_H - 6, sy + r + 2)
+
+    if tier >= 2:                                   # 机身两侧的灯条
+        ph = t * 4.2
+        for side in (-1, 1):
+            for k in range(4):
+                yy = top + 10 + k * (bot - top - 16) / 3
+                c = ("#7cf3ff", "#ff6ad5", "#ffd24a", "#8ef0c0")[(k + int(ph)) % 4]
+                cv.create_rectangle(sx + side * (w + 2), yy - 2,
+                                    sx + side * (w + 5), yy + 2, fill=c, width=0)
+
+    cv.create_rectangle(sx - w, top, sx + w, bot,
+                        fill=body, outline=trim, width=2)
+    # 顶部灯箱：越高越宽，旗舰加金边
+    cv.create_rectangle(sx - w + 2, top + 2, sx + w - 2, top + 8 + tier,
+                        fill=trim, outline="#fff6d0" if tier >= 3 else trim)
+
+    if tier == 3:                                   # 旗舰：小皇冠
+        cv.create_polygon(sx - 11, top - 1, sx - 8, top - 11, sx - 3, top - 5,
+                          sx, top - 14, sx + 3, top - 5, sx + 8, top - 11,
+                          sx + 11, top - 1, fill="#ffd24a", outline="#8a6a1e")
+
+    # 屏幕区
+    st = top + 12 + (2 if tier >= 2 else 0)
+    sb = st + 16 + tier * 2
+    if tier == 1:                                   # 双屏：左右各一块
+        cv.create_rectangle(sx - w + 4, st, sx - 2, sb, fill="#061019", width=0)
+        cv.create_rectangle(sx + 2, st, sx + w - 4, sb, fill="#061019", width=0)
+        screens = [(sx - w + 4, sx - 2), (sx + 2, sx + w - 4)]
+    elif tier == 3:                                 # 旗舰：上下双屏
+        cv.create_rectangle(sx - w + 4, st, sx + w - 4, st + 11,
+                            fill="#061019", width=0)
+        cv.create_rectangle(sx - w + 4, st + 13, sx + w - 4, sb + 2,
+                            fill="#061019", width=0)
+        screens = [(sx - w + 4, sx + w - 4)]
+    else:
+        cv.create_rectangle(sx - w + 4, st, sx + w - 4, sb,
+                            fill="#061019", width=0)
+        screens = [(sx - w + 4, sx + w - 4)]
+
+    # 屏幕上的像素小游戏：数量随档位变多，颜色也换
+    pix_cols = ("#7cf3ff", "#ff9fe0", "#ffd24a")[tier % 3]
+    for k in range(3 + tier):
+        px = sx - w + 7 + (math.sin(t * 3.1 + k * 2.1) * 0.5 + 0.5) * (w * 2 - 14)
+        py = st + 4 + (k % 4) * 4
+        cv.create_rectangle(px - 2, py - 2, px + 2, py + 2,
+                            fill=pix_cols if k % 2 else trim, width=0)
+    if tier >= 2:                                   # 屏幕扫描线
+        for yy in range(st + 3, sb, 4):
+            cv.create_line(sx - w + 5, yy, sx + w - 5, yy,
+                           fill="#123044" if tier < 3 else "#3a2f10")
+
+    # 操作面板
+    panel_y = sb + 3
+    cv.create_line(sx - w + 3, panel_y, sx + w - 3, panel_y, fill="#3a4b60")
+    joy = 1 if tier == 0 else 2
+    for k in range(joy):
+        jx = sx - w + 8 + k * 10
+        cv.create_oval(jx - 3, panel_y + 3, jx + 3, panel_y + 9,
+                       fill="#ff5a5a", width=0)
+    for k in range(2 + tier):
+        bx = sx - 1 + k * 5
+        cv.create_oval(bx - 2, panel_y + 4, bx + 2, panel_y + 8,
+                       fill=("#ffd166", "#7cf3ff", "#8ef0c0", "#ff9fe0")[k % 4],
+                       width=0)
+    if tier >= 2:                                   # 两侧喇叭孔
+        for k in range(3):
+            for side in (-1, 1):
+                cv.create_oval(sx + side * (w - 2) - 1, top + 14 + k * 4,
+                               sx + side * (w - 2) + 1, top + 16 + k * 4,
+                               fill="#0a0f18", width=0)
+
+    if tier >= 2:                                   # 霓虹拱门
+        glow = 0.5 + 0.5 * math.sin(t * 3.6)
+        cv.create_arc(sx - w - 4, top - 7, sx + w + 4, top + 13,
+                      start=0, extent=180, style="arc",
+                      outline=trim if glow > 0.5 else "#ffffff", width=2)
+    if tier >= 3:                                   # 旗舰：绕机身的闪电星点
+        for k in range(6):
+            a = t * 1.8 + k * math.pi / 3
+            px = sx + math.cos(a) * (w + 10)
+            py = sy + math.sin(a) * (r + 8)
+            cv.create_oval(px - 1.8, py - 1.8, px + 1.8, py + 1.8,
+                           fill="#ffe066", width=0)
+
+    cv.create_text(sx, bot - 4, text="⚡", font=("Segoe UI Emoji", 8),
+                   fill="#ffe066")
+
+
 def draw_furn(cv, game):
     for b in game.furn.values():
         spec = FURN[b["kind"]]
@@ -1383,28 +1503,7 @@ def draw_furn(cv, game):
                                sx + r + 3 + gl * 4, sy + r + 2,
                                outline=mcol, width=1)
         elif b["kind"] == "game":
-            # 游戏机：机柜 + 屏幕 + 摇杆 + 顶上的灯条
-            cv.create_rectangle(sx - 14, sy - r - 6, sx + 14, sy + r + 4,
-                                fill="#243447", outline=col, width=2)
-            cv.create_rectangle(sx - 12, sy - r - 4, sx + 12, sy - r + 1,
-                                fill="#7cf3ff", width=0)      # 灯箱
-            cv.create_rectangle(sx - 10, sy - r + 4, sx + 10, sy - r + 21,
-                                fill="#061019", width=0)      # 屏幕
-            for k in range(3):                                # 屏幕上跳的像素
-                px = sx - 7 + (math.sin(game.t * 3.1 + k * 2.1) * 0.5 + 0.5) * 14
-                py = sy - r + 8 + k * 5
-                cv.create_rectangle(px - 2, py - 2, px + 2, py + 2,
-                                    fill="#7cf3ff", width=0)
-            cv.create_line(sx - 12, sy - r + 24, sx + 12, sy - r + 24,
-                           fill="#3a4b60")                    # 操作面板
-            cv.create_oval(sx - 9, sy - r + 28, sx - 3, sy - r + 34,
-                           fill="#ff5a5a", width=0)           # 摇杆球
-            cv.create_oval(sx + 2, sy - r + 28, sx + 7, sy - r + 33,
-                           fill="#ffd166", width=0)           # 按钮
-            cv.create_oval(sx + 8, sy - r + 28, sx + 13, sy - r + 33,
-                           fill="#7cf3ff", width=0)
-            cv.create_text(sx, sy + r - 4, text="⚡",
-                           font=("Segoe UI Emoji", 8), fill="#ffe066")
+            draw_arcade(cv, sx, sy, b["lv"], game.t, r, col)
         else:
             for k in (-1, 0, 1):
                 cv.create_line(sx - r * 0.8, sy + k * 8,
@@ -1412,8 +1511,9 @@ def draw_furn(cv, game):
 
         if b["kind"] == "game":
             cv.create_text(sx, ty,
-                           text=f"⚡{ARCADE_RATE * (1 + ARCADE_LV_STEP * (b['lv'] - 1)):.2f}/s",
-                           font=("Consolas", 8, "bold"), fill=col)
+                           text=f"Lv{b['lv']}⚡{ARCADE_RATE * (1 + ARCADE_LV_STEP * (b['lv'] - 1)):.2f}",
+                           font=("Consolas", 7, "bold"),
+                           fill=ARCADE_TIER_COLORS[arcade_tier(b["lv"])])
         elif b["kind"] == "mine":
             nm, mc = MINE_TIERS[min(b["lv"], MINE_MAX_LV) - 1]
             cv.create_text(sx, ty,
@@ -1969,7 +2069,7 @@ def open_dorm(main_app):
     foot = tk.Frame(win, bg=C["panel"], height=24)
     foot.pack(fill=tk.X, side=tk.BOTTOM)
     foot.pack_propagate(False)
-    tk.Label(foot, text="左键摆/升级 · 右键拆 · ⛏矿场自己建、躺着产金 · 🎁盲盒白送 · 👥鬼也会砸邻居的门 · ⚡闪电靠游戏机",
+    tk.Label(foot, text="左键摆/升级 · 右键拆 · ⛏矿场用⚡建、躺着产金 · 🎁盲盒白送 · 👥鬼也会砸邻居的门 · ⚡闪电靠游戏机",
              font=(UI_FONT, 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
 
     # ---------- 邻居条：三张小卡，谁家挨打了直接看得见 ----------
@@ -2018,13 +2118,16 @@ def open_dorm(main_app):
                      "spike": "当前要摆：🕸 减速陷阱（50）",
                      "bolt": "当前要摆：⚡ 电磁塔（110）",
                      "game": "当前要摆：🎮 游戏机（140，产闪电）",
-                     "mine": f"当前要摆：⛏ 矿场（{MINE_COST} 金币 + ⚡2 闪电，"
+                     "mine": f"当前要摆：⛏ 矿场（⚡{MINE_BOLT_COST} 闪电，"
                              f"躺着产金 {MINE_INCOME:.1f}/秒）"}[k])
 
     def make_build(k):
-        _bolt = FURN[k].get("bolt", 0)
-        _bt = f" +⚡{_bolt}" if _bolt else ""
-        b = tk.Button(side, text=f"{BUILD_ICON[k]} {FURN[k]['name']} {FURN[k]['cost']}{_bt}",
+        _spec = FURN[k]
+        _bolt = _spec.get("bolt", 0)
+        _price = f"{_spec['cost']}" if _spec["cost"] else ""
+        _bt = f"⚡{_bolt}" if _bolt else ""
+        _sep = " " if _price else ""
+        b = tk.Button(side, text=f"{BUILD_ICON[k]} {_spec['name']} {_price}{_sep}{_bt}",
                       command=lambda kk=k: pick(kk), bg=C["card"], fg=C["text"],
                       activebackground=C["hover"], activeforeground=C["text"],
                       relief="flat", bd=0, font=(UI_FONT, 9), cursor="hand2",

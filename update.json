@@ -1,9 +1,9 @@
 {
   "version": "2.7",
   "notes": [
-    "开始界面",
-    "邻居家能看见鬼",
-    "修复鬼穿模"
+    "门外走廊",
+    "矿场闪电建造",
+    "游戏机外观分档"
   ],
   "files": {
     "main_os.py": {
@@ -15,8 +15,8 @@
       "size": 170166
     },
     "apps_games.py": {
-      "sha256": "0cbaad5ca1534f0618637e78aee3f7e9e84d7b18e62bacf17a07b51e6130c7f6",
-      "size": 146314
+      "sha256": "ba303659b084712a5ea79d971d06a5332d3351adc462a6e4fbf578e33162732b",
+      "size": 151216
     },
     "dorm_tech.py": {
       "sha256": "691feb01873cf9ffb1f4bb349f732a075d6759ea13071cf74a6d1229ba0d2200",
@@ -43,8 +43,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "6d264dc6d59c2be25f2accd39ed14c7250b9dee21eac25f4e95c8d959a2440f4",
-      "size": 10329
+      "sha256": "ad71e776ef175c1f7ed7d7d96543f01f9c220a28d93a7629156a3f8b3e50d88a",
+      "size": 10907
     }
   }
 }
