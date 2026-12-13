@@ -1,5 +1,5 @@
 """
-MiniOS Lite v2.7 - 完整核心主系统
+MiniOS Lite v2.8 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -39,7 +39,7 @@ except Exception:
     _ICON_DATA = {}
     _PET_DATA = {}
 
-SYS_NAME = "MiniOS Lite v2.7"
+SYS_NAME = "MiniOS Lite v2.8"
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
@@ -165,6 +165,7 @@ DEFAULT_SETTINGS = {
     "round_ui": False,       # 圆角按钮（实验性，默认关）
     "boot_anim": True,       # 开机动画（启动画面 + 进度条，嫌慢可以关）
     "widgets": {},           # 桌面小组件的开关与位置
+    "desktop_order": [],     # 桌面图标顺序（拖动后记住应用名）
     "theme": "dark",         # 主题：dark / light / contrast / neon
     "ui_font": "微软雅黑",     # 界面字体（设置中心可换）
     "ui_scale": 1.0,         # 字号缩放：0.85~1.35
@@ -1977,7 +1978,8 @@ def run(app):
             desk = getattr(self.app_store, "desktop_apps", None)
             if desk is None:                 # 兼容没有桌面列表的旧商店
                 desk = self.app_store.installed_apps
-            return tuple(sorted(desk))
+            order = self.prefs.get("desktop_order") or []
+            return tuple(sorted(desk)) + tuple(order)
         except Exception:
             return ()
 
@@ -2041,6 +2043,7 @@ def run(app):
         # 商店里有些应用其实就是系统自带的（比如贪吃蛇），合并后按名字去重，
         # 避免同一个应用在桌面上出现两个图标
         all_apps = self._dedup_apps(all_apps)
+        all_apps = self._apply_desktop_order(all_apps)
 
         # 行数按窗口高度算：130% 缩放时 5 行会顶到任务栏底下（最后一行被切掉），
         # 能塞几行塞几行，剩下的自动排到右边新列
@@ -2088,6 +2091,17 @@ def run(app):
             seen.add(name)
             result.append(item)
         return result
+
+    def _apply_desktop_order(self, apps):
+        """按用户拖动后的顺序排桌面图标；没记录过的应用接在后面。"""
+        order = self.prefs.get("desktop_order") or []
+        if not isinstance(order, list):
+            return list(apps)
+        rank = {name: i for i, name in enumerate(order)}
+        known = [a for a in apps if a[1] in rank]
+        known.sort(key=lambda a: rank[a[1]])
+        rest = [a for a in apps if a[1] not in rank]
+        return known + rest
 
     # 窗口标题和图标库名字对不上的几个：任务栏条目靠这张表找回彩色图标
     ICON_ALIAS = {
@@ -2237,6 +2251,105 @@ def run(app):
         except Exception:
             pass
 
+    # ---------- 桌面图标拖动排序 ----------
+    def _icon_drag_begin(self, event, cell):
+        cv = cell["cv"]
+        cell["_drag"] = {
+            "sx": event.x_root, "sy": event.y_root,
+            "offx": event.x_root - cv.winfo_rootx(),
+            "offy": event.y_root - cv.winfo_rooty(),
+            "home": (cv.winfo_rootx(), cv.winfo_rooty(),
+                     cv.winfo_width(), cv.winfo_height()),
+            "moved": False,
+        }
+        self._paint_icon_cell(cell, False, 1.0)
+
+    def _icon_drag_move(self, event, cell):
+        d = cell.get("_drag")
+        if not d:
+            return
+        if not d["moved"]:
+            if math.hypot(event.x_root - d["sx"], event.y_root - d["sy"]) < 7:
+                return
+            d["moved"] = True
+            cv = cell["cv"]
+            try:
+                cv.grid_forget()          # 从网格里摘出来，跟着鼠标走
+            except Exception:
+                pass
+            try:
+                cv.tk.call("raise", cv._w)   # Canvas.lift 是 tag_raise，不能用来抬控件
+            except Exception:
+                pass
+        cv = cell["cv"]
+        parent = cv.master
+        try:
+            px = event.x_root - parent.winfo_rootx() - d["offx"]
+            py = event.y_root - parent.winfo_rooty() - d["offy"]
+            px = max(0, min(max(0, parent.winfo_width() - cv.winfo_width()), px))
+            py = max(0, min(max(0, parent.winfo_height() - cv.winfo_height()), py))
+            cv.place(x=px, y=py)
+        except Exception:
+            pass
+
+    def _icon_drop_index(self, cell, x_root, y_root):
+        """找离松手位置最近的一格；太远就不动，避免误拖。"""
+        best, best_d = None, 1e18
+        for other in getattr(self, "_icon_cells", []):
+            if other is cell:
+                continue
+            cv = other["cv"]
+            try:
+                cx = cv.winfo_rootx() + cv.winfo_width() / 2
+                cy = cv.winfo_rooty() + cv.winfo_height() / 2
+            except Exception:
+                continue
+            d = math.hypot(x_root - cx, y_root - cy)
+            if d < best_d:
+                best, best_d = other, d
+        if best is None:
+            return None
+        limit = max(best["cv"].winfo_width(), best["cv"].winfo_height()) * 1.7
+        if best_d > limit:
+            return None
+        return best["idx"]
+
+    def _icon_reorder(self, cell, target_idx):
+        apps = list(getattr(self, "_icon_apps", []))
+        if not apps:
+            return
+        src = cell["idx"]
+        if target_idx is None or target_idx == src:
+            self.root.after(10, lambda: self.refresh_desktop_icons(force=True))
+            return
+        item = apps.pop(src)
+        apps.insert(max(0, min(len(apps), target_idx)), item)
+        self.prefs["desktop_order"] = [a[1] for a in apps]
+        self.save_settings()
+        # 等这次鼠标事件走完再重建，避免在控件自己的回调里把它销毁
+        self.root.after(10, lambda: self.refresh_desktop_icons(force=True))
+
+    def _icon_drag_end(self, event, cell):
+        d = cell.pop("_drag", None)
+        if not d:
+            return
+        if d["moved"]:
+            home = d.get("home")
+            in_home = bool(home) and (
+                home[0] <= event.x_root <= home[0] + home[2]
+                and home[1] <= event.y_root <= home[1] + home[3])
+            target = cell["idx"] if in_home else self._icon_drop_index(
+                cell, event.x_root, event.y_root)
+            self._icon_reorder(cell, target)
+            return
+        self._icon_press(cell)
+        action = cell.get("cmd")
+        if action:
+            try:
+                action()
+            except Exception as e:
+                messagebox.showerror("启动失败", str(e), parent=self.root)
+
     def _repaint_icon_cells(self):
         """只重涂，不销毁重建控件（换壁纸、换图片壁纸时用）"""
         base, _hot, text = self._icon_palette()
@@ -2280,6 +2393,7 @@ def run(app):
             rows = -(-len(apps) // max_cols)
 
         self._icon_cells = []
+        self._icon_apps = list(apps)
         base, _hot, text = self._icon_palette()
 
         for idx, (icon, name, cmd) in enumerate(apps):
@@ -2322,20 +2436,17 @@ def run(app):
 
             cell = {"cv": cell_cv, "tile": tile, "glyph": glyph, "cap": cap,
                     "gy": gy, "cy": int(62 * z), "cx": cw // 2,
-                    "glyph_kind": kind, "name": name}
+                    "glyph_kind": kind, "name": name, "idx": idx, "cmd": cmd}
             self._icon_cells.append(cell)
 
             cell_cv.bind("<Enter>", lambda e, c=cell: self._icon_hover(c, True))
             cell_cv.bind("<Leave>", lambda e, c=cell: self._icon_hover(c, False))
-
-            def _on_click(event, action=cmd, c=cell):
-                self._icon_press(c)
-                try:
-                    action()
-                except Exception as e:
-                    messagebox.showerror("启动失败", str(e), parent=self.root)
-
-            cell_cv.bind("<Button-1>", _on_click)
+            cell_cv.bind("<ButtonPress-1>",
+                         lambda e, c=cell: self._icon_drag_begin(e, c))
+            cell_cv.bind("<B1-Motion>",
+                         lambda e, c=cell: self._icon_drag_move(e, c))
+            cell_cv.bind("<ButtonRelease-1>",
+                         lambda e, c=cell: self._icon_drag_end(e, c))
 
     def _build_taskbar(self):
         self.taskbar = tk.Frame(self.bg, bg=Theme.TASKBAR,
@@ -2668,7 +2779,7 @@ def run(app):
             full = name
             key = self._icon_key(full)
             label = (full[:8] + "…") if len(full) > 8 else full
-            # 窗口刚注册时标题还是 "MiniOS Lite v2.7"，那时查不到图标；
+            # 窗口刚注册时标题还是 "MiniOS Lite v2.8"，那时查不到图标；
             # 标题补回来之后，顺手把小图标也补上。
             # 注意：Tk 按钮的 image 选项默认是空字符串（不是 None），
             # 判断必须用「空不空」，否则永远不会走到补图这一步，

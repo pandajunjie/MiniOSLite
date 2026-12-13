@@ -185,6 +185,7 @@ class DormGame:
     def __init__(self, seed=None):
         self.rng = random.Random(seed)
         self.tech = TechTree(3)
+        self.mode = "standard"        # standard / endless
         self.reset()
 
     # ==================== 状态 ====================
@@ -207,7 +208,8 @@ class DormGame:
         self.spawn_plan = []
         self.kills = 0
         self.won = False               # 通关标记
-        self.win_night = WIN_NIGHT     # 通关要守到第几夜
+        self.mode = getattr(self, "mode", "standard")
+        self.win_night = 10 ** 9 if self.mode == "endless" else WIN_NIGHT
         self.view = 0                  # 0 = 自己房间，1~3 = 看邻居家
         self.flash = 0.0
         self.t = 0.0                   # 累计时间，给抖动/浮动动画用
@@ -237,6 +239,8 @@ class DormGame:
                 "door_lv": 1, "door_hp": float(DOOR_HP),
                 "guns": [],                # 每台炮台的等级
                 "mines": 0,                # 人机的矿场数量
+                "fx": [],                  # 邻居炮台的曳光弹（看邻居家时画出来）
+                "fx_cd": 0.0,
                 "think": self.rng.uniform(1.5, 4.0),
                 "hit": 0.0, "msg": "在铺床单",
             })
@@ -416,6 +420,11 @@ class DormGame:
 
     def _update_ai(self, dt):
         for room in self.ai:
+            # 邻居炮台的曳光弹：不管这家还活着没，都先让旧弹自然消失
+            for e in room.get("fx", []):
+                e["life"] -= dt
+            if room.get("fx"):
+                room["fx"] = [e for e in room["fx"] if e["life"] > 0]
             if not room["alive"]:
                 continue
             room["coins"] += (self.ai_income(room)
@@ -811,7 +820,7 @@ class DormGame:
             return
 
         if self.spawn_left == 0 and not self.ghosts:
-            if self.night >= self.win_night and not self.won:
+            if self.mode != "endless" and self.night >= self.win_night and not self.won:
                 self.phase = "win"
                 self.won = True
                 self.tech.add(2)       # 通关额外奖励
@@ -904,6 +913,19 @@ class DormGame:
         dps = sum(AI_GUN_DPS * lv * (1 + 0.18 * gun_tier(lv)) for lv in room["guns"])
         if dps > 0:
             gh["hp"] -= dps * dt
+
+        # 邻居的炮台也打曳光弹：看邻居家时能看见炮口到鬼身上的弹道
+        if room["guns"]:
+            room["fx_cd"] = room.get("fx_cd", 0.0) - dt
+            if room["fx_cd"] <= 0:
+                room["fx_cd"] = 0.22
+                tx = gh.get("stopx", GHOST_STOP_X)
+                ty = DOOR_Y - 14
+                for i, lv in enumerate(room["guns"][:4]):
+                    sx, sy = SLOTS[VIEW_GUN_SLOTS[i]]
+                    room.setdefault("fx", []).append({
+                        "x0": sx, "y0": sy, "x1": tx, "y1": ty,
+                        "life": 0.16, "dur": 0.16, "lv": lv})
 
         # 门快破了，人机自己也会掏钱修（不再傻等「思考」那一下）
         if room["door_hp"] > 0 and room["door_hp"] < self.ai_door_max(room) * 0.25:
@@ -1792,6 +1814,30 @@ class _RoomView:
             self.ghosts.append(g2)
 
 
+def draw_ai_bullets(cv, game, idx):
+    """邻居家炮台的曳光弹：从炮口飞向门口那只鬼"""
+    room = game.ai[idx - 1]
+    for e in room.get("fx", []):
+        p = max(0.0, min(1.0, 1.0 - e["life"] / max(1e-6, e["dur"])))
+        x0, y0, x1, y1 = e["x0"], e["y0"], e["x1"], e["y1"]
+        bx = x0 + (x1 - x0) * p
+        by = y0 + (y1 - y0) * p
+        tail = max(0.0, p - 0.38)
+        ax = x0 + (x1 - x0) * tail
+        ay = y0 + (y1 - y0) * tail
+        col = GUN_TIER_COLORS[gun_tier(e.get("lv", 1))]
+        cv.create_line(ax, ay, bx, by, fill=col, width=4)
+        cv.create_line(ax, ay, bx, by, fill="#ffffff", width=1)
+        if p < 0.32:                     # 炮口火光
+            rr = 5 * (1 - p / 0.32) + 2
+            cv.create_oval(x0 - rr, y0 - rr, x0 + rr, y0 + rr,
+                           fill="#fff6c8", width=0)
+        if p > 0.72:                     # 命中火花
+            rr = 4 * ((p - 0.72) / 0.28) + 1
+            cv.create_oval(x1 - rr, y1 - rr, x1 + rr, y1 + rr,
+                           outline=col, width=1)
+
+
 def draw_ai_room(cv, game, idx):
     view = _RoomView(game, idx)
     room = view.room
@@ -1800,6 +1846,7 @@ def draw_ai_room(cv, game, idx):
     draw_door(cv, view)
     draw_furn(cv, view)
     draw_ghosts(cv, view)
+    draw_ai_bullets(cv, game, idx)
     cv.create_text(22, 26, anchor="w", text=f"{room['name']} 的房间",
                    font=(UI_FONT, 13, "bold"), fill=room["color"])
     cv.create_text(ROOM_W - 26, 26, anchor="e",
@@ -1995,7 +2042,7 @@ def draw_start(cv, ui, t):
     cv.create_line(w / 2 - 96, ty + 34, w / 2 + 96, ty + 34,
                    fill="#e94560", width=3)
     cv.create_text(w / 2, ty + 58,
-                   text="守 住 第 8 夜 · 别 让 鬼 砸 开 门",
+                   text="守住第 8 夜 · 或者一直守下去",
                    font=(UI_FONT, 12), fill="#9fb0cc")
 
     # 三条规则
@@ -2003,26 +2050,34 @@ def draw_start(cv, ui, t):
              "床产金币 · 矿场躺赚 · 游戏机产闪电",
              "每守过一夜 +1 科技点，右下角科研中心升级")
     for i, line in enumerate(rules):
-        cv.create_text(w / 2, h * 0.45 + i * 23, text=line,
+        cv.create_text(w / 2, h * 0.43 + i * 23, text=line,
                        font=(UI_FONT, 9), fill="#7f90ad")
 
-    # 开始按钮
-    bw, bh = 236, 54
-    bx, by = w / 2 - bw / 2, h * 0.64
-    hot = (bx <= ui.get("smx", -9999) <= bx + bw
-           and by <= ui.get("smy", -9999) <= by + bh)
-    cv.create_polygon(bx + 10, by + 5, bx + bw + 5, by + 5,
-                      bx + bw + 5, by + bh + 5, bx + 5, by + bh + 5,
-                      bx + 5, by + 15, fill="#03060c", outline="")
-    cv.create_polygon(bx + 8, by, bx + bw, by, bx + bw, by + bh,
-                      bx, by + bh, bx, by + 8,
-                      fill="#17566e" if hot else "#0d3546",
-                      outline="#7cf3ff" if hot else "#2d7590", width=2)
-    cv.create_line(bx + 10, by + 2, bx + bw - 10, by + 2,
-                   fill="#9ff4ff" if hot else "#2f8aa8", width=2)
-    cv.create_text(w / 2, by + bh / 2 + 1, text="▶   开 始 游 戏",
-                   font=(UI_FONT, 15, "bold"), fill="#eaffff")
-    ui["start_btn"] = (bx, by, bx + bw, by + bh)
+    def mode_button(bx, by, bw, bh, title, sub, fill, edge, tag):
+        hot = (bx <= ui.get("smx", -9999) <= bx + bw
+               and by <= ui.get("smy", -9999) <= by + bh)
+        cv.create_polygon(bx + 9, by + 5, bx + bw + 5, by + 5,
+                          bx + bw + 5, by + bh + 5, bx + 5, by + bh + 5,
+                          bx + 5, by + 14, fill="#03060c", outline="")
+        cv.create_polygon(bx + 7, by, bx + bw, by, bx + bw, by + bh,
+                          bx, by + bh, bx, by + 7,
+                          fill=fill if not hot else mix(fill, "#ffffff", 0.1),
+                          outline=edge if not hot else "#eaffff", width=2)
+        cv.create_text(w / 2, by + bh * 0.36, text=title,
+                       font=(UI_FONT, 14, "bold"), fill="#eaffff")
+        cv.create_text(w / 2, by + bh * 0.72, text=sub,
+                       font=(UI_FONT, 8), fill="#b9d6e2")
+        return (bx, by, bx + bw, by + bh)
+
+    bw = 320
+    bx = w / 2 - bw / 2
+    by = h * 0.53
+    ui["start_btn"] = mode_button(bx, by, bw, 58,
+                                  "▶  标准模式", "守住第 8 夜就通关",
+                                  "#0d3546", "#2d7590", "standard")
+    ui["endless_btn"] = mode_button(bx, by + 70, bw, 50,
+                                    "♾  无尽模式", "鬼一波接一波，守到床被拆",
+                                    "#3a2440", "#7c4a86", "endless")
 
     cv.create_text(w / 2, h - 22, text="MiniOS · 猛鬼宿舍",
                    font=(UI_FONT, 8), fill="#3f4d68")
@@ -2208,6 +2263,9 @@ def open_dorm(main_app):
         refresh()
 
     def do_continue():
+        if game.mode == "endless":
+            msg_var.set("无尽模式没有终点，守住就行")
+            return
         ok, info = game.continue_endless()
         msg_var.set(info)
         refresh()
@@ -2316,7 +2374,8 @@ def open_dorm(main_app):
                     if game.door_alive else "门已破")
         hud.set(f"金{int(game.coins)}  电{int(game.lightning)}"
                 f"({game.bolt_rate:.2f}/s)  技{game.tech.points}  夜{game.night}  鬼{left}  "
-                f"活{len(game.alive_rooms())}/4  目标{game.night}/{game.win_night}  "
+                f"活{len(game.alive_rooms())}/4  "
+                f"目标{game.night}/{'∞' if game.mode == 'endless' else game.win_night}  "
                 f"{door_txt}  床Lv{game.bed_lv} {game.income:.1f}/s"
                 + (f"  ⛏{game.mine_count} {game.mine_rate:.1f}/s"
                    if game.mine_count else ""))
@@ -2463,11 +2522,18 @@ def open_dorm(main_app):
         ui["start_t"] = 0.0
         ui["smx"] = ui["smy"] = -9999
 
-        def begin():
+        def begin(mode="standard"):
             ui["started"] = True
+            game.mode = mode
+            game.won = False
+            game.win_night = 10 ** 9 if mode == "endless" else WIN_NIGHT
             game.timer = float(PREP_TIME)
-            game.msg = ("天黑了：先躺下攒金币，右下角科研中心能升"
-                        "攻速 / 产金 / 门血")
+            if mode == "endless":
+                game.msg = ("无尽模式：没有终点，鬼一波比一波强；"
+                            "先躺下攒金币，右下角科研中心能升级")
+            else:
+                game.msg = ("天黑了：先躺下攒金币，右下角科研中心能升"
+                            "攻速 / 产金 / 门血")
             try:
                 fr.destroy()
             except Exception:
@@ -2477,18 +2543,22 @@ def open_dorm(main_app):
             msg_var.set(game.msg)
             refresh()
 
+        def hit(rect, e):
+            return bool(rect) and rect[0] <= e.x <= rect[2] and rect[1] <= e.y <= rect[3]
+
         def start_click(e):
-            b = ui.get("start_btn")
-            if b and b[0] <= e.x <= b[2] and b[1] <= e.y <= b[3]:
-                begin()
+            if hit(ui.get("start_btn"), e):
+                begin("standard")
+            elif hit(ui.get("endless_btn"), e):
+                begin("endless")
 
         def start_move(e):
             ui["smx"], ui["smy"] = e.x, e.y
 
         sc.bind("<Button-1>", start_click)
         sc.bind("<Motion>", start_move)
-        sc.bind("<Return>", lambda e: begin())
-        sc.bind("<space>", lambda e: begin())
+        sc.bind("<Return>", lambda e: begin("standard"))
+        sc.bind("<space>", lambda e: begin("standard"))
         sc.focus_set()
         fr.lift()
         win.update_idletasks()

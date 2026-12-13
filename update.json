@@ -1,22 +1,23 @@
 {
-  "version": "2.7",
+  "version": "2.8",
   "notes": [
-    "门外走廊",
-    "矿场闪电建造",
-    "游戏机外观分档"
+    "桌面图标可拖动排序",
+    "邻居炮台子弹可见",
+    "宿舍新增无尽模式",
+    "更新日志精简"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "973aa583f4244bfce155a1441e62b40cd8617b1c31f345c2b497a488c43045fb",
-      "size": 196703
+      "sha256": "94afe2cb9dca272c84ae8075cfa2afdd5ff43ded722efc9829c7ef8fbd6100a8",
+      "size": 201323
     },
     "apps_core.py": {
       "sha256": "1620de028c1f43d26abb5b841d7df4204ea8db4d15cc363168ca43699badcfb7",
       "size": 170166
     },
     "apps_games.py": {
-      "sha256": "ba303659b084712a5ea79d971d06a5332d3351adc462a6e4fbf578e33162732b",
-      "size": 151216
+      "sha256": "1a1a2653bb8a626297a7d143c9c35a18327be60cfbef593f4f96e1b43643fe85",
+      "size": 154702
     },
     "dorm_tech.py": {
       "sha256": "691feb01873cf9ffb1f4bb349f732a075d6759ea13071cf74a6d1229ba0d2200",
@@ -43,8 +44,8 @@
       "size": 46712
     },
     "CHANGELOG.md": {
-      "sha256": "ad71e776ef175c1f7ed7d7d96543f01f9c220a28d93a7629156a3f8b3e50d88a",
-      "size": 10907
+      "sha256": "1cb62558906e1f0e81da135d4d62f124de7a6925b29b1af232f5fd2b779df40b",
+      "size": 1326
     }
   }
 }
