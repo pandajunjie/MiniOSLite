@@ -102,18 +102,26 @@ archive/          历史归档：versions/ 版本快照、merged_*/ 已合并的
 ### 旧版本升级（v2.8.3 及更早）
 
 v2.8.3 及更早版本自带的更新器只允许下发 `.py` 文件，一遇到清单里的 `CHANGELOG.md`
-就整次中止，所以这些版本用「系统更新」升不上来。改用通用补丁脚本：
+就整次中止，所以这些版本用「系统更新」升不上来。改用通用补丁：
+
+**方式一：双击 `upgrade.bat`（推荐，不需要装 Python）**
+
+下载 <https://raw.githubusercontent.com/pandajunjie/MiniOSLite/main/tools/upgrade.bat>
+放进 MiniOS 源码目录，双击即可。它只用 Windows 自带的 PowerShell 和 .NET，
+不依赖 Python，也不依赖旧更新器。
+
+**方式二：`legacy_update.py`（有 Python 时用，输出更详细）**
 
 ```bash
-# 1) 下载补丁脚本，放进 MiniOS 目录（放根目录或 tools/ 里都能自动识别）：
-#    https://raw.githubusercontent.com/pandajunjie/MiniOSLite/main/tools/legacy_update.py
+# 1) 下载 tools/legacy_update.py 放进 MiniOS 目录（根目录或 tools/ 里都能识别）
 # 2) 在该目录执行
 python legacy_update.py          # 升级到最新版
 python legacy_update.py --check  # 只看有没有新版本
 ```
 
-脚本不依赖旧更新器，自带下载（jsDelivr / 代理 / raw 三条通道）、SHA256 校验、备份、
-替换和静态体检，体检不过自动回滚。v2.4、v2.8.6 等旧版本实测都能直接升到最新版。
+两种方式流程一样：下载（jsDelivr / 代理 / raw 三条通道）→ SHA256 校验 → 备份到
+`updates\backup\<时间戳>` → 替换 → 体检，体检不过自动回滚。v2.4、v2.8.3、v2.8.6
+实测都能直接升到最新版；没装 Python 时只核对版本号，跳过语法体检。
 
 ---
 
