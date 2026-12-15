@@ -1,17 +1,16 @@
 {
-  "version": "3.2",
+  "version": "3.3",
   "notes": [
-    "设置中心视觉重做",
-    "猛鬼宿舍：打死鬼彻底通关，没打死回巢回血、下一夜满血回来"
+    "设置中心图标重做 + 用回旧版图标开关 + 旧版本通用升级补丁"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "92616f2fcb45e3e070042ea24ec18d8216805c44849775965e9a648590cec7d8",
-      "size": 211282
+      "sha256": "fe47d7f1324de85cc84c98ef21d0d4f2ca02ed3b666da32852dfd8c776c7b054",
+      "size": 222048
     },
     "apps_core.py": {
-      "sha256": "a559f99385b685c945532f0df8bae57d8dd6dd446426d128842144ca8d71e9ce",
-      "size": 170784
+      "sha256": "bbb6772d181e9bbaa4c0e9994332eaabc57f9fbd15bcabbdd39cb6e6e295a3a9",
+      "size": 170842
     },
     "apps_games.py": {
       "sha256": "ff1c3ed7267434ffa89ee93f6ffb1d54e8ca4016f0396ed882926287300a6bde",
@@ -28,6 +27,14 @@
     "icons_data.py": {
       "sha256": "1928ec8d3585f13cf8faf6716b613c3082ac94c8ad32cd6c800479d18bc230d0",
       "size": 208813
+    },
+    "icons_data_legacy.py": {
+      "sha256": "4118027f1ab3d6fa2a8e0bd8e6d4b2de57af9410c0508b4c96224fb6db07f03f",
+      "size": 158458
+    },
+    "settings_icons.py": {
+      "sha256": "725bec5cac27066f8f723e58e06478473fda3ef69cb4182aca21646cc6eee320",
+      "size": 15876
     },
     "app_store.py": {
       "sha256": "65c57d5b07e4dfce3e07378c011d5666bcbaa6c61c7ab6a19382e7907a1ac5f6",
@@ -50,8 +57,8 @@
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "17d87b7dcdc9c3d85a81efa4ee35f8a5fea19378843f7eca7227f8575965e0d7",
-      "size": 8527
+      "sha256": "209b23a1c2591ad496355013bed5e94484fa3cfb371a67b06720e215838fe77f",
+      "size": 9707
     }
   }
 }

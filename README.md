@@ -95,9 +95,25 @@ archive/          历史归档：versions/ 版本快照、merged_*/ 已合并的
 
 ## 版本
 
-当前 **v3.2**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
+当前 **v3.3**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
 
 更新走 `update.json` + GitHub raw 直链，不需要 token；只有在下载失败时才会退回本地缓存并提示。
+
+### 旧版本升级（v2.8.3 及更早）
+
+v2.8.3 及更早版本自带的更新器只允许下发 `.py` 文件，一遇到清单里的 `CHANGELOG.md`
+就整次中止，所以这些版本用「系统更新」升不上来。改用通用补丁脚本：
+
+```bash
+# 1) 下载补丁脚本，放进 MiniOS 目录（放根目录或 tools/ 里都能自动识别）：
+#    https://raw.githubusercontent.com/pandajunjie/MiniOSLite/main/tools/legacy_update.py
+# 2) 在该目录执行
+python legacy_update.py          # 升级到最新版
+python legacy_update.py --check  # 只看有没有新版本
+```
+
+脚本不依赖旧更新器，自带下载（jsDelivr / 代理 / raw 三条通道）、SHA256 校验、备份、
+替换和静态体检，体检不过自动回滚。v2.4、v2.8.6 等旧版本实测都能直接升到最新版。
 
 ---
 

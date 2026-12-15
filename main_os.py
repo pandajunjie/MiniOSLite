@@ -1,5 +1,5 @@
 """
-MiniOS Lite v3.2 - 完整核心主系统
+MiniOS Lite v3.3 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -42,8 +42,27 @@ try:
     from icons_data import UI_ICONS as _UI_ICON_DATA
 except Exception:
     _UI_ICON_DATA = {}
+# 旧版图标库（v3.1 图标重构之前的彩色 emoji 渲染图），给「用回旧版图标」开关用
+try:
+    from icons_data_legacy import ICONS as _LEGACY_ICON_DATA, PETS as _LEGACY_PET_DATA
+except Exception:
+    _LEGACY_ICON_DATA = {}
+    _LEGACY_PET_DATA = {}
+# 设置中心分组小标：白色线稿，运行时按分组色染色（tools/make_settings_icons.py 生成）
+try:
+    from settings_icons import SETTINGS_ICONS as _SETTINGS_ICONS
+except Exception:
+    _SETTINGS_ICONS = {}
 
-SYS_NAME = "MiniOS Lite v3.2"
+SYS_NAME = "MiniOS Lite v3.3"
+
+# 设置中心每个分组配哪一个线稿（键和 settings() 里的分组名一致）
+SETTINGS_GLYPHS = {
+    "主题": "theme", "界面字体": "font", "语言": "globe",
+    "桌面壁纸": "wallpaper", "时间与任务栏": "clock", "桌面": "desktop",
+    "桌面小组件": "widget", "第三方应用": "apps",
+    "MiniOS Defender": "shield", "账户": "lock", "关于": "info",
+}
 
 # 所有数据都存放于程序所在目录，跟启动位置（当前工作目录）无关。
 # 这样双击、快捷方式、命令行启动都指向同一份数据，也方便整体搬迁。
@@ -175,6 +194,7 @@ DEFAULT_SETTINGS = {
     "ui_scale": 1.0,         # 字号缩放：0.85~1.35
     "ui_zoom": 1.0,          # 界面缩放：整个桌面外壳按比例放大/缩小
     "dpi_aware": False,      # 高 DPI 清晰渲染（声明 DPI 感知，重启生效）
+    "legacy_icons": False,   # 全局图标风格：True 回到旧版 emoji，False 用新版彩色/线性图标
 }
 
 # 桌面图标：每列从上往下放几个，满了自动换到右边一列（同 Windows 桌面）
@@ -1489,7 +1509,8 @@ def run(app):
 
     def _pet_image(self, emoji):
         """宠物帧的彩色图片（48px）。没图返回 None。"""
-        b64 = _PET_DATA.get(emoji)
+        data = _LEGACY_PET_DATA if self._legacy_icons_on() else _PET_DATA
+        b64 = data.get(emoji)
         if not b64:
             return None
         cache = getattr(self, "_pet_cache", None)
@@ -2117,14 +2138,61 @@ def run(app):
         "App Store": "App Store",
     }
 
+    # ---------- 图标风格：新版彩色图标 / 旧版 emoji，一键切换 ----------
+    def _legacy_icons_on(self):
+        """True = 回到旧版 emoji 图标；False = 用新版彩色/线性图标"""
+        try:
+            return bool(self.prefs.get("legacy_icons", False))
+        except Exception:
+            return False
+
+    def _icon_dict(self):
+        """当前图标风格对应的图标库：新版 icons_data，旧版 icons_data_legacy"""
+        return _LEGACY_ICON_DATA if self._legacy_icons_on() else _ICON_DATA
+
+    def refresh_icon_style(self):
+        """切换图标风格后，把能立刻刷新的地方都刷一遍（桌面/任务栏条目/开始菜单/宠物）"""
+        # 缓存里存的是图片，风格变了就别再用旧图
+        for attr in ("_icon_cache", "_icon_small_cache", "_icon_photo_cache",
+                     "_ui_icon_cache", "_settings_glyph_cache",
+                     "_settings_badge_cache", "_pet_cache"):
+            try:
+                getattr(self, attr, {}).clear()
+            except Exception:
+                pass
+        try:
+            self.refresh_desktop_icons(force=True)
+        except Exception:
+            pass
+        # 任务栏窗口条目：先摘掉图片，再让同步逻辑按新风格重画
+        for win, btn in list(getattr(self, "_win_btns", {}).items()):
+            try:
+                if not btn.winfo_exists():
+                    continue
+                btn.config(image="", compound="left")
+                self._taskbar_sync_label(win)
+            except Exception:
+                pass
+        try:
+            if getattr(self, "menu_tree", None) is not None:
+                self._populate_menu(self.all_apps)
+        except Exception:
+            pass
+        try:
+            self._pet_face_now = None
+            self._pet_set_face(self.PET_FRAMES[self.pet_kind][0])
+        except Exception:
+            pass
+
     def _icon_key(self, name):
         """窗口标题 → 图标库键名；查不到就原样返回（调用方会退回 emoji）"""
         n = (name or "").strip()
+        data = self._icon_dict()
         for cand in (n, n.split(" — ")[0].strip(),
                      n[7:].strip() if n.startswith("MiniOS ") else ""):
             if not cand:
                 continue
-            if cand in _ICON_DATA:
+            if cand in data:
                 return cand
             if cand in self.ICON_ALIAS:
                 return self.ICON_ALIAS[cand]
@@ -2132,7 +2200,7 @@ def run(app):
 
     def _icon_image(self, name):
         """取应用名对应的彩色图标（PhotoImage）。没有就返回 None，由调用方退回文本。"""
-        b64 = _ICON_DATA.get(name)
+        b64 = self._icon_dict().get(name)
         if not b64:
             return None
         z = self.zoom()
@@ -2183,18 +2251,19 @@ def run(app):
             # zoom≠1 时 _icon_image 返回的是 PIL.ImageTk.PhotoImage，
             # 它没有 Tk PhotoImage 的 subsample()。这里直接从原图缩，
             # 否则会掉到调用方的 emoji 兜底（Tk 8.6 只能画成黑白线条）。
+            b64 = self._icon_dict().get(name)
             try:
                 import base64 as _b64
                 import io as _io
                 from PIL import Image as _Im, ImageTk as _ImTk
-                raw = _Im.open(_io.BytesIO(_b64.b64decode(_ICON_DATA[name])))
+                raw = _Im.open(_io.BytesIO(_b64.b64decode(b64)))
                 size = max(16, int(raw.width * self.zoom() / factor))
                 small = _ImTk.PhotoImage(raw.resize((size, size), _Im.LANCZOS))
             except Exception:
                 small = None
         if small is None:
             try:
-                small = tk.PhotoImage(data=_ICON_DATA[name]).subsample(factor, factor)
+                small = tk.PhotoImage(data=self._icon_dict()[name]).subsample(factor, factor)
             except Exception:
                 return None
         cache[key] = small
@@ -2202,6 +2271,8 @@ def run(app):
 
     def _ui_icon(self, name, size=24):
         """开始菜单等系统控件用的小图标（和桌面图标同一套绘制语言）。"""
+        if self._legacy_icons_on():
+            return None
         b64 = _UI_ICON_DATA.get(name)
         if not b64:
             return None
@@ -2223,6 +2294,107 @@ def run(app):
                 img = tk.PhotoImage(data=b64)
             except Exception:
                 img = None
+        if img is not None:
+            cache[key] = img
+        return img
+
+    def _icon_photo(self, name, size=48):
+        """按指定像素取应用图标（标题、卡片头部用）；没有就返回 None。"""
+        b64 = self._icon_dict().get(name)
+        if not b64:
+            return None
+        cache = getattr(self, "_icon_photo_cache", None)
+        if cache is None:
+            cache = self._icon_photo_cache = {}
+        key = (name, int(size))
+        if key in cache:
+            return cache[key]
+        img = None
+        try:
+            import base64 as _b64
+            import io as _io
+            from PIL import Image as _Im, ImageTk as _ImTk
+            raw = _Im.open(_io.BytesIO(_b64.b64decode(b64))).convert("RGBA")
+            img = _ImTk.PhotoImage(raw.resize((int(size), int(size)), _Im.LANCZOS))
+        except Exception:
+            try:
+                base = tk.PhotoImage(data=b64)
+                factor = max(1, int(round(base.width() / max(1, size))))
+                img = base.subsample(factor, factor) if factor > 1 else base
+            except Exception:
+                img = None
+        if img is not None:
+            cache[key] = img
+        return img
+
+    def _settings_glyph(self, kind, color=None, size=18):
+        """设置中心的分组小标：白色线稿染成分组色，透明底。"""
+        if self._legacy_icons_on():
+            return None
+        b64 = _SETTINGS_ICONS.get(kind)
+        if not b64:
+            return None
+        color = color or Theme.ACCENT
+        cache = getattr(self, "_settings_glyph_cache", None)
+        if cache is None:
+            cache = self._settings_glyph_cache = {}
+        key = (kind, str(color), int(size))
+        if key in cache:
+            return cache[key]
+        img = None
+        try:
+            import base64 as _b64
+            import io as _io
+            from PIL import Image as _Im, ImageTk as _ImTk
+            raw = _Im.open(_io.BytesIO(_b64.b64decode(b64))).convert("RGBA")
+            # 只保留线稿的透明度，颜色整块换成分组色，白线就不会在浅色主题下发灰
+            ink = _Im.new("RGBA", raw.size, color)
+            ink.putalpha(raw.getchannel("A"))
+            img = _ImTk.PhotoImage(ink.resize((int(size), int(size)), _Im.LANCZOS))
+        except Exception:
+            try:
+                base = tk.PhotoImage(data=b64)
+                factor = max(1, int(round(base.width() / max(1, size))))
+                img = base.subsample(factor, factor) if factor > 1 else base
+            except Exception:
+                img = None
+        if img is not None:
+            cache[key] = img
+        return img
+
+    def _settings_badge(self, kind, color, size=50, alpha=46):
+        """设置中心顶部的徽标：圆角色块 + 同色线稿，做大号“图标”用。"""
+        if self._legacy_icons_on():
+            return None
+        b64 = _SETTINGS_ICONS.get(kind)
+        if not b64:
+            return None
+        cache = getattr(self, "_settings_badge_cache", None)
+        if cache is None:
+            cache = self._settings_badge_cache = {}
+        key = (kind, str(color), int(size), int(alpha))
+        if key in cache:
+            return cache[key]
+        img = None
+        try:
+            import base64 as _b64
+            import io as _io
+            from PIL import Image as _Im, ImageDraw as _ID, ImageTk as _ImTk
+            size = int(size)
+            rgb = _Im.new("RGB", (1, 1), color).getpixel((0, 0))
+            tile = _Im.new("RGBA", (size, size), (0, 0, 0, 0))
+            _ID.Draw(tile).rounded_rectangle(
+                (0, 0, size - 1, size - 1), radius=int(size * 0.3),
+                fill=(rgb[0], rgb[1], rgb[2], int(alpha)))
+            raw = _Im.open(_io.BytesIO(_b64.b64decode(b64))).convert("RGBA")
+            ink = _Im.new("RGBA", raw.size, color)
+            ink.putalpha(raw.getchannel("A"))
+            ink = ink.resize((int(size * 0.56),) * 2, _Im.LANCZOS)
+            off = (size - ink.width) // 2
+            tile.alpha_composite(ink, (off, off))
+            img = _ImTk.PhotoImage(tile)
+        except Exception:
+            img = None
         if img is not None:
             cache[key] = img
         return img
@@ -3932,10 +4104,28 @@ def run(app):
         head_inner = tk.Frame(header, bg=Theme.BG_PANEL)
         head_inner.pack(fill=tk.BOTH, expand=True, padx=22, pady=14)
 
-        logo = tk.Label(head_inner, text="⚙", font=(UI_FONT, 24),
-                        bg=Theme.BG_MAIN, fg=Theme.ACCENT,
-                        width=3, height=1, bd=0)
-        logo.pack(side=tk.LEFT, padx=(0, 14))
+        # 顶部徽标：新版是「色调圆角牌 + 齿轮」；勾了「用回旧版图标」时取图方法都返回 None，
+        # 自然落到最后的 ⚙ 文本，也就是 v3.1 之前的样子
+        if self._legacy_icons_on():
+            logo_img = None
+        else:
+            logo_img = self._settings_badge("gear", Theme.ACCENT, 50)
+            if logo_img is None:
+                logo_img = self._icon_photo("设置中心", 50)
+        if logo_img is not None:
+            self._settings_logo = logo_img        # 留住引用，否则会被回收
+            logo = tk.Label(head_inner, image=logo_img, bg=Theme.BG_PANEL,
+                            bd=0)
+        else:
+            gear_img = self._settings_glyph("gear", Theme.ACCENT, 34)
+            if gear_img is not None:
+                self._settings_logo = gear_img
+                logo = tk.Label(head_inner, image=gear_img, bg=Theme.BG_PANEL,
+                                bd=0)
+            else:
+                logo = tk.Label(head_inner, text="⚙", font=(UI_FONT, 22),
+                                bg=Theme.BG_PANEL, fg=Theme.ACCENT, bd=0)
+        logo.pack(side=tk.LEFT, padx=(0, 16))
         head_text = tk.Frame(head_inner, bg=Theme.BG_PANEL)
         head_text.pack(side=tk.LEFT, fill=tk.Y)
         tk.Label(head_text, text="设置中心", font=(UI_FONT, 19, "bold"),
@@ -4050,6 +4240,7 @@ def run(app):
                           padx=10, pady=3).pack(side=tk.LEFT, padx=(0, 6))
 
         group_cards = {}
+        self._settings_glyph_refs = []      # 分组小标 PhotoImage，必须留引用
 
         def make_group(title):
             """一块设置卡片：左侧色条 + 顶部小标题 + 干净的内容区。"""
@@ -4065,7 +4256,7 @@ def run(app):
                 "时间与任务栏": "#7cf3ff", "桌面": Theme.ACCENT,
                 "桌面小组件": "#8ef0c0", "第三方应用": "#c07bff",
                 "MiniOS Defender": Theme.BTN_WARNING, "账户": Theme.BTN_SUCCESS,
-                "关于": Theme.TEXT_DIM,
+                "关于": "#8ba3c0",
             }.get(label, Theme.ACCENT)
 
             card = tk.Frame(content, bg=Theme.BG_MAIN,
@@ -4079,7 +4270,13 @@ def run(app):
 
             head = tk.Frame(wrap, bg=Theme.BG_MAIN)
             head.pack(fill=tk.X, padx=15, pady=(11, 0))
-            if icon:
+            # 标题旁的小标：默认用染色线稿；勾了「旧版图标」或拿不到线稿就退回 emoji
+            glyph = self._settings_glyph(SETTINGS_GLYPHS.get(label, ""), tone, 20)
+            if glyph is not None:
+                self._settings_glyph_refs.append(glyph)
+                tk.Label(head, image=glyph, bg=Theme.BG_MAIN, bd=0).pack(
+                    side=tk.LEFT, padx=(0, 10))
+            elif icon:
                 tk.Label(head, text=icon, font=(UI_FONT, 11),
                          bg=Theme.BG_MAIN, fg=tone).pack(side=tk.LEFT,
                                                           padx=(0, 7))
@@ -4147,6 +4344,51 @@ def run(app):
                              font=(UI_FONT, 9), bg=Theme.BG_MAIN,
                              fg=Theme.TEXT_DIM, justify="left")
         theme_tip.pack(anchor="w", padx=12, pady=(0, 8))
+
+        # ---- 全局图标风格：新版彩色/线性图标 ↔ 旧版 emoji，一键切回 ----
+        rowt2 = tk.Frame(gt, bg=Theme.BG_MAIN)
+        rowt2.pack(anchor="w", padx=12, pady=(0, 10))
+        var_legacy = tk.BooleanVar(value=self._legacy_icons_on())
+
+        def toggle_legacy_icons():
+            on = bool(var_legacy.get())
+            self.prefs["legacy_icons"] = on
+            self.save_settings()
+            self.toast("全部图标已换回旧版 emoji" if on
+                       else "全部图标已换回新版样式", icon="🎨")
+
+            def reopen():
+                # 桌面 / 任务栏条目 / 开始菜单 / 宠物立刻刷新；
+                # 设置中心自己的图标是建窗口时画的，重开一个让改动可见
+                try:
+                    self.refresh_icon_style()
+                except Exception:
+                    pass
+                try:
+                    self._open_windows.discard(win)
+                    self.close_window_now(win)
+                except Exception:
+                    pass
+                try:
+                    self.settings()
+                except Exception:
+                    pass
+
+            try:
+                self.root.after(80, reopen)
+            except Exception:
+                reopen()
+
+        tk.Checkbutton(rowt2, text="用回旧版图标", variable=var_legacy,
+                       bg=Theme.BG_MAIN, fg=Theme.TEXT,
+                       activebackground=Theme.BG_MAIN, activeforeground=Theme.TEXT,
+                       selectcolor=Theme.BG_PANEL, bd=0, font=(UI_FONT, 10),
+                       cursor="hand2",
+                       command=toggle_legacy_icons).pack(side=tk.LEFT)
+        tk.Label(rowt2, text="桌面、任务栏、开始菜单、宠物和设置中心都回到旧版样式\n"
+                             "再勾一次换回新版",
+                 font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM,
+                 justify="left").pack(side=tk.LEFT, padx=(10, 0))
 
         # ================= 0.5 界面字体 =================
         gg = make_group("🅰 界面字体")
