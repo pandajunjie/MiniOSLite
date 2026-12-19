@@ -36,35 +36,52 @@ APP_TITLE = "凝视者"
 SUB_TITLE = "THE STARE · 望山村 / 潜行恐怖"
 SAVE_PATH = Path(__file__).resolve().parent / "data" / "stalker_save.json"
 
-# 21 × 15。# 墙  . 地板  P 你  S 望人  M 母体（站在望石背面，不移动）  L 灯
+# 41 × 29 的望山村。# 墙  . 地板  P 你  S 望人  M 母体（站在望石背面，不移动）  L 灯
 # C 坩埚  B 柜子  D 门  W 窗  O 柱子  a 望山草 / b 井底泥 / c 童子尿  E 村口  T 望石
 MAP = [
-    "#####################",
-    "#P....#....S.#......#",
-    "#.....#..a...#......#",
-    "#..O..W......D..b...#",
-    "#.....#......#......#",
-    "###D###..O...####W###",
-    "#....B....L.........#",
-    "#..O......C....O....#",
-    "#..S......Mc...B....#",
-    "###W###...T..####D###",
-    "#.....#......#......#",
-    "#.S...D......W...S..#",
-    "#.....#...S..#......#",
-    "#.....#..b...#.....E#",
-    "#####################",
+    "#########################################",
+    "#.......................................#",
+    "#.###W#######..###W###W###..#######W###.#",
+    "#.#.........#..#.........#..#.........#.#",
+    "#.#.a.......#..#.........#..#..c....a.#.#",
+    "#.#.........W..W.......SbW..W.........#.#",
+    "#.#..O.S....#..#...c.....#..#.....SO..#.#",
+    "#.W.......b.#..#.........#..#.........W.#",
+    "#.#B........#..#.........#..#........B#.#",
+    "#.#####D#####..#####D#####..#####D#####.#",
+    "#.......................................#",
+    "#...............O.......O...............#",
+    "#.......................................#",
+    "#...................M...................#",
+    "#...................T...................#",
+    "#................L......................#",
+    "#...............S.....C.L...............#",
+    "#...............O.......O...............#",
+    "#.......................................#",
+    "#.#####D#####...............#####D#####.#",
+    "#.#.........#...............#.........#.#",
+    "#.#.........#...P...L.......#.........#.#",
+    "#.#.........W...............W.........#.#",
+    "#.W.b....c..#...O.......O...#.a.......W.#",
+    "#.#.........#...........S...#.........#.#",
+    "#.#.........#...............#.B.......#.#",
+    "#.####W######...............#######W###.#",
+    "#...................E...................#",
+    "#########################################",
 ]
 
 COLS = len(MAP[0])
 ROWS = len(MAP)
 
-# ---- 等距投影：世界 (x, y, z) → 屏幕 ----
-HW, HH = 26, 13          # 一格菱形的半宽 / 半高
-ZS = 44                  # 1.0 高度对应的像素
-OX, OY = 394, 64
+# ---- 等距投影：世界 (x, y, z) → 世界像素。镜头跟着你走，只显示你身边一圈 ----
+HW, HH = 38, 19          # 一格菱形的半宽 / 半高
+ZS = 60                  # 1.0 高度对应的像素
 VIEW_W, VIEW_H = 945, 630
 SIDE_W = 280
+WX0 = ROWS * HW + 60     # 世界像素原点：保证整张地图的坐标都是正的
+WY0 = 170
+WORLD_W = (COLS + ROWS) * HW + 120
+WORLD_H = (COLS + ROWS) * HH + WY0 + 80
 
 C = {
     "bg": "#06080b", "panel": "#0b0f14", "line": "#1d2631",
@@ -132,7 +149,7 @@ LIGHT_BASE = 112          # 亮度图底色：没灯的夜里也还看得清路�
 # 工具
 # ======================================================================
 def iso(x, y, z=0.0):
-    return ((x - y) * HW + OX, (x + y) * HH + OY - z * ZS)
+    return ((x - y) * HW + WX0, (x + y) * HH + WY0 - z * ZS)
 
 
 def _parse_map():
@@ -930,26 +947,49 @@ class StalkerSim:
 # 2.5D 渲染（Pillow 离屏画）
 # ======================================================================
 class IsoRenderer:
+    SPR_K = 1.75                                  # 纸片人放大倍数：再也不是一个小点点了
+
     def __init__(self, sim):
         self.sim = sim
         self.f11 = _font(12)
         self.f13 = _font(14)
         self.f16b = _font(17, True)
         self.f24b = _font(26, True)
-        self.base = self._floor()
-        self.light0 = self._light()
+        self.cam_x = self.cam_y = 0                   # 镜头（视野在世界像素图上的左上角）
+        self.base = self._floor()                     # 整张地图的地面（世界尺寸）
+        self.light0 = self._light()                   # 整张地图的静态光照
         self.spr = self._sprites()
         self.endings_seen = set()                     # 已解锁的四个结局（由 StalkerGame 灌入）
         self.blur_soft = {}                           # 远处模糊：它越清晰，你越危险
         self.blur_hard = {}
         for k, v in self.spr.items():
             if isinstance(v, Image.Image):
-                self.blur_soft[k] = v.filter(ImageFilter.GaussianBlur(1.1))
-                self.blur_hard[k] = v.filter(ImageFilter.GaussianBlur(2.3))
+                self.blur_soft[k] = v.filter(ImageFilter.GaussianBlur(1.8))
+                self.blur_hard[k] = v.filter(ImageFilter.GaussianBlur(3.6))
+
+    # ---------------- 镜头 ----------------
+    @staticmethod
+    def camera_for(px, py):
+        sx, sy = iso(px, py)
+        cx = max(0, min(WORLD_W - VIEW_W, int(round(sx - VIEW_W / 2))))
+        cy = max(0, min(WORLD_H - VIEW_H, int(round(sy - VIEW_H / 2))))
+        return cx, cy
+
+    def _s(self, x, y, z=0.0):
+        """世界坐标 → 当前这一帧的画面坐标（已减去镜头偏移）"""
+        sx, sy = iso(x, y, z)
+        return (sx - self.cam_x, sy - self.cam_y)
+
+    def _vis(self, x, y, pad=130):
+        """粗筛：这一格在不在画面附近（屏幕外的不画，大地图才跑得动）"""
+        sx, sy = iso(x, y)
+        sx -= self.cam_x
+        sy -= self.cam_y
+        return -pad <= sx <= VIEW_W + pad and -pad <= sy <= VIEW_H + pad
 
     # ---------------- 静态 ----------------
     def _floor(self):
-        img = Image.new("RGBA", (VIEW_W, VIEW_H), (6, 8, 11, 255))
+        img = Image.new("RGBA", (WORLD_W, WORLD_H), (6, 8, 11, 255))
         d = ImageDraw.Draw(img)
         for r in range(ROWS):
             for c in range(COLS):
@@ -960,26 +1000,33 @@ class IsoRenderer:
                 d.line(pts + [pts[0]], fill=(92, 108, 130), width=1)
         return img
 
-    def _glow(self, cx, cy, rx, ry, peak, power=1.5, steps=10):
-        """一张只有一圈光的 L 图：中心 peak，边缘回到 LIGHT_BASE（底亮）"""
-        im = Image.new("L", (VIEW_W, VIEW_H), LIGHT_BASE)
-        gd = ImageDraw.Draw(im)
+    def _add_glow(self, L, cx, cy, rx, ry, peak, power=1.5, steps=10):
+        """在 L 上叠一圈光：中心 peak，边缘回到 LIGHT_BASE（只画包围盒，快）"""
+        x0, y0 = max(0, int(cx - rx) - 2), max(0, int(cy - ry) - 2)
+        x1, y1 = min(WORLD_W, int(cx + rx) + 3), min(WORLD_H, int(cy + ry) + 3)
+        if x1 <= x0 or y1 <= y0:
+            return L
+        small = Image.new("L", (x1 - x0, y1 - y0), LIGHT_BASE)
+        gd = ImageDraw.Draw(small)
+        ox, oy = cx - x0, cy - y0
         for i in range(steps, 0, -1):
             k = i / steps
             v = int(LIGHT_BASE + (peak - LIGHT_BASE) * (1 - k) ** power)
-            gd.ellipse((cx - rx * k, cy - ry * k, cx + rx * k, cy + ry * k), fill=v)
-        return im
+            gd.ellipse((ox - rx * k, oy - ry * k, ox + rx * k, oy + ry * k), fill=v)
+        box = (x0, y0, x1, y1)
+        L.paste(ImageChops.lighter(L.crop(box), small), box)
+        return L
 
     def _light(self):
-        L = Image.new("L", (VIEW_W, VIEW_H), LIGHT_BASE)
+        L = Image.new("L", (WORLD_W, WORLD_H), LIGHT_BASE)
         for lx, ly in self.sim.lamps:
             sx, sy = iso(lx, ly)
-            L = ImageChops.lighter(L, self._glow(sx, sy, 4.6 * HW, 4.6 * HH, 255, 1.7, 12))
+            self._add_glow(L, sx, sy, 4.6 * HW, 4.6 * HH, 255, 1.7, 12)
         cx, cy = iso(*self.sim.cauldron)
-        L = ImageChops.lighter(L, self._glow(cx, cy, 2.0 * HW, 2.0 * HH, 205, 1.5, 8))
+        self._add_glow(L, cx, cy, 2.0 * HW, 2.0 * HH, 205, 1.5, 8)
         sx, sy = iso(*self.sim.stone)                 # 望石自己发着光：地面一圈 + 碑身一柱
-        L = ImageChops.lighter(L, self._glow(sx, sy, 3.4 * HW, 3.4 * HH, 205, 1.5, 10))
-        L = ImageChops.lighter(L, self._glow(sx, sy - 42, 1.3 * HW, 3.6 * HH, 230, 1.4, 9))
+        self._add_glow(L, sx, sy, 3.4 * HW, 3.4 * HH, 205, 1.5, 10)
+        self._add_glow(L, sx, sy - 60, 1.3 * HW, 3.6 * HH, 230, 1.4, 9)
         return L
 
     def _sprites(self):
@@ -1037,19 +1084,30 @@ class IsoRenderer:
         d.ellipse((12, 7, 14, 9), fill=(40, 30, 24))
         d.ellipse((16, 7, 18, 9), fill=(40, 30, 24))
         S["human"] = im
+        # 统一放大：小纸片人太小了，放大 1.75 倍才看得清脸和身体
+        K = self.SPR_K
+        for k, v in list(S.items()):
+            if isinstance(v, Image.Image):
+                S[k] = v.resize((max(1, round(v.width * K)), max(1, round(v.height * K))),
+                                Image.LANCZOS)
+        S["stalker_eye"] = (round(18 * K), round(19 * K))
+        S["mother_eye"] = [(round(24 * K), round(26 * K)),
+                           (round(12 * K), round(15 * K)),
+                           (round(35 * K), round(15 * K))]
         return S
 
     # ---------------- 小工具 ----------------
     def _cube(self, d, x, y, w, h, top, left, right, z0=0.0):
-        p = [iso(x, y, z0), iso(x + w, y, z0), iso(x + w, y + w, z0), iso(x, y + w, z0)]
-        t = [iso(x, y, z0 + h), iso(x + w, y, z0 + h), iso(x + w, y + w, z0 + h),
-             iso(x, y + w, z0 + h)]
+        p = [self._s(x, y, z0), self._s(x + w, y, z0), self._s(x + w, y + w, z0),
+             self._s(x, y + w, z0)]
+        t = [self._s(x, y, z0 + h), self._s(x + w, y, z0 + h), self._s(x + w, y + w, z0 + h),
+             self._s(x, y + w, z0 + h)]
         d.polygon([t[3], t[2], p[2], p[3]], fill=left)
         d.polygon([t[2], t[1], p[1], p[2]], fill=right)
         d.polygon(t, fill=top)
 
     def _paste(self, img, spr, x, y, z=0.0, alpha=1.0):
-        sx, sy = iso(x, y, z)
+        sx, sy = self._s(x, y, z)
         if alpha < 1.0:
             spr = spr.copy()
             spr.putalpha(spr.getchannel("A").point(lambda a: int(a * alpha)))
@@ -1061,15 +1119,17 @@ class IsoRenderer:
         for i in range(n + 1):
             ang = e["face"] - e["fov"] + 2 * e["fov"] * i / n
             r = self.sim.ray(e["x"], e["y"], ang, e["sight"])
-            pts.append(iso(e["x"] + math.cos(ang) * r, e["y"] + math.sin(ang) * r, 0.3))
-        pts.append(iso(e["x"], e["y"], 0.3))
+            pts.append(self._s(e["x"] + math.cos(ang) * r, e["y"] + math.sin(ang) * r, 0.3))
+        pts.append(self._s(e["x"], e["y"], 0.3))
         return pts
 
     # ---------------- 一帧 ----------------
     def render(self, mode, t):
         sim = self.sim
         p = sim.player
-        img = self.base.copy()
+        self.cam_x, self.cam_y = self.camera_for(p["x"], p["y"])
+        img = self.base.crop((self.cam_x, self.cam_y,
+                              self.cam_x + VIEW_W, self.cam_y + VIEW_H))
 
         # 视线锥：只画它当前盯着的区域
         cone = Image.new("RGBA", (VIEW_W, VIEW_H), (0, 0, 0, 0))
@@ -1078,49 +1138,59 @@ class IsoRenderer:
         glow = []
         for i in range(18):
             a = i * 2 * math.pi / 18
-            glow.append(iso(stx + math.cos(a) * 1.45, sty + math.sin(a) * 1.45, 0.02))
+            glow.append(self._s(stx + math.cos(a) * 1.45, sty + math.sin(a) * 1.45, 0.02))
         cd.polygon(glow, fill=(157, 123, 216, 46))
         for e in sim.enemies:
             hot = e["sees"]
             cd.polygon(self._cone_pts(e),
                        fill=(255, 60, 95, 92 if hot else 44))
         for b in sim.bottles:                            # 药水抛物线落点
-            lx, ly = iso(b["tx"], b["ty"])
+            lx, ly = self._s(b["tx"], b["ty"])
             cd.ellipse((lx - 13, ly - 7, lx + 13, ly + 7),
                        outline=(94, 228, 208, 190), width=2)
         img = Image.alpha_composite(img, cone)
         d = ImageDraw.Draw(img)
 
-        # 按深度排序画立体物
+        # 按深度排序画立体物（只收画面附近的）
         items = []
         for cell in sim.walls:
-            items.append((cell[0] + cell[1] + 1.0, 0, "wall", cell))
+            if self._vis(cell[0] + 0.5, cell[1] + 0.5):
+                items.append((cell[0] + cell[1] + 1.0, 0, "wall", cell))
         for cell in sim.windows:
-            items.append((cell[0] + cell[1] + 1.0, 0, "window", cell))
+            if self._vis(cell[0] + 0.5, cell[1] + 0.5):
+                items.append((cell[0] + cell[1] + 1.0, 0, "window", cell))
         for cell in sim.pillars:
-            items.append((cell[0] + cell[1] + 1.0, 0, "pillar", cell))
+            if self._vis(cell[0] + 0.5, cell[1] + 0.5):
+                items.append((cell[0] + cell[1] + 1.0, 0, "pillar", cell))
         for cell in sim.cabinets:
-            items.append((cell[0] + cell[1] + 1.0, 0, "cabinet", cell))
+            if self._vis(cell[0] + 0.5, cell[1] + 0.5):
+                items.append((cell[0] + cell[1] + 1.0, 0, "cabinet", cell))
         for cell, opened in sim.doors.items():
-            items.append((cell[0] + cell[1] + 1.0, 0, "door", (cell, opened)))
+            if self._vis(cell[0] + 0.5, cell[1] + 0.5):
+                items.append((cell[0] + cell[1] + 1.0, 0, "door", (cell, opened)))
         items.append((sim.cauldron[0] + sim.cauldron[1], 1, "cauldron", None))
         items.append((sim.stone[0] + sim.stone[1], 1, "stone", None))
         for lx, ly in sim.lamps:
-            items.append((lx + ly, 1, "lamp", (lx, ly)))
+            if self._vis(lx, ly):
+                items.append((lx + ly, 1, "lamp", (lx, ly)))
         for it in sim.items:
-            items.append((it["x"] + it["y"], 1, "item", it))
+            if self._vis(it["x"], it["y"]):
+                items.append((it["x"] + it["y"], 1, "item", it))
         for h in sim.humans:
-            items.append((h["x"] + h["y"], 2, "human", h))
+            if self._vis(h["x"], h["y"]):
+                items.append((h["x"] + h["y"], 2, "human", h))
         for e in sim.enemies:
-            items.append((e["x"] + e["y"], 2, "enemy", e))
+            if self._vis(e["x"], e["y"]):
+                items.append((e["x"] + e["y"], 2, "enemy", e))
         for b in sim.bottles:
             items.append((b["x"] + b["y"], 2, "bottle", b))
         items.append((p["x"] + p["y"], 2, "you", p))
         items.sort(key=lambda it: (it[0], it[1]))
 
-        light = self.light0.copy()
+        light = self.light0.crop((self.cam_x, self.cam_y,
+                                  self.cam_x + VIEW_W, self.cam_y + VIEW_H))
         ld = ImageDraw.Draw(light)
-        psx, psy = iso(p["x"], p["y"])
+        psx, psy = self._s(p["x"], p["y"])
         for i in range(6, 0, -1):                      # 你自己带一点微光
             rr = 1.5 * i / 6
             v = int(LIGHT_BASE + (215 - LIGHT_BASE) * (1 - i / 6) ** 1.5)
@@ -1143,8 +1213,8 @@ class IsoRenderer:
                 c, r = obj
                 self._cube(d, c + 0.1, r + 0.1, 0.8, 1.0, (112, 90, 68),
                            (70, 56, 42), (88, 70, 52))
-                a = iso(c + 0.5, r + 0.9, 0.1)
-                b = iso(c + 0.5, r + 0.9, 0.9)
+                a = self._s(c + 0.5, r + 0.9, 0.1)
+                b = self._s(c + 0.5, r + 0.9, 0.9)
                 d.line([a, b], fill=(36, 28, 20), width=2)
             elif kind == "door":
                 cell, opened = obj
@@ -1152,46 +1222,46 @@ class IsoRenderer:
                 if opened:
                     self._cube(d, c + 0.42, r, 0.16, 1.0, (124, 92, 66),
                                (82, 60, 44), (100, 74, 52))
-                    a, b = iso(c, r + 0.5), iso(c + 1, r + 0.5)
+                    a, b = self._s(c, r + 0.5), self._s(c + 1, r + 0.5)
                     d.line([a, b], fill=(92, 72, 52), width=2)
                 else:
                     self._cube(d, c, r, 1.0, 1.0, (134, 98, 68), (88, 64, 46),
                                (106, 76, 54))
-                    a = iso(c + 0.5, r + 1.0, 0.45)
+                    a = self._s(c + 0.5, r + 1.0, 0.45)
                     d.ellipse((a[0] - 3, a[1] - 3, a[0] + 3, a[1] + 3),
                               fill=(200, 170, 110))
             elif kind == "cauldron":
-                cx, cy = iso(*sim.cauldron)
-                d.ellipse((cx - 15, cy - 9, cx + 15, cy + 9), fill=(15, 42, 39),
+                cx, cy = self._s(*sim.cauldron)
+                d.ellipse((cx - 20, cy - 12, cx + 20, cy + 12), fill=(15, 42, 39),
                           outline=(79, 224, 192), width=2)
-                d.ellipse((cx - 10, cy - 7, cx + 10, cy + 5), fill=(26, 74, 66))
-                d.text((cx - 11, cy + 10), "坩埚", font=self.f11, fill=(79, 224, 192))
+                d.ellipse((cx - 14, cy - 9, cx + 14, cy + 7), fill=(26, 74, 66))
+                d.text((cx - 14, cy + 14), "坩埚", font=self.f11, fill=(79, 224, 192))
             elif kind == "stone":
                 self._stone(d, t)
             elif kind == "lamp":
                 lx, ly = obj
                 self._cube(d, lx - 0.08, ly - 0.08, 0.16, 0.95, (160, 148, 114),
                            (104, 96, 74), (128, 118, 92))
-                sx, sy = iso(lx, ly, 1.05)
-                d.ellipse((sx - 7, sy - 7, sx + 7, sy + 7), fill=(255, 217, 138))
+                sx, sy = self._s(lx, ly, 1.05)
+                d.ellipse((sx - 9, sy - 9, sx + 9, sy + 9), fill=(255, 217, 138))
             elif kind == "item":
                 self._item(d, obj, t)
             elif kind == "human":
                 al = 1.0 if obj["t"] <= 14.5 else max(0.0, 1.0 - (obj["t"] - 14.5) / 1.5)
                 self._paste(img, self.spr["human"], obj["x"], obj["y"], alpha=al)
-                sx, sy = iso(obj["x"], obj["y"])
+                sx, sy = self._s(obj["x"], obj["y"])
                 if obj["t"] < 4.5:
-                    d.text((sx - 60, sy - 76),
+                    d.text((sx - 100, sy - 104),
                            f"{obj['name']}：{obj.get('line', '……我刚才在干什么？')}",
                            font=self.f11, fill=(242, 201, 164))
                 else:
-                    d.text((sx - 14, sy - 70), obj["name"], font=self.f11,
+                    d.text((sx - 16, sy - 100), obj["name"], font=self.f11,
                            fill=(242, 201, 164))
             elif kind == "enemy":
                 self._enemy(img, d, obj, p, light)
             elif kind == "bottle":
-                sx, sy = iso(obj["x"], obj["y"], obj.get("z", 0.4))
-                d.ellipse((sx - 5, sy - 5, sx + 5, sy + 5), fill=(94, 228, 208),
+                sx, sy = self._s(obj["x"], obj["y"], obj.get("z", 0.4))
+                d.ellipse((sx - 6, sy - 6, sx + 6, sy + 6), fill=(94, 228, 208),
                           outline=(234, 255, 251))
             elif kind == "you":
                 self._you(img, d, obj)
@@ -1201,8 +1271,8 @@ class IsoRenderer:
         col = (59, 224, 138)
         self._cube(d, ex - 0.45, ey - 0.45, 0.9, 0.12, col,
                    tuple(int(v * 0.7) for v in col), tuple(int(v * 0.85) for v in col))
-        sx, sy = iso(ex, ey)
-        d.text((sx - 16, sy - 40), "村口", font=self.f11, fill=col)
+        sx, sy = self._s(ex, ey)
+        d.text((sx - 16, sy - 44), "村口", font=self.f11, fill=col)
 
         # 光照：只有走进光里才看得清它们的脸
         img = ImageChops.multiply(img.convert("RGB"), light.convert("RGB"))
@@ -1211,7 +1281,7 @@ class IsoRenderer:
         if sim.gaze > 0 and sim.gaze_from:
             e, base = sim.gaze_from
             k = min(1.0, base / 18.0)
-            esx, esy = iso(e["x"], e["y"])
+            esx, esy = self._s(e["x"], e["y"])
             vx, vy = esx - psx, esy - psy
             n = math.hypot(vx, vy) or 1.0
             vx, vy = vx / n, vy / n
@@ -1245,10 +1315,10 @@ class IsoRenderer:
             for nz in sim.noises:
                 k = min(1.0, nz["t"] / 1.2)
                 rr = 0.6 + k * 3.4
-                cx, cy = iso(nz["x"], nz["y"])
+                cx, cy = self._s(nz["x"], nz["y"])
                 od.ellipse((cx - rr * HW, cy - rr * HH, cx + rr * HW, cy + rr * HH),
                            outline=(109, 200, 255, int(170 * (1.0 - k))), width=2)
-            sx, sy = iso(p["x"], p["y"])
+            sx, sy = self._s(p["x"], p["y"])
             for i in range(3):
                 rr = 0.85 + i * 0.55 + 0.25 * math.sin(t * 3.4)
                 od.ellipse((sx - rr * HW, sy - rr * HH, sx + rr * HW, sy + rr * HH),
@@ -1274,28 +1344,28 @@ class IsoRenderer:
     def _window(self, d, c, r):
         for (ax, ay, bx, by, zz) in ((c, r + 1, c + 1, r + 1, 0.25),
                                      (c + 1, r, c + 1, r + 1, 0.25)):
-            p0 = iso(ax, ay, zz)
-            p1 = iso(bx, by, zz)
-            p2 = iso(bx, by, zz + 0.5)
-            p3 = iso(ax, ay, zz + 0.5)
+            p0 = self._s(ax, ay, zz)
+            p1 = self._s(bx, by, zz)
+            p2 = self._s(bx, by, zz + 0.5)
+            p3 = self._s(ax, ay, zz + 0.5)
             d.polygon([p0, p1, p2, p3], fill=(34, 60, 88), outline=(120, 156, 190))
-            m0 = iso((ax + bx) / 2, (ay + by) / 2, zz)
-            m1 = iso((ax + bx) / 2, (ay + by) / 2, zz + 0.5)
+            m0 = self._s((ax + bx) / 2, (ay + by) / 2, zz)
+            m1 = self._s((ax + bx) / 2, (ay + by) / 2, zz + 0.5)
             d.line([m0, m1], fill=(120, 156, 190), width=1)
 
     def _item(self, d, it, t):
-        sx, sy = iso(it["x"], it["y"], 0.15 + 0.04 * math.sin(t * 2.4 + it["x"]))
+        sx, sy = self._s(it["x"], it["y"], 0.15 + 0.04 * math.sin(t * 2.4 + it["x"]))
         k = it["kind"]
-        if k == "a":
-            for dx, dy in ((-5, 2), (0, -4), (5, 2), (0, 5)):
-                d.ellipse((sx + dx - 4, sy + dy - 3, sx + dx + 4, sy + dy + 3),
+        if k == "a":                                      # 望山草：一丛绿叶子
+            for dx, dy in ((-7, 3), (0, -5), (7, 3), (0, 7)):
+                d.ellipse((sx + dx - 5, sy + dy - 4, sx + dx + 5, sy + dy + 4),
                           fill=(88, 214, 141))
-        elif k == "b":
-            d.rectangle((sx - 5, sy - 4, sx + 5, sy + 8), fill=(74, 168, 255),
+        elif k == "b":                                    # 井底泥：一罐蓝黑色的泥
+            d.rectangle((sx - 6, sy - 5, sx + 6, sy + 10), fill=(74, 168, 255),
                         outline=(207, 232, 255))
-            d.rectangle((sx - 2, sy - 9, sx + 2, sy - 4), fill=(207, 232, 255))
-        else:
-            d.polygon([(sx - 8, sy + 6), (sx, sy - 7), (sx + 8, sy + 6)],
+            d.rectangle((sx - 3, sy - 11, sx + 3, sy - 5), fill=(207, 232, 255))
+        else:                                             # 童子尿：一个白罐子
+            d.polygon([(sx - 10, sy + 8), (sx, sy - 9), (sx + 10, sy + 8)],
                       fill=(232, 226, 212))
 
     def _stone(self, d, t):
@@ -1308,19 +1378,19 @@ class IsoRenderer:
         self._cube(d, x - 0.20, y - 0.20, 0.40, 0.66, (196, 176, 246),
                    (96, 82, 136), (128, 112, 176), z0=1.21)
         for k in range(3):                                # 碑身符文
-            px, py = iso(x, y, 0.42 + 0.26 * k)
-            d.line([(px - 7, py), (px + 7, py)], fill=(196, 177, 255), width=1)
-        sx, sy = iso(x, y, 1.92)                          # 碑顶的眼
+            px, py = self._s(x, y, 0.42 + 0.26 * k)
+            d.line([(px - 9, py), (px + 9, py)], fill=(196, 177, 255), width=2)
+        sx, sy = self._s(x, y, 1.92)                      # 碑顶的眼
         pulse = 0.5 + 0.5 * math.sin(t * 1.8)
-        d.ellipse((sx - 12, sy - 7, sx + 12, sy + 7), fill=(24, 16, 40),
-                  outline=(196, 177, 255))
-        r = 3.2 + 1.4 * pulse
+        d.ellipse((sx - 15, sy - 9, sx + 15, sy + 9), fill=(24, 16, 40),
+                  outline=(196, 177, 255), width=2)
+        r = 4.0 + 1.8 * pulse
         d.ellipse((sx - r, sy - r + 1, sx + r, sy + r + 1), fill=(196, 177, 255))
-        d.ellipse((sx - 2, sy - 1, sx + 2, sy + 3), fill=(52, 28, 88))
-        d.text((sx - 16, sy - 34), "望石", font=self.f11, fill=(196, 177, 255))
+        d.ellipse((sx - 2, sy - 1, sx + 2, sy + 4), fill=(52, 28, 88))
+        d.text((sx - 16, sy - 40), "望石", font=self.f11, fill=(196, 177, 255))
 
     def _enemy(self, img, d, e, p, light):
-        sx, sy = iso(e["x"], e["y"])
+        sx, sy = self._s(e["x"], e["y"])
         mother = e["kind"] == "mother"
         key = "mother" if mother else "stalker"
         spr = self.spr[key]
@@ -1331,34 +1401,34 @@ class IsoRenderer:
             spr = self.blur_soft.get(key, spr)
         eyes = self.spr["mother_eye"] if mother else [self.spr["stalker_eye"]]
         lum = light.getpixel((max(0, min(VIEW_W - 1, int(sx))),
-                              max(0, min(VIEW_H - 1, int(sy - 26)))))
+                              max(0, min(VIEW_H - 1, int(sy - spr.height * 0.5)))))
         ox, oy = int(sx - spr.width / 2), int(sy - spr.height + 5)
         if lum >= 140:                                # 亮处：看清它的脸
             img.paste(spr, (ox, oy), spr)
-            psx, psy = iso(p["x"], p["y"])
+            psx, psy = self._s(p["x"], p["y"])
             for (ex, ey) in eyes:
                 cx, cy = ox + ex, oy + ey
                 vx, vy = psx - cx, psy - cy
                 n = math.hypot(vx, vy) or 1.0
-                px, py = cx + vx / n * 3.5, cy + vy / n * 2.5
-                pr = 5 if mother and ex == eyes[0][0] else 3
+                px, py = cx + vx / n * 5.0, cy + vy / n * 3.5
+                pr = 7 if mother and ex == eyes[0][0] else 4
                 d.ellipse((px - pr, py - pr, px + pr, py + pr),
                           fill=(255, 79, 115) if e["sees"] else (26, 16, 36))
         else:                                         # 暗处：只看得见眼睛的反光
             for (ex, ey) in eyes:
                 cx, cy = ox + ex, oy + ey
-                d.ellipse((cx - 2, cy - 2, cx + 2, cy + 2),
+                d.ellipse((cx - 3, cy - 3, cx + 3, cy + 3),
                           fill=(255, 90, 120) if e["sees"] else (190, 180, 220))
         if e["state"] != "wander":
-            d.text((sx - 14, sy - spr.height - 6),
+            d.text((sx - 16, sy - spr.height - 8),
                    "母体" if mother else e["name"], font=self.f11,
                    fill=(255, 79, 115) if mother else (157, 123, 216))
 
     def _you(self, img, d, p):
         if p["hidden"] > 0:
             self._paste(img, self.spr["you_back"], p["x"], p["y"], alpha=0.35)
-            sx, sy = iso(p["x"], p["y"])
-            d.text((sx - 24, sy - 62), f"躲着 {p['hidden']:.0f}s", font=self.f11,
+            sx, sy = self._s(p["x"], p["y"])
+            d.text((sx - 28, sy - 104), f"躲着 {p['hidden']:.0f}s", font=self.f11,
                    fill=(109, 200, 255))
             return
         self._paste(img, self.spr["you_" + p["dir"]], p["x"], p["y"])
@@ -1663,9 +1733,9 @@ class StalkerGame:
             self.mouse = ("interact",)
         elif k == "space":
             p = self.sim.player
-            sx, sy = iso(p["x"] + math.cos(p["face"]) * 3.5,
+            wx, wy = iso(p["x"] + math.cos(p["face"]) * 3.5,
                          p["y"] + math.sin(p["face"]) * 3.5)
-            self.mouse = ("throw", sx, sy)
+            self.mouse = ("throw", wx - self.rd.cam_x, wy - self.rd.cam_y)
 
     def _on_key_up(self, ev):
         self.keys.discard(ev.keysym)
@@ -1701,9 +1771,9 @@ class StalkerGame:
         return inp
 
     def _screen_to_world(self, sx, sy):
-        """鼠标点 → 地面坐标（扔药水用）"""
-        px = (sx - OX) / HW
-        py = (sy - OY) / HH
+        """鼠标点 → 地面坐标（扔药水用；要加上镜头偏移）"""
+        px = (sx + self.rd.cam_x - WX0) / HW
+        py = (sy + self.rd.cam_y - WY0) / HH
         return ((px + py) / 2.0, (py - px) / 2.0)
 
     # ---------------- 流程 ----------------

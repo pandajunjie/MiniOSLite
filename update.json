@@ -1,13 +1,13 @@
 {
-  "version": "3.5",
+  "version": "3.6",
   "notes": [
-    "《凝视者》2.5D 斜 45° 俯视版：望山村 / 望石 / 母体 / 四结局",
-    "新机制：闭眼、凝视冷却、熬药限时、抛物线投掷、望人学躲药水",
-    "修复凝视者启动报错，夜景调亮"
+    "《凝视者》v3.6：地图扩成 41×29 望山村，镜头跟着你走（边走边加载视野）",
+    "纸片人放大 1.75 倍，不再是看不清的小点点",
+    "只画视野附近的墙和物件，扔药水/空格投掷按镜头重新换算"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "9016d04b61d5ad0e82d4a3d05257e76ba3583f75a2b90ab8ebfc5fe56f696b9e",
+      "sha256": "ee1fcf3b8c59f4ee0ef90568be314e6eda5f2b952f7678140c1834c2f94a060b",
       "size": 222285
     },
     "apps_core.py": {
@@ -55,16 +55,16 @@
       "size": 52326
     },
     "apps_stalker.py": {
-      "sha256": "1f15fce622b892a288223f190bf85356617b995ef5e1cdeb0be1f9593bb7364d",
-      "size": 79010
+      "sha256": "d53a1d7842721d0388b94e38dbfe76290f6f2d67c5198c45e2b8852c13ea56b2",
+      "size": 83428
     },
     "updater.py": {
       "sha256": "8822a2fe7b824d33593a2ad5b93ffcb5ac61427d936777616d1aedc16207e55c",
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "f982063fa86b35b6093aed45ba511ff6502f25af5e6eeef80f461fd46e70efbc",
-      "size": 12003
+      "sha256": "02627fa243eb517ee7fb60e8dfbc4e03bc37366081afdeb151779833a414e3e8",
+      "size": 12739
     }
   }
 }
