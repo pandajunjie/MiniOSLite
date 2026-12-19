@@ -1825,6 +1825,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 被保护的系统文件：用户脚本不该去覆盖它们
 PROTECTED = ("main_os.py", "updater.py", "app_store.py",
              "apps_core.py", "apps_games.py", "apps_stalker.py",
+             "dorm_lan.py",
              "minios_ui.py", "icons_data.py", "icons_data_legacy.py",
              "settings_icons.py", "CHANGELOG.md")
 

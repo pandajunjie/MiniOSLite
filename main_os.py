@@ -54,7 +54,7 @@ try:
 except Exception:
     _SETTINGS_ICONS = {}
 
-SYS_NAME = "MiniOS Lite v3.6"
+SYS_NAME = "MiniOS Lite v3.7"
 
 # 设置中心每个分组配哪一个线稿（键和 settings() 里的分组名一致）
 SETTINGS_GLYPHS = {

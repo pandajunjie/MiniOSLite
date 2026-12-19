@@ -1,26 +1,30 @@
 {
-  "version": "3.6",
+  "version": "3.7",
   "notes": [
-    "《凝视者》v3.6：地图扩成 41×29 望山村，镜头跟着你走（边走边加载视野）",
-    "纸片人放大 1.75 倍，不再是看不清的小点点",
-    "只画视野附近的墙和物件，扔药水/空格投掷按镜头重新换算"
+    "猛鬼宿舍新增局域网联机：同一 Wi-Fi 开房间，房主 + 最多 3 位客人各守一间，鬼每夜轮流砸各家",
+    "客人可升床 / 修门 / 造炮台 / 造矿场 / 托管 AI，点房间卡切去队友家观战",
+    "新增 dorm_lan.py（TCP 协议 + UDP 局域网发现），掉线的客人座位自动还给 AI"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "ee1fcf3b8c59f4ee0ef90568be314e6eda5f2b952f7678140c1834c2f94a060b",
+      "sha256": "5a6c5dcadb297fd4e70f3098e02d8db0e1e8c7c93e516c8f41d43c39f0a10f1b",
       "size": 222285
     },
     "apps_core.py": {
-      "sha256": "3a5fa277c118039f66c51c72465d9fc9a293356b553f8e2b10683a391cab657a",
-      "size": 171162
+      "sha256": "64077b5b121b3ab82fe31ba7b63d02f801d9c68341fc8ca5b973920596942046",
+      "size": 171190
     },
     "apps_games.py": {
-      "sha256": "ff1c3ed7267434ffa89ee93f6ffb1d54e8ca4016f0396ed882926287300a6bde",
-      "size": 160214
+      "sha256": "4cee499c6a47cf357753468ce693bd77ecb6c4dcaa611a38567344682e0077d9",
+      "size": 212068
     },
     "dorm_tech.py": {
       "sha256": "691feb01873cf9ffb1f4bb349f732a075d6759ea13071cf74a6d1229ba0d2200",
       "size": 12111
+    },
+    "dorm_lan.py": {
+      "sha256": "3a851c0bf721953451d9175320d5aa0e3c4b9817ce76024b79cd926edd75b9c8",
+      "size": 15670
     },
     "minios_ui.py": {
       "sha256": "67b93efb842e39a352494bfb9d0a59ac0a9d3f3bd6d882ef88453fdcac9f2d3c",
@@ -63,8 +67,8 @@
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "02627fa243eb517ee7fb60e8dfbc4e03bc37366081afdeb151779833a414e3e8",
-      "size": 12739
+      "sha256": "43f73ac817ebe4264bf613dbc6a785b41c4f17d64d4c939b994ccd3d4d81428c",
+      "size": 13616
     }
   }
 }

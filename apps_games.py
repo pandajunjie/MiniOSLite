@@ -5,11 +5,15 @@
 各段前面保留了原文件名，方便对照。
 """
 
+import getpass
 import math
 import random
+import threading
+import time
 import tkinter as tk
 from minios_ui import UI_FONT, mix
 from dorm_tech import TechTree, TechPanel
+import dorm_lan
 from tkinter import messagebox
 
 
@@ -218,7 +222,8 @@ class DormGame:
         self.lose_reason = ""          # bed
         self.won = False               # 通关标记
         self.mode = getattr(self, "mode", "standard")
-        self.win_night = 10 ** 9 if self.mode == "endless" else WIN_NIGHT
+        self.win_night = 10 ** 9 if self.mode in ("endless", "lan") else WIN_NIGHT
+        self.alive0 = True             # 联机：房主自己的床还在不在（被拆后还能观战）
         self.view = 0                  # 0 = 自己房间，1~3 = 看邻居家
         self.flash = 0.0
         self.t = 0.0                   # 累计时间，给抖动/浮动动画用
@@ -252,7 +257,122 @@ class DormGame:
                 "fx_cd": 0.0,
                 "think": self.rng.uniform(1.5, 4.0),
                 "hit": 0.0, "msg": "在铺床单",
+                "human": False,            # 局域网联机：这个房间被真人玩家接管了
+                "auto": False,             # 联机玩家开了「AI 托管」
             })
+
+    # ==================== 局域网联机（房主侧） ====================
+    def seat_human(self, seat, name):
+        """让局域网玩家接管第 seat 个邻居房间（1~3），不再跑人机 AI"""
+        seat = int(seat)
+        if not (1 <= seat <= len(self.ai)):
+            return False
+        room = self.ai[seat - 1]
+        room["human"] = True
+        room["auto"] = False
+        room["name"] = (str(name or "").strip() or f"玩家{seat}")[:8]
+        room["msg"] = "联机加入"
+        return True
+
+    def unseat_human(self, seat):
+        """联机玩家掉线：房间还给 AI 托管"""
+        seat = int(seat)
+        if not (1 <= seat <= len(self.ai)):
+            return False
+        room = self.ai[seat - 1]
+        if not room.get("human"):
+            return False
+        room["human"] = False
+        room["auto"] = False
+        room["msg"] = "掉线了，AI 接管"
+        return True
+
+    def room_action(self, seat, act):
+        """联机客人对自己房间的操作（床 / 门 / 炮台 / 矿场 / 托管），房主这边校验并执行"""
+        seat = int(seat)
+        if not (1 <= seat <= len(self.ai)):
+            return False, "座位不对"
+        room = self.ai[seat - 1]
+        if self.phase == "over":
+            return False, "这一局已经结束了，等房主重开"
+        if not room["alive"]:
+            return False, "你的床已经被拆了，正在观战"
+        if not room.get("human"):
+            return False, "这个房间现在不归你管"
+        if act == "bed":
+            if room["bed_lv"] >= MAX_BED_LV:
+                return False, f"床已经满级（Lv{MAX_BED_LV}）"
+            cost = self.ai_bed_cost(room)
+            if room["coins"] < cost:
+                return False, f"金币不够（升床要 {cost}，现有 {int(room['coins'])}）"
+            room["coins"] -= cost
+            room["bed_lv"] += 1
+            room["bed_hp"] = self.ai_bed_max(room)
+            room["msg"] = f"床升到 Lv{room['bed_lv']}"
+            return True, f"🛏 床升到 Lv{room['bed_lv']}（产金 {self.ai_income(room):.1f}/s）"
+        if act == "door":
+            dmax = self.ai_door_max(room)
+            if room["door_hp"] <= 0:
+                if room["coins"] < DOOR_REBUILD_COST:
+                    return False, f"金币不够（重建门要 {DOOR_REBUILD_COST}）"
+                room["coins"] -= DOOR_REBUILD_COST
+                room["door_hp"] = float(dmax)
+                room["msg"] = "门重新装上了"
+                return True, f"🔑 门重新装上了（{int(dmax)} 耐久）"
+            if room["door_hp"] < dmax:
+                cost = int(DOOR_REPAIR_COST * room["door_lv"])
+                if room["coins"] < cost:
+                    return False, f"金币不够（修门要 {cost}）"
+                room["coins"] -= cost
+                room["door_hp"] = min(dmax, room["door_hp"] + dmax * DOOR_REPAIR_RATE)
+                room["msg"] = "在修门"
+                return True, f"🔑 修门 +{int(dmax * DOOR_REPAIR_RATE)} 耐久"
+            if room["door_lv"] >= MAX_DOOR_LV:
+                return False, f"门已经满级（Lv{MAX_DOOR_LV}）"
+            cost = self.ai_door_cost(room)
+            if room["coins"] < cost:
+                return False, f"金币不够（升门要 {cost}）"
+            room["coins"] -= cost
+            room["door_lv"] += 1
+            room["door_hp"] = float(self.ai_door_max(room))
+            room["msg"] = f"门升到 Lv{room['door_lv']}"
+            return True, f"🔑 门升到 Lv{room['door_lv']}（{int(room['door_hp'])} 耐久）"
+        if act == "gun":
+            if len(room["guns"]) >= AI_MAX_GUNS:
+                return False, f"炮台上限 {AI_MAX_GUNS} 台"
+            cost = FURN["gun"]["cost"]
+            if room["coins"] < cost:
+                return False, f"金币不够（造炮台要 {cost}）"
+            room["coins"] -= cost
+            room["guns"].append(1)
+            room["msg"] = "装了一台炮台"
+            return True, "🔫 装了一台炮台"
+        if act == "gun_up":
+            if not room["guns"]:
+                return False, "还没有炮台，先造一台"
+            i = min(range(len(room["guns"])), key=lambda k: room["guns"][k])
+            cost = int(FURN["gun"]["cost"] * 0.7) * room["guns"][i]
+            if room["coins"] < cost:
+                return False, f"金币不够（升炮台要 {cost}）"
+            room["coins"] -= cost
+            room["guns"][i] += 1
+            room["msg"] = f"炮台升到 Lv{room['guns'][i]}"
+            return True, f"🔫 炮台升到 Lv{room['guns'][i]}"
+        if act == "mine":
+            if room["mines"] >= 3:
+                return False, "矿场上限 3 座"
+            if room["coins"] < MINE_COST:
+                return False, f"金币不够（造矿场要 {MINE_COST}）"
+            room["coins"] -= MINE_COST
+            room["mines"] += 1
+            room["msg"] = "挖了一座矿场"
+            return True, f"⛏ 挖了一座矿场（+{MINE_INCOME * 1.15:.1f}/s）"
+        if act == "auto":
+            room["auto"] = not room.get("auto", False)
+            room["msg"] = "托管中" if room["auto"] else "手动操作"
+            return True, ("🤖 AI 托管已开，房主帮你点" if room["auto"]
+                          else "🎮 已收回手动操作")
+        return False, "不认识这个操作"
 
     @property
     def bed_max(self):
@@ -340,8 +460,8 @@ class DormGame:
         return int(BED_UP_COST * (BED_UP_COST_MULT ** (room["bed_lv"] - 1)))
 
     def alive_rooms(self):
-        """[0] 是自己，1~3 是活着的邻居"""
-        out = [0]
+        """[0] 是自己（联机出局后不再算），1~3 是活着的邻居"""
+        out = [0] if getattr(self, "alive0", True) else []
         for i, room in enumerate(self.ai):
             if room["alive"]:
                 out.append(i + 1)
@@ -423,8 +543,10 @@ class DormGame:
     def _drop_dead_view(self):
         if not self.view:
             return
-        # 正在看的那家没了，或者自己家门破了，都赶紧切回自己家
-        if not self.ai[self.view - 1]["alive"] or self.door_hp <= 0:
+        # 正在看的那家没了，或者自己家门破了（人还活着），都赶紧切回自己家；
+        # 联机里自己已经出局的话，就让人接着看别人家
+        if (not self.ai[self.view - 1]["alive"]
+                or (self.door_hp <= 0 and getattr(self, "alive0", True))):
             self.view = 0
 
     def _update_ai(self, dt):
@@ -447,7 +569,9 @@ class DormGame:
             room["think"] -= dt
             if room["think"] <= 0:
                 room["think"] = self.rng.uniform(AI_THINK_MIN, AI_THINK_MAX)
-                self._ai_act(room)
+                # 联机玩家接管的房间：除非开了「AI 托管」，不然由玩家自己花钱
+                if not (room.get("human") and not room.get("auto")):
+                    self._ai_act(room)
 
     # ==================== 地上的矿石 / 好运盲盒 ====================
     def _free_floor_spot(self, clear=40):
@@ -701,11 +825,11 @@ class DormGame:
         self.spawn_cd = 0.5
         rooms = self.alive_rooms()
         # 标准模式的胜利条件是「把鬼打死」，所以鬼必须来玩家门口；
-        # 无尽模式保留轮流砸邻居家的混战感。
-        if self.mode == "endless":
-            self._night_target = rooms[self.night % len(rooms)]
-        else:
+        # 无尽 / 联机模式轮流砸各个活着的房间（联机就是轮着找每个人）
+        if self.mode == "standard" or not rooms:
             self._night_target = 0
+        else:
+            self._night_target = rooms[self.night % len(rooms)]
         self.events.append({"type": "wave", "n": self.night, "lv": lv,
                             "count": 1, "kind": kind,
                             "target": self._night_target,
@@ -849,9 +973,25 @@ class DormGame:
         if self.bed_hp <= 0:
             self.bed_hp = 0.0
             self.sleeping = False
+            if self.mode != "lan":
+                self.lose_reason = "bed"
+                self.phase = "over"
+                self.msg = f"床被拆了……坚持到第 {self.night} 夜，击杀 {self.kills} 只"
+                self.events.append({"type": "over"})
+                return
+            if getattr(self, "alive0", True):
+                # 联机：房主自己的床没了不算完，切去还活着的队友家观战，全队继续守
+                self.alive0 = False
+                self.lose_reason = "bed"
+                self.msg = f"你的床被拆了，联机继续——全队守到第 {self.night} 夜"
+                self.events.append({"type": "host_down"})
+                others = self.alive_rooms()
+                if others:
+                    self.view = others[0]
+        if self.mode == "lan" and not self.alive_rooms():
             self.lose_reason = "bed"
             self.phase = "over"
-            self.msg = f"床被拆了……坚持到第 {self.night} 夜，击杀 {self.kills} 只"
+            self.msg = f"全队的床都被拆了……守到第 {self.night} 夜"
             self.events.append({"type": "over"})
             return
 
@@ -866,8 +1006,10 @@ class DormGame:
                 self.events.append({"type": "tech", "value": 2})
                 return
             self.phase = "prep"
-            self.timer = float(PREP_TIME if self.mode == "standard"
-                               else max(9.0, PREP_TIME - 2 * self.night))
+            if self.mode == "endless":
+                self.timer = max(9.0, PREP_TIME - 2 * self.night)
+            else:
+                self.timer = float(PREP_TIME)   # 标准 / 联机：准备时间固定 18 秒
             if self.night_escaped:
                 # 逃掉不判负，但这只不计击杀，也不给守夜奖励
                 self.msg = (f"鬼逃回巢穴回血了，下一夜会满血回来"
@@ -923,6 +1065,17 @@ class DormGame:
                 self._update_fleeing(gh, dt)
                 continue
 
+            # 联机：要砸的那家已经没了（房主出局 / 邻居被淘汰）→ 这只鬼改去下一家
+            if self.mode == "lan":
+                r = gh.get("room", 0)
+                gone = (r == 0 and not getattr(self, "alive0", True)) or \
+                       (r > 0 and not self.ai[r - 1]["alive"])
+                if gone:
+                    nxt = self._other_alive_room(exclude=r)
+                    if nxt is not None:
+                        self._send_ghost_to_room(gh, nxt)
+                    continue
+
             # 这一只正跑去邻居家：不在自己的画布里，单独结算
             if gh.get("room", 0):
                 self._update_ghost_vs_ai(gh, dt, rage)
@@ -974,11 +1127,30 @@ class DormGame:
         self.msg = "鬼逃回巢穴回血了，下一夜满血回来"
         self.events.append({"type": "escape", "x": gh["x"], "y": gh["y"]})
 
+    def _other_alive_room(self, exclude=0):
+        """联机：给鬼挑下一个还活着的房间（0=房主，1~3=邻居），没有就返回 None"""
+        cands = [r for r in self.alive_rooms() if r != exclude]
+        if not cands:
+            return None
+        return cands[self.night % len(cands)]
+
+    def _send_ghost_to_room(self, gh, room):
+        """联机：把鬼从一家门口挪到另一家门外走廊"""
+        gh["room"] = room
+        gh["x"] = float(ROOM_W) + self.rng.uniform(20, 60)
+        gh["stopx"] = self.ghost_stop(gh["r"])
+        gh["stun"] = 0.0
+
     def _update_ghost_vs_ai(self, gh, dt, rage):
         """鬼在邻居家：砸那边的门，人家的炮台也还手"""
         room = self.ai[gh["room"] - 1]
         if not room["alive"]:
-            # 那家已经没了 → 掉头来砸自己
+            # 那家已经没了 → 联机改去下一家，单人模式掉头来砸自己
+            if self.mode == "lan":
+                nxt = self._other_alive_room(exclude=gh["room"])
+                if nxt is not None:
+                    self._send_ghost_to_room(gh, nxt)
+                return
             gh["room"] = 0
             gh["x"] = float(ROOM_W) + self.rng.uniform(20, 60)
             gh["stopx"] = self.ghost_stop(gh["r"])
@@ -1002,8 +1174,9 @@ class DormGame:
                         "x0": sx, "y0": sy, "x1": tx, "y1": ty,
                         "life": 0.16, "dur": 0.16, "lv": lv})
 
-        # 门快破了，人机自己也会掏钱修（不再傻等「思考」那一下）
-        if room["door_hp"] > 0 and room["door_hp"] < self.ai_door_max(room) * 0.25:
+        # 门快破了，人机自己也会掏钱修（不再傻等「思考」那一下）；联机玩家自己修，不代劳
+        if (not room.get("human") and room["door_hp"] > 0
+                and room["door_hp"] < self.ai_door_max(room) * 0.25):
             cost = int(DOOR_REPAIR_COST * room["door_lv"])
             if room["coins"] >= cost:
                 room["coins"] -= cost
@@ -1150,6 +1323,177 @@ class DormGame:
         for e in self.flashes:
             e["life"] -= dt
         self.flashes = [e for e in self.flashes if e["life"] > 0]
+
+
+# ==================== 局域网联机：快照 + 房主会话 ====================
+def dorm_snapshot(game, host_name="房主"):
+    """把房主这一帧的状态压成一份可以 JSON 化的快照，发给联机客户端"""
+    return {
+        "t": round(game.t, 2),
+        "phase": game.phase,
+        "night": game.night,
+        "timer": round(game.timer, 1),
+        "msg": game.msg,
+        "host": {
+            "name": host_name,
+            "alive": bool(getattr(game, "alive0", True)) and game.bed_hp > 0,
+            "bed_lv": game.bed_lv,
+            "bed_hp": round(game.bed_hp, 1),
+            "bed_max": round(game.bed_max, 1),
+            "door_lv": game.door_lv,
+            "door_hp": round(game.door_hp, 1),
+            "door_max": round(game.door_max, 1),
+            "sleeping": bool(game.sleeping),
+            "coins": int(game.coins),
+            "furn": [[b["slot"], b["kind"], b["lv"], round(b["hp"]), round(b["max"])]
+                     for b in game.furn.values()],
+        },
+        "rooms": [{
+            "name": r["name"], "color": r["color"], "alive": bool(r["alive"]),
+            "human": bool(r.get("human")), "auto": bool(r.get("auto")),
+            "coins": int(r["coins"]),
+            "bed_lv": r["bed_lv"], "bed_hp": round(r["bed_hp"], 1),
+            "door_lv": r["door_lv"], "door_hp": round(r["door_hp"], 1),
+            "guns": list(r["guns"]), "mines": r["mines"],
+            "msg": r.get("msg", ""),
+        } for r in game.ai],
+        "ghosts": [{
+            "kind": g["kind"], "lv": g["lv"], "room": g.get("room", 0),
+            "x": round(g["x"], 1), "y": round(g["y"], 1),
+            "hp": round(g["hp"], 1), "max": round(max(1.0, g["max"]), 1),
+            "r": g["r"], "stopx": round(g.get("stopx", GHOST_STOP_X), 1),
+            "fleeing": bool(g.get("fleeing")),
+        } for g in game.ghosts],
+    }
+
+
+class DormLanHost:
+    """局域网房主会话：谁坐哪个座位、把客人操作转给 DormGame、定时广播快照。
+    纯逻辑，不碰 tkinter；界面每帧调 poll() 拿提示、调 tick() 广播快照。
+    """
+
+    def __init__(self, game, host_name, link):
+        self.game = game
+        self.host_name = (str(host_name or "").strip() or "房主")[:8]
+        self.link = link
+        self.started = False
+        self.seat_of = {}      # cid -> seat(1~3)
+        self.name_of = {}      # cid -> 昵称
+        self.last_snap = 0.0
+        self.last_players = []
+
+    # ---------- 大厅 ----------
+    def players(self):
+        out = [{"seat": 0, "name": self.host_name}]
+        for cid, seat in sorted(self.seat_of.items(), key=lambda kv: kv[1]):
+            out.append({"seat": seat, "name": self.name_of.get(cid, f"玩家{seat}")})
+        self.last_players = out
+        return out
+
+    def _free_seat(self):
+        used = set(self.seat_of.values())
+        for s in range(1, len(self.game.ai) + 1):
+            if s not in used:
+                return s
+        return None
+
+    def _resync(self):
+        """把「谁坐在哪」重新按到 game 上（开局 / 重开 / 掉线后用）"""
+        self.link.seat_count = len(self.seat_of)
+        for seat in range(1, len(self.game.ai) + 1):
+            cid = None
+            for c, s in self.seat_of.items():
+                if s == seat:
+                    cid = c
+                    break
+            self.game.unseat_human(seat)
+            if cid is not None:
+                self.game.seat_human(seat, self.name_of.get(cid, f"玩家{seat}"))
+
+    # ---------- 收消息 ----------
+    def poll(self):
+        """处理网络消息，返回要显示给房主的提示文本列表"""
+        toasts = []
+        for item in self.link.poll():
+            if item.get("type") == "gone":
+                cid = item.get("cid")
+                seat = self.seat_of.pop(cid, None)
+                nm = self.name_of.pop(cid, "")
+                if seat:
+                    self.link.seat_count = len(self.seat_of)
+                    self.game.unseat_human(seat)
+                    self.link.broadcast({"op": "lobby", "players": self.players(),
+                                         "started": self.started})
+                    toasts.append(f"「{nm or ('座位' + str(seat))}」掉线了，"
+                                  f"{seat} 号房交给 AI 托管")
+                    self.broadcast_state(force=True)
+                continue
+            if item.get("type") != "line":
+                continue
+            cid = item.get("cid")
+            obj = item.get("data") or {}
+            op = obj.get("op")
+            if op == "hello":
+                if self.started:
+                    self.link.send(cid, {"op": "deny",
+                                         "msg": "这一局已经开始了，等房主开下一局再来"})
+                    self.link.kick(cid)
+                    continue
+                seat = self._free_seat()
+                if seat is None:
+                    self.link.send(cid, {"op": "deny", "msg": "房间满了（最多 3 位客人）"})
+                    self.link.kick(cid)
+                    continue
+                name = str(obj.get("name") or "").strip()[:8] or f"玩家{seat}"
+                self.seat_of[cid] = seat
+                self.name_of[cid] = name
+                self.link.seat_count = len(self.seat_of)
+                self.game.seat_human(seat, name)
+                self.link.send(cid, {"op": "welcome", "seat": seat, "host": self.host_name})
+                self.link.broadcast({"op": "lobby", "players": self.players(),
+                                     "started": False})
+                toasts.append(f"{name} 加入了，坐 {seat} 号房")
+            elif op == "act":
+                seat = self.seat_of.get(cid)
+                if seat is None:
+                    continue
+                _ok, info = self.game.room_action(seat, str(obj.get("act") or ""))
+                self.link.send(cid, {"op": "toast", "text": info})
+                if self.started:
+                    self.broadcast_state(force=True)
+            # 其它不认识的 op 直接忽略
+        return toasts
+
+    # ---------- 开局 / 重开 ----------
+    def start(self):
+        """房主点开始：重开一局联机模式，把在座的客人放进座位，广播开局"""
+        g = self.game
+        g.mode = "lan"
+        g.reset()
+        g.mode = "lan"
+        g.win_night = 10 ** 9
+        g.msg = ("🌐 联机模式：每人守一间，鬼每夜轮流砸一家；"
+                 "床被拆就出局，全队守得越久越好")
+        self._resync()
+        self.started = True
+        self.link.broadcast({"op": "start"})
+        self.broadcast_state(force=True)
+
+    def restart(self):
+        self.start()
+
+    # ---------- 广播 ----------
+    def broadcast_state(self, force=False):
+        if not self.started or not self.link.alive():
+            return
+        now = time.time()
+        if not force and now - self.last_snap < 0.08:
+            return
+        self.last_snap = now
+        self.link.broadcast({"op": "state", "s": dorm_snapshot(self.game, self.host_name)})
+
+    def tick(self):
+        self.broadcast_state()
 
 
 # ==================== 绘制 ====================
@@ -1637,7 +1981,7 @@ def draw_ghosts(cv, game):
         gx, gy = int(gh["x"]), int(gh["y"])
         r = gh["r"]
         bob = math.sin(game.t * 3.2 + gh["x"] * 0.05) * 2.5
-        body = spec["body"] if gh["hit"] <= 0 else "#ffffff"
+        body = spec["body"] if gh.get("hit", 0.0) <= 0 else "#ffffff"
 
         cv.create_oval(gx - r, gy - r + bob, gx + r, gy + r * 0.75 + bob,
                        fill=body, width=0)
@@ -1855,7 +2199,8 @@ def draw_over(cv, game):
     cv.create_text(ROOM_W // 2, ROOM_H // 2 + 8,
                    text=(f"鬼已打死 · 第 {game.night} 夜"
                          if win else
-                         (f"床被拆了 · 击杀 {game.kills} 只")),
+                         (f"全队守到第 {game.night} 夜" if getattr(game, "mode", "") == "lan"
+                          else f"床被拆了 · 击杀 {game.kills} 只")),
                    font=(UI_FONT, 12), fill=C["text"])
     cv.create_text(ROOM_W // 2, ROOM_H // 2 + 40,
                    text=("点右下「无尽」继续挑战"
@@ -2002,7 +2347,8 @@ def draw_neighbors(cv, game, width):
         cv.create_rectangle(x0, 0, x0 + cw, 84,
                             fill="#131a2c" if alive else "#181220",
                             outline=room["color"] if alive else "#342438", width=1)
-        cv.create_text(x0 + 8, 12, anchor="w", text=room["name"],
+        cv.create_text(x0 + 8, 12, anchor="w",
+                       text=("🌐 " if room.get("human") else "") + room["name"],
                        font=(UI_FONT, 9, "bold"),
                        fill=room["color"] if alive else "#5c4c5c")
         cv.create_text(x0 + cw - 8, 12, anchor="e",
@@ -2043,6 +2389,211 @@ def draw_neighbors(cv, game, width):
                            font=("Segoe UI Emoji", 11), fill="#ffd6de")
             _bar(cv, x0 + 8, 70, x0 + cw - 8, 76,
                  here[0]["hp"] / max(1.0, here[0]["max"]), "#ff6b81")
+
+
+# ==================== 局域网联机：客户端视图 ====================
+class _HostSnapView:
+    """把房主房间的快照伪装成一个 DormGame，好直接复用现成的房间画法"""
+
+    def __init__(self, snap, t):
+        h = snap.get("host", {})
+        self.t = t
+        self.flash = 0.0
+        self.bed_lv = h.get("bed_lv", 1)
+        self.bed_hp = h.get("bed_hp", 0.0)
+        self.bed_max = max(1.0, h.get("bed_max", 1.0))
+        self.sleeping = bool(h.get("sleeping", False))
+        self.door_lv = h.get("door_lv", 1)
+        self.door_hp = h.get("door_hp", 0.0)
+        self.door_max = max(1.0, h.get("door_max", 1.0))
+        self.door_alive = self.door_hp > 0
+        self.furn = {}
+        for row in h.get("furn", []):
+            slot, kind, lv, hp, mx = row
+            self.furn[int(slot)] = {"kind": kind, "lv": lv, "hp": float(hp),
+                                    "max": float(mx), "slot": int(slot),
+                                    "hit": 0.0, "cd": 0.0}
+        self.ghosts = [g for g in snap.get("ghosts", []) if g.get("room", 0) == 0]
+        self.bullets = []
+        self.zaps = []
+        self.blasts = []
+        self.sparks = []
+        self.flashes = []
+        self.phase = snap.get("phase", "prep")
+        self.won = False
+        self.night = snap.get("night", 0)
+        self.kills = 0
+        self.msg = snap.get("msg", "")
+
+
+class LanClientGame:
+    """联机客人本地的镜像：只存房主发来的快照，画图时拿来当 DormGame 用"""
+
+    def __init__(self):
+        self.snap = None
+        self.t = 0.0
+        self.view = 1
+        self.ai = []
+        self.ghosts = []
+        self.phase = "prep"
+        self.night = 0
+        self.won = False
+        self.kills = 0
+        self.mode = "lan"
+        self.bed_hp = 1
+        self.bed_max = 1
+
+    def feed(self, snap):
+        self.snap = snap
+        self.ghosts = []
+        for g in snap.get("ghosts", []):
+            d = dict(g)
+            d.setdefault("hit", 0.0)        # 快照里没带，画图时会用到
+            d.setdefault("stun", 0.0)
+            d.setdefault("fleeing", False)
+            d.setdefault("room", 0)
+            d.setdefault("stopx", GHOST_STOP_X)
+            self.ghosts.append(d)
+        ai = []
+        for i, r in enumerate(snap.get("rooms", [])):
+            d = dict(r)
+            d["color"] = d.get("color") or AI_NAMES[i % len(AI_NAMES)][1]
+            d["fx"] = []
+            ai.append(d)
+        self.ai = ai
+        self.phase = snap.get("phase", "prep")
+        self.night = snap.get("night", 0)
+
+
+def draw_lan_cards(cv, cg, width, my_seat):
+    """联机客户端顶部的 4 张房间卡：房主 + 3 个邻居，点一下切过去看"""
+    cv.delete("all")
+    snap = cg.snap
+    if snap is None:
+        return
+    n = 4
+    gap = 8
+    cw = (width - gap * (n - 1)) / float(n)
+    h = snap.get("host", {})
+    cards = [{
+        "name": f"{h.get('name', '房主')}·房主", "color": "#ffd24a",
+        "alive": bool(h.get("alive", True)),
+        "door_lv": h.get("door_lv", 1), "bed_lv": h.get("bed_lv", 1),
+        "door_hp": h.get("door_hp", 0.0), "door_max": max(1.0, h.get("door_max", 1.0)),
+        "bed_hp": h.get("bed_hp", 0.0), "bed_max": max(1.0, h.get("bed_max", 1.0)),
+        "guns": "炮台%d" % sum(1 for f in h.get("furn", []) if f[1] == "gun"),
+        "msg": "躺着" if h.get("sleeping") else "醒着",
+    }]
+    for r in cg.ai[:3]:
+        cards.append({
+            "name": r["name"], "color": r["color"], "alive": bool(r["alive"]),
+            "door_lv": r["door_lv"], "bed_lv": r["bed_lv"],
+            "door_hp": r["door_hp"], "door_max": max(1.0, DormGame.ai_door_max(r)),
+            "bed_hp": r["bed_hp"], "bed_max": max(1.0, DormGame.ai_bed_max(r)),
+            "guns": "炮台" + ("▮" * len(r["guns"]) if r["guns"] else "—"),
+            "msg": str(r.get("msg", ""))[:8],
+        })
+    for i, card in enumerate(cards[:4]):
+        x0 = i * (cw + gap)
+        alive = card["alive"]
+        cv.create_rectangle(x0, 0, x0 + cw, 84,
+                            fill="#131a2c" if alive else "#181220",
+                            outline=card["color"] if alive else "#342438", width=1)
+        nm = card["name"] + ("（你）" if i == my_seat else "")
+        cv.create_text(x0 + 8, 12, anchor="w", text=nm, font=(UI_FONT, 9, "bold"),
+                       fill=card["color"] if alive else "#5c4c5c")
+        cv.create_text(x0 + cw - 8, 12, anchor="e",
+                       text=f"门Lv{card['door_lv']} · 床Lv{card['bed_lv']}",
+                       font=(UI_FONT, 8), fill="#7a5a6a" if not alive else C["dim"])
+        _bar(cv, x0 + 8, 22, x0 + cw * 0.47, 30, card["door_hp"] / card["door_max"], "#ffb04a")
+        _bar(cv, x0 + cw * 0.53, 22, x0 + cw - 8, 30, card["bed_hp"] / card["bed_max"], "#2ecc71")
+        cv.create_text(x0 + 8, 37, anchor="w", text="门", font=(UI_FONT, 7), fill="#c08a4a")
+        cv.create_text(x0 + cw * 0.53, 37, anchor="w", text="床", font=(UI_FONT, 7), fill="#4aa878")
+        cv.create_text(x0 + 8, 54, anchor="w", text=card["guns"], font=("Consolas", 8), fill="#8fb8ff")
+        if alive:
+            cv.create_text(x0 + cw - 8, 54, anchor="e", text=card["msg"],
+                           font=(UI_FONT, 8), fill=C["dim"])
+        else:
+            cv.create_text(x0 + cw / 2, 56, text="已 淘 汰", font=(UI_FONT, 10, "bold"),
+                           fill="#6a4a5a")
+        here = [g for g in cg.ghosts if g.get("room", 0) == i]
+        if cg.view == i:
+            cv.create_rectangle(x0, 0, x0 + cw, 84, outline="#4fe3ff", width=2)
+            cv.create_text(x0 + cw / 2, 68, text="正 在 看", font=(UI_FONT, 7, "bold"),
+                           fill="#4fe3ff")
+        if alive and here:
+            sh = math.sin(cg.t * 26) * 2
+            cv.create_rectangle(x0 + sh, 0, x0 + cw + sh, 84, outline="#ff4d6d", width=2)
+            cv.create_text(x0 + cw - 15, 54, text="👻", font=("Segoe UI Emoji", 11), fill="#ffd6de")
+            _bar(cv, x0 + 8, 72, x0 + cw - 8, 78,
+                 here[0]["hp"] / max(1.0, here[0]["max"]), "#ff6b81")
+
+
+def _draw_client_room(cv, cg, idx, my_seat):
+    """联机客户端看一间邻居房（1~3 号座位）"""
+    view = _RoomView(cg, idx)
+    room = view.room
+    draw_room(cv, view)
+    draw_bed(cv, view)
+    draw_door(cv, view)
+    draw_furn(cv, view)
+    draw_ghosts(cv, view)
+    who = "（你）" if idx == my_seat else ("· 联机玩家" if room.get("human") else "· AI 邻居")
+    cv.create_text(22, 26, anchor="w", text=f"{room['name']} 的房间 {who}",
+                   font=(UI_FONT, 13, "bold"), fill=room["color"])
+    cv.create_text(ROOM_W - 26, 26, anchor="e",
+                   text=(f"💰{int(room['coins'])} · 床产 {DormGame.ai_income(room):.1f}/s"
+                         + (f" · ⛏{room['mines']}" if room["mines"] else "")),
+                   font=(UI_FONT, 8), fill=C["dim"])
+    cv.create_text(ROOM_W // 2, ROOM_H - 14,
+                   text="点上面的卡片切换房间；右边按钮只能动自己的房间",
+                   font=(UI_FONT, 8), fill="#9fb0cc")
+
+
+def _draw_client_scene(cv, cg, ui, my_seat):
+    cv.delete("all")
+    snap = cg.snap
+    if snap is None:
+        cv.create_text(ROOM_W // 2, ROOM_H // 2, text="连上房主了，正在等同画面…",
+                       font=(UI_FONT, 12), fill=C["dim"])
+        return
+    view = cg.view if cg.view is not None else my_seat
+    if view == 0:
+        g = _HostSnapView(snap, cg.t)
+        draw_room(cv, g)
+        draw_bed(cv, g)
+        draw_door(cv, g)
+        draw_furn(cv, g)
+        draw_ghosts(cv, g)
+        draw_bullets(cv, g)
+        draw_boss(cv, g)
+        cv.create_text(22, 26, anchor="w",
+                       text=f"{snap.get('host', {}).get('name', '房主')} 的房间（房主）",
+                       font=(UI_FONT, 13, "bold"), fill="#ffd24a")
+        cv.create_text(ROOM_W // 2, ROOM_H - 14,
+                       text="点上面的卡片切换房间；右边按钮只能动自己的房间",
+                       font=(UI_FONT, 8), fill="#9fb0cc")
+    else:
+        _draw_client_room(cv, cg, view, my_seat)
+
+    rooms = snap.get("rooms") or []
+    own = rooms[my_seat - 1] if 0 <= my_seat - 1 < len(rooms) else None
+    if own is not None and not own.get("alive", True) and snap.get("phase") != "over":
+        cv.create_rectangle(ROOM_W // 2 - 175, 4, ROOM_W // 2 + 175, 30,
+                            fill="#1a0c14", outline="#e94560", width=1)
+        cv.create_text(ROOM_W // 2, 17, text="你的床被拆了 · 观战中，等房主开下一局",
+                       font=(UI_FONT, 9, "bold"), fill="#ff8a9c")
+
+    draw_banner(cv, ui)
+    if snap.get("phase") == "over":
+        cv.create_rectangle(0, 0, ROOM_W, ROOM_H, fill="#000000", stipple="gray50", width=0)
+        cv.create_text(ROOM_W // 2, ROOM_H // 2 - 24, text="全 队 沦 陷",
+                       font=(UI_FONT, 26, "bold"), fill=C["ghost"])
+        cv.create_text(ROOM_W // 2, ROOM_H // 2 + 14,
+                       text=f"守到第 {snap.get('night', 0)} 夜 · 等房主开下一局",
+                       font=(UI_FONT, 12), fill=C["text"])
+        cv.create_text(ROOM_W // 2, ROOM_H // 2 + 44, text="（可以在上面点别的房间看看）",
+                       font=(UI_FONT, 9), fill=C["dim"])
 
 
 # ==================== 开始界面 ====================
@@ -2164,6 +2715,9 @@ def draw_start(cv, ui, t):
     ui["endless_btn"] = mode_button(bx, by + 70, bw, 50,
                                     "♾  无尽模式", "鬼一波接一波，杀到床被拆",
                                     "#3a2440", "#7c4a86", "endless")
+    ui["lan_btn"] = mode_button(bx, by + 130, bw, 50,
+                                "🌐  局域网联机", "同一 Wi-Fi / 热点开房间，最多 4 人各守一间",
+                                "#12405a", "#3fa9d9", "lan")
 
     cv.create_text(w / 2, h - 22, text="MiniOS · 猛鬼宿舍",
                    font=(UI_FONT, 8), fill="#3f4d68")
@@ -2189,7 +2743,8 @@ def open_dorm(main_app):
     game = DormGame()
     ui = {"kind": "gun", "running": True, "job": None,
           "floats": [], "banner": None, "mx": -999, "my": -999,
-          "started": False, "start_t": 0.0, "smx": -9999, "smy": -9999}
+          "started": False, "start_t": 0.0, "smx": -9999, "smy": -9999,
+          "lan": None, "lan_dlg": None}
     start_frame = [None]
     start_cv = [None]
 
@@ -2336,6 +2891,15 @@ def open_dorm(main_app):
              lambda: (game.start_night(), msg_var.set(game.msg), refresh()))
 
     def do_restart():
+        lh = ui.get("lan")
+        if lh is not None:
+            # 联机：重开一局，还在座的朋友跟着一起重来
+            lh.restart()
+            ui["floats"].clear()
+            ui["banner"] = None
+            msg_var.set(game.msg)
+            refresh()
+            return
         game.reset()
         ui["floats"].clear()
         ui["banner"] = None
@@ -2349,6 +2913,9 @@ def open_dorm(main_app):
         refresh()
 
     def do_continue():
+        if game.mode == "lan":
+            msg_var.set("联机模式没有无尽，守到全队床被拆为止")
+            return
         if game.mode == "endless":
             msg_var.set("无尽模式没有终点，守住就行")
             return
@@ -2461,7 +3028,7 @@ def open_dorm(main_app):
         hud.set(f"金{int(game.coins)}  电{int(game.lightning)}"
                 f"({game.bolt_rate:.2f}/s)  技{game.tech.points}  夜{game.night}  鬼{left}  "
                 f"活{len(game.alive_rooms())}/4  "
-                f"击杀{game.kills}/{'∞' if game.mode == 'endless' else game.win_night}  "
+                f"击杀{game.kills}/{'∞' if game.mode in ('endless', 'lan') else game.win_night}  "
                 f"{door_txt}  床Lv{game.bed_lv} {game.income:.1f}/s"
                 + (f"  ⛏{game.mine_count} {game.mine_rate:.1f}/s"
                    if game.mine_count else ""))
@@ -2559,6 +3126,10 @@ def open_dorm(main_app):
             elif t == "door_break":
                 ui["banner"] = {"title": "门 被 砸 开", "sub": "鬼进屋了！",
                                 "kind": "door_break", "life": 1.4}
+            elif t == "host_down":
+                ui["banner"] = {"title": "你 的 床 被 拆 了",
+                                "sub": "联机继续：已切到还活着的队友家观战",
+                                "kind": "door_break", "life": 2.4}
         game.events.clear()
 
     # ---------- 帧循环 ----------
@@ -2589,6 +3160,12 @@ def open_dorm(main_app):
             return
 
         game.step(DT)
+        lh = ui.get("lan")
+        if lh is not None:
+            # 联机房主：收客人的操作、回提示，再把这一帧的快照广播出去
+            for info in lh.poll():
+                msg_var.set(info)
+            lh.tick()
         drain_events()
         if ui["banner"]:
             ui["banner"]["life"] -= DT
@@ -2606,6 +3183,15 @@ def open_dorm(main_app):
                 win.after_cancel(ui["job"])
         except Exception:
             pass
+
+    def switch_to_client(link, host_name, seat, my_name):
+        """客人这边房主开局了：把标题窗口关掉，换成联机客户端窗口"""
+        on_close()
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        open_dorm_client(main_app, link, host_name, seat, my_name)
 
     # ---------- 标题界面（盖住整个窗口，开始后销毁） ----------
     def show_start():
@@ -2642,6 +3228,19 @@ def open_dorm(main_app):
             msg_var.set(game.msg)
             refresh()
 
+        def begin_lan(lh):
+            # 房主已经在 DormLanHost.start() 里 reset 成联机模式了，这里只负责把开始画面收掉
+            ui["lan"] = lh
+            ui["started"] = True
+            try:
+                fr.destroy()
+            except Exception:
+                pass
+            start_frame[0] = None
+            start_cv[0] = None
+            msg_var.set(game.msg)
+            refresh()
+
         def hit(rect, e):
             return bool(rect) and rect[0] <= e.x <= rect[2] and rect[1] <= e.y <= rect[3]
 
@@ -2650,6 +3249,8 @@ def open_dorm(main_app):
                 begin("standard")
             elif hit(ui.get("endless_btn"), e):
                 begin("endless")
+            elif hit(ui.get("lan_btn"), e):
+                open_lan_dialog(win, ui, game, refresh, begin_lan, switch_to_client)
 
         def start_move(e):
             ui["smx"], ui["smy"] = e.x, e.y
@@ -2675,6 +3276,589 @@ def open_dorm(main_app):
     draw_scene(cv, game, ui, DT)
     draw_neighbors(ncv, game, ROOM_W)
     show_start()
+    tick()
+    return win
+
+
+# ==================== 局域网联机：对话框 + 客户端窗口 ====================
+def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
+    """『局域网联机』对话框。
+
+    - 创建房间（当房主）：起 HostLink + DormLanHost，等人进大厅；
+      点「开始游戏」时回调 begin_cb(lanhost)，之后 open_dorm 的帧循环负责收消息 + 广播快照。
+    - 加入别人的房间：UDP 广播搜同一局域网里开着的房间，也可以手填 IP；
+      收到房主的 start 后回调 on_joined_cb(link, host_name, seat, my_name)。
+    """
+    old = ui.get("lan_dlg")
+    if old is not None:
+        try:
+            if old.winfo_exists():
+                old.deiconify()
+                old.lift()
+                return old
+        except Exception:
+            pass
+
+    dlg = tk.Toplevel(win)
+    dlg.title("🌐 局域网联机")
+    dlg.configure(bg=C["panel"])
+    dlg.resizable(False, False)
+    dlg.geometry("480x430")
+    dlg.transient(win)
+    ui["lan_dlg"] = dlg
+
+    state = {"view": "home", "host": None, "link": None, "found": [],
+             "busy": False, "searching": False, "me": ""}
+    nick_var = tk.StringVar(value=(getpass.getuser() or "玩家")[:8])
+
+    wrap = tk.Frame(dlg, bg=C["panel"])
+    wrap.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
+
+    def clear():
+        for w in wrap.winfo_children():
+            w.destroy()
+
+    def lab(parent, text, size=9, color=C["text"], **kw):
+        return tk.Label(parent, text=text, font=(UI_FONT, size), bg=C["panel"],
+                        fg=color, **kw)
+
+    def btn(parent, text, cmd, bg=C["card"], size=10, **kw):
+        return tk.Button(parent, text=text, command=cmd, bg=bg, fg=C["text"],
+                         activebackground=C["hover"], activeforeground=C["text"],
+                         relief="flat", bd=0, font=(UI_FONT, size), cursor="hand2",
+                         padx=10, pady=5, **kw)
+
+    def listbox(parent, height=6):
+        return tk.Listbox(parent, height=height, bg="#0b1628", fg=C["text"],
+                          font=(UI_FONT, 10), selectbackground="#1e4d8c",
+                          selectforeground="#ffffff", relief="flat",
+                          highlightthickness=0, activestyle="none")
+
+    def close_all():
+        lh = state.get("host")
+        if lh is not None:
+            try:
+                lh.link.broadcast({"op": "deny", "msg": "房主关闭了房间"})
+            except Exception:
+                pass
+            try:
+                lh.link.close()
+            except Exception:
+                pass
+            state["host"] = None
+        lnk = state.get("link")
+        if lnk is not None:
+            try:
+                lnk.close()
+            except Exception:
+                pass
+            state["link"] = None
+        state["view"] = "done"
+        if ui.get("lan_dlg") is dlg:
+            ui["lan_dlg"] = None
+        try:
+            dlg.destroy()
+        except Exception:
+            pass
+
+    dlg.protocol("WM_DELETE_WINDOW", close_all)
+
+    # ---------- 首页 ----------
+    def show_home(msg=""):
+        state["view"] = "home"
+        clear()
+        lab(wrap, "🌐 局域网联机", 16, "#eaffff").pack(anchor="w")
+        lab(wrap, "同一 Wi-Fi / 手机热点下才能连上，最多 4 人各守一间宿舍", 9,
+            C["dim"]).pack(anchor="w", pady=(2, 12))
+        row = tk.Frame(wrap, bg=C["panel"])
+        row.pack(fill=tk.X, pady=(0, 12))
+        lab(row, "昵称：", 10).pack(side=tk.LEFT)
+        tk.Entry(row, textvariable=nick_var, font=(UI_FONT, 10), width=16, bg="#0b1628",
+                 fg=C["text"], insertbackground=C["text"], relief="flat").pack(
+            side=tk.LEFT, ipady=3, padx=(4, 0))
+        btn(wrap, "🏠 创建房间（当房主）", do_host, "#12405a", 11).pack(fill=tk.X, pady=4)
+        btn(wrap, "🔎 加入别人的房间", show_join, "#3a2440", 11).pack(fill=tk.X, pady=4)
+        if msg:
+            lab(wrap, msg, 9, "#ff8a9c", wraplength=440,
+                justify="left").pack(anchor="w", pady=(8, 0))
+        lab(wrap, "· 房主照常玩自己的房间；朋友接管 1~3 号邻居房，鬼每夜轮流砸各家\n"
+                  "· 联机房间里能升床 / 门 / 炮台 / 矿场，也可以开「AI 托管」\n"
+                  "· 第一次当房主如果弹出 Windows 防火墙提示，点「允许访问」",
+            8, "#8fa3c0", justify="left").pack(anchor="w", pady=(14, 0))
+
+    # ---------- 当房主：大厅 ----------
+    def do_host():
+        name = (nick_var.get() or "").strip()[:8] or "房主"
+        try:
+            link = dorm_lan.HostLink(name)
+        except OSError as e:
+            show_home(f"开房间失败：{e}")
+            return
+        state["host"] = DormLanHost(game, name, link)
+        show_host_lobby()
+
+    def show_host_lobby():
+        state["view"] = "host"
+        clear()
+        lh = state["host"]
+        link = lh.link
+        lab(wrap, "🏠 房间已开，等朋友进来", 14, "#eaffff").pack(anchor="w")
+        ips = dorm_lan.local_ips() or ["127.0.0.1"]
+        addr = "    ".join(f"{ip}:{link.port}" for ip in ips[:2])
+        lab(wrap, "把这个地址告诉同一 Wi-Fi 下的朋友：", 9, C["dim"]).pack(
+            anchor="w", pady=(8, 0))
+        tk.Label(wrap, text=addr, font=("Consolas", 15, "bold"), bg="#0b1a2c",
+                 fg="#7cf3ff", padx=10, pady=6).pack(anchor="w", pady=(2, 4))
+        lab(wrap, f"朋友也可以点「加入别人的房间」，同一局域网里能直接搜到「{lh.host_name}」",
+            8, C["dim"]).pack(anchor="w")
+        plist = listbox(wrap, 6)
+        plist.pack(fill=tk.X, pady=(10, 6))
+        st = tk.StringVar(value="等朋友进来…（至少 1 位客人就能开始）")
+        tk.Label(wrap, textvariable=st, font=(UI_FONT, 8), bg=C["panel"],
+                 fg="#9fb0cc").pack(anchor="w")
+        row = tk.Frame(wrap, bg=C["panel"])
+        row.pack(fill=tk.X, pady=(10, 0))
+        start_btn = btn(row, "▶ 开始游戏（等朋友进来）", do_start_host, "#1b6b46", 11,
+                        state=tk.DISABLED)
+        start_btn.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 4))
+        btn(row, "✖ 关闭房间", close_all, "#4a2040", 10).pack(side=tk.LEFT)
+
+        def poll_lobby():
+            if state["view"] != "host" or not lh.link.alive():
+                return
+            try:
+                if not dlg.winfo_exists():
+                    return
+            except Exception:
+                return
+            for tip in lh.poll():
+                st.set(tip)
+            ps = lh.players()
+            plist.delete(0, tk.END)
+            for p in ps:
+                tag = "房主" if p["seat"] == 0 else f"{p['seat']} 号房"
+                plist.insert(tk.END, f"  🏠 {p['name']}   ·   {tag}")
+            if len(ps) >= 2:
+                start_btn.configure(state=tk.NORMAL,
+                                    text=f"▶ 开始游戏（{len(ps)} 人：房主 + {len(ps) - 1} 位客人）")
+            else:
+                start_btn.configure(state=tk.DISABLED, text="▶ 开始游戏（等朋友进来）")
+            dlg.after(150, poll_lobby)
+
+        poll_lobby()
+
+    def do_start_host():
+        lh = state.get("host")
+        if lh is None or len(lh.players()) < 2:
+            return
+        lh.start()
+        state["view"] = "done"
+        if ui.get("lan_dlg") is dlg:
+            ui["lan_dlg"] = None
+        try:
+            dlg.destroy()
+        except Exception:
+            pass
+        begin_cb(lh)
+
+    # ---------- 加入别人的房间 ----------
+    def show_join():
+        state["view"] = "join"
+        clear()
+        lab(wrap, "🔎 加入房间", 14, "#eaffff").pack(anchor="w")
+        lab(wrap, "同一 Wi-Fi 下搜到的房间（点一下选中，再点「连接」）：", 9,
+            C["dim"]).pack(anchor="w", pady=(8, 2))
+        hosts = listbox(wrap, 5)
+        hosts.pack(fill=tk.X)
+        st = tk.StringVar(value="正在搜索局域网…")
+        row = tk.Frame(wrap, bg=C["panel"])
+        row.pack(fill=tk.X, pady=(8, 0))
+        lab(row, "或者手动填房主 IP：", 9, C["dim"]).pack(side=tk.LEFT)
+        manual_var = tk.StringVar()
+        tk.Entry(row, textvariable=manual_var, font=("Consolas", 10), width=17,
+                 bg="#0b1628", fg=C["text"], insertbackground=C["text"],
+                 relief="flat").pack(side=tk.LEFT, ipady=3, padx=(4, 2))
+        lab(row, f"（端口默认 {dorm_lan.DEFAULT_PORT}，可写成 IP:端口）", 7,
+            C["dim"]).pack(side=tk.LEFT)
+        tk.Label(wrap, textvariable=st, font=(UI_FONT, 8), bg=C["panel"], fg="#9fb0cc",
+                 anchor="w", justify="left", wraplength=440).pack(anchor="w", pady=(8, 0))
+        row2 = tk.Frame(wrap, bg=C["panel"])
+        row2.pack(fill=tk.X, pady=(8, 0))
+        btn(row2, "🔍 重新搜索", do_search, C["card"], 9).pack(side=tk.LEFT)
+        btn(row2, "🔗 连接", do_connect, "#1b6b46", 10).pack(side=tk.LEFT, padx=(6, 0))
+        btn(row2, "← 返回", show_home, "#333a52", 9).pack(side=tk.RIGHT)
+
+        def fill_found(found):
+            state["found"] = found
+            hosts.delete(0, tk.END)
+            for hh in found:
+                hosts.insert(tk.END,
+                             f"  🏠 {hh['host']}  ·  {hh['ip']}:{hh['port']}  ·  已有 {hh['players']} 人")
+            if not found:
+                hosts.insert(tk.END, "  （没搜到房间——确认房主开了房间，并且在同一个 Wi-Fi 下）")
+
+        def do_search():
+            if state.get("searching"):
+                return
+            state["searching"] = True
+            st.set("正在搜索局域网里的房间…")
+            box = {}
+
+            def work():
+                box["found"] = dorm_lan.discover_hosts(1.0)
+
+            threading.Thread(target=work, daemon=True).start()
+
+            def wait():
+                if state["view"] != "join":
+                    state["searching"] = False
+                    return
+                try:
+                    if not dlg.winfo_exists():
+                        return
+                except Exception:
+                    return
+                if "found" not in box:
+                    dlg.after(80, wait)
+                    return
+                state["searching"] = False
+                found = box["found"]
+                fill_found(found)
+                st.set(f"搜到 {len(found)} 个房间，点上面的列表选中再点「连接」"
+                       if found else "没搜到——可以手动填房主的 IP，或者点「重新搜索」")
+
+            wait()
+
+        def do_connect():
+            if state.get("busy"):
+                return
+            target = None
+            sel = hosts.curselection()
+            if sel and state["found"] and sel[0] < len(state["found"]):
+                hh = state["found"][sel[0]]
+                target = (hh["ip"], hh["port"])
+            else:
+                txt = (manual_var.get() or "").strip()
+                if txt:
+                    if ":" in txt:
+                        h_, _, p_ = txt.partition(":")
+                        try:
+                            port_ = int(p_.strip())
+                        except ValueError:
+                            port_ = dorm_lan.DEFAULT_PORT
+                        target = (h_.strip(), port_)
+                    else:
+                        target = (txt, dorm_lan.DEFAULT_PORT)
+            if target is None:
+                st.set("先在列表里选一个房间，或者填房主的 IP")
+                return
+            nick = (nick_var.get() or "").strip()[:8] or "玩家"
+            state["busy"] = True
+            st.set(f"正在连 {target[0]}:{target[1]} …")
+            box = {}
+
+            def work():
+                box["res"] = dorm_lan.join(target[0], target[1], nick)
+
+            threading.Thread(target=work, daemon=True).start()
+
+            def wait():
+                if state["view"] != "join":
+                    state["busy"] = False
+                    return
+                try:
+                    if not dlg.winfo_exists():
+                        return
+                except Exception:
+                    return
+                if "res" not in box:
+                    dlg.after(80, wait)
+                    return
+                state["busy"] = False
+                link, reply = box["res"]
+                if link is None:
+                    st.set("连接失败：" + str(reply.get("msg", "未知原因")))
+                    return
+                if reply.get("op") != "welcome":
+                    st.set(str(reply.get("msg", "被房主拒绝了")))
+                    link.close()
+                    return
+                state["link"] = link
+                state["me"] = nick
+                enter_client_lobby(link, reply)
+
+            wait()
+
+        do_search()
+
+    def enter_client_lobby(link, welcome):
+        state["view"] = "client_lobby"
+        clear()
+        lab(wrap, f"已加入「{welcome.get('host', '房主')}」的房间", 14, "#eaffff").pack(anchor="w")
+        lab(wrap, f"你是 {welcome.get('seat', 1)} 号房 —— 等房主点「开始游戏」…", 10,
+            C["dim"]).pack(anchor="w", pady=(6, 8))
+        plist = listbox(wrap, 6)
+        plist.pack(fill=tk.X)
+        st = tk.StringVar(value="等待房主开始…")
+        tk.Label(wrap, textvariable=st, font=(UI_FONT, 8), bg=C["panel"], fg="#9fb0cc",
+                 anchor="w", justify="left", wraplength=440).pack(anchor="w", pady=(8, 0))
+        btn(wrap, "← 退出房间", close_all, "#4a2040", 9).pack(anchor="w", pady=(10, 0))
+
+        def poll_client():
+            if state["view"] != "client_lobby":
+                return
+            try:
+                if not dlg.winfo_exists():
+                    return
+            except Exception:
+                return
+            for msg in link.poll():
+                op = msg.get("op")
+                if op == "lobby":
+                    plist.delete(0, tk.END)
+                    for p in msg.get("players", []):
+                        tag = "房主" if p.get("seat") == 0 else f"{p.get('seat')} 号房"
+                        plist.insert(tk.END, f"  🏠 {p.get('name', '?')}   ·   {tag}")
+                elif op == "start":
+                    state["view"] = "done"
+                    if ui.get("lan_dlg") is dlg:
+                        ui["lan_dlg"] = None
+                    try:
+                        dlg.destroy()
+                    except Exception:
+                        pass
+                    on_joined_cb(link, welcome.get("host", "房主"),
+                                 int(welcome.get("seat", 1)), state["me"])
+                    return
+                elif op == "deny":
+                    st.set(str(msg.get("msg", "被房主拒绝了")))
+                    link.close()
+                    state["link"] = None
+                elif op == "__closed__":
+                    st.set("房主关闭了房间，点「退出房间」回首页")
+            dlg.after(80, poll_client)
+
+        poll_client()
+
+    show_home()
+    return dlg
+
+
+def open_dorm_client(main_app, link, host_name, my_seat, my_name):
+    """联机客人的游戏窗口：画面跟房主同步（快照约 10 次/秒），操作发回给房主执行。"""
+    parent = getattr(main_app, "root", None)
+    if parent is None:
+        return None
+    top = tk.Toplevel(parent)
+    win = main_app.register_window(top) if hasattr(main_app, "register_window") else top
+    win.title(f"🏚 {APP_TITLE} · 联机 · {my_name}")
+    win.configure(bg=C["bg"])
+    win.resizable(False, False)
+    win.geometry(f"{ROOM_W + 262}x{ROOM_H + 262}")
+
+    cg = LanClientGame()
+    cg.view = my_seat
+    ui = {"running": True, "job": None, "banner": None, "mx": -999, "my": -999}
+
+    # ---------- 顶栏 ----------
+    head = tk.Frame(win, bg=C["panel"], height=50)
+    head.pack(fill=tk.X)
+    head.pack_propagate(False)
+    tk.Label(head, text="🌐", font=("Segoe UI Emoji", 15), bg=C["panel"],
+             fg="#7cf3ff").pack(side=tk.LEFT, padx=(14, 6))
+    tk.Label(head, text=f"{APP_TITLE} · 联机", font=(UI_FONT, 14, "bold"),
+             bg=C["panel"], fg=C["text"]).pack(side=tk.LEFT)
+    hud = tk.StringVar()
+    tk.Label(head, textvariable=hud, font=("Consolas", 10, "bold"), bg=C["panel"],
+             fg=C["gold"]).pack(side=tk.RIGHT, padx=12)
+
+    foot = tk.Frame(win, bg=C["panel"], height=24)
+    foot.pack(fill=tk.X, side=tk.BOTTOM)
+    foot.pack_propagate(False)
+    tk.Label(foot, text="点上面卡片切房间看 · 右边按钮只能动自己房间 · 床被拆了只能观战",
+             font=(UI_FONT, 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
+
+    body = tk.Frame(win, bg=C["bg"])
+    body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 2))
+    nbor = tk.Frame(win, bg=C["bg"])
+    nbor.pack(fill=tk.X, padx=10, pady=(6, 0), before=body)
+    ncv = tk.Canvas(nbor, height=84, bg=C["bg"], highlightthickness=0)
+    ncv.pack(fill=tk.X)
+
+    cv = tk.Canvas(body, width=ROOM_W, height=ROOM_H, bg=C["wall_dark"],
+                   highlightthickness=0)
+    cv.pack(side=tk.LEFT)
+
+    side = tk.Frame(body, bg=C["panel"], width=230)
+    side.pack(side=tk.LEFT, fill=tk.Y, padx=(10, 0))
+    side.pack_propagate(False)
+
+    msg_var = tk.StringVar(value="连上房主了，等画面…")
+    tk.Label(side, textvariable=msg_var, font=(UI_FONT, 9), bg=C["panel"], fg="#9fb0cc",
+             wraplength=205, justify="left").pack(anchor="w", padx=12, pady=(6, 2))
+    me_var = tk.StringVar()
+    tk.Label(side, textvariable=me_var, font=(UI_FONT, 9), bg=C["panel"], fg=C["text"],
+             wraplength=205, justify="left").pack(anchor="w", padx=12, pady=(2, 6))
+
+    btn_vars = {}
+    btn_widgets = {}
+
+    def do_act(name):
+        link.send({"op": "act", "act": name})
+
+    for key, bg in (("bed", C["card"]), ("door", C["card"]), ("gun", C["card"]),
+                    ("gun_up", C["card"]), ("mine", C["card"]), ("auto", "#3a2440")):
+        v = tk.StringVar(value=" ")
+        btn_vars[key] = v
+        b = tk.Button(side, textvariable=v, command=lambda kk=key: do_act(kk),
+                      bg=bg, fg=C["text"], activebackground=C["hover"],
+                      activeforeground=C["text"], relief="flat", bd=0,
+                      font=(UI_FONT, 10), cursor="hand2", anchor="w",
+                      padx=10, pady=3, disabledforeground="#5a6478")
+        b.pack(fill=tk.X, padx=12, pady=1)
+        btn_widgets[key] = b
+
+    tk.Label(side, text="操作发给房主执行，最多延迟约 0.1 秒", font=(UI_FONT, 8),
+             bg=C["panel"], fg="#6f8099").pack(anchor="w", padx=12, pady=(8, 0))
+
+    # ---------- 交互 ----------
+    def on_card_click(e):
+        w = max(1, ncv.winfo_width())
+        cg.view = min(3, int(e.x / (w / 4.0)))
+
+    ncv.bind("<Button-1>", on_card_click)
+    ncv.configure(cursor="hand2")
+
+    # ---------- 状态刷新 ----------
+    def refresh():
+        snap = cg.snap
+        if not snap:
+            return
+        rooms = snap.get("rooms") or []
+        own = rooms[my_seat - 1] if 0 <= my_seat - 1 < len(rooms) else None
+        if own is None:
+            return
+        host = snap.get("host", {})
+        alive_n = sum(1 for r in rooms if r.get("alive")) + (1 if host.get("alive") else 0)
+        ph = snap.get("phase", "prep")
+        if ph == "prep":
+            phase_txt = f"准备{int(snap.get('timer', 0))}s"
+        elif ph == "fight":
+            phase_txt = "鬼来了"
+        else:
+            phase_txt = "已结束"
+        hud.set(f"第{snap.get('night', 0)}夜 {phase_txt} · 存活{alive_n}/4 · "
+                f"金{own['coins']} · 床Lv{own['bed_lv']} · 门Lv{own['door_lv']}")
+        guns = own.get("guns") or []
+        gun_txt = " ".join(f"Lv{g}" for g in guns) if guns else "—"
+        me_var.set(f"你：{my_name}（{my_seat} 号房）\n"
+                   f"金币 {own['coins']} · 产金 {DormGame.ai_income(own):.1f}/s\n"
+                   f"床 Lv{own['bed_lv']}  {int(own['bed_hp'])}/{int(DormGame.ai_bed_max(own))}\n"
+                   f"门 Lv{own['door_lv']}  {int(own['door_hp'])}/{int(DormGame.ai_door_max(own))}\n"
+                   f"炮台 {gun_txt} · 矿场 {own.get('mines', 0)}/3")
+
+        lv = own["bed_lv"]
+        if lv >= MAX_BED_LV:
+            btn_vars["bed"].set(f"🛏 床已满级 Lv{MAX_BED_LV}")
+        else:
+            btn_vars["bed"].set(f"🛏 升床 →Lv{lv + 1}  "
+                                f"{int(BED_UP_COST * BED_UP_COST_MULT ** (lv - 1))}")
+        dlv = own["door_lv"]
+        dm = DormGame.ai_door_max(own)
+        if own["door_hp"] <= 0:
+            btn_vars["door"].set(f"🔑 重建门  {DOOR_REBUILD_COST}")
+        elif own["door_hp"] < dm - 0.5:
+            btn_vars["door"].set(f"🔑 修门  {int(DOOR_REPAIR_COST * dlv)}")
+        elif dlv >= MAX_DOOR_LV:
+            btn_vars["door"].set(f"🔑 门已满级 Lv{MAX_DOOR_LV}")
+        else:
+            btn_vars["door"].set(f"🔑 升门 →Lv{dlv + 1}  "
+                                 f"{int(DOOR_UP_COST * DOOR_UP_COST_MULT ** (dlv - 1))}")
+        if len(guns) >= AI_MAX_GUNS:
+            btn_vars["gun"].set(f"🔫 炮台已满 {AI_MAX_GUNS} 台")
+        else:
+            btn_vars["gun"].set(f"🔫 造炮台  {FURN['gun']['cost']}")
+        if not guns:
+            btn_vars["gun_up"].set("⬆ 升炮台（先造一台）")
+        else:
+            lo = min(guns)
+            btn_vars["gun_up"].set(f"⬆ 升炮台 →Lv{lo + 1}  "
+                                   f"{int(FURN['gun']['cost'] * 0.7) * lo}")
+        if own.get("mines", 0) >= 3:
+            btn_vars["mine"].set("⛏ 矿场已满 3 座")
+        else:
+            btn_vars["mine"].set(f"⛏ 造矿场  {MINE_COST}")
+        btn_vars["auto"].set("🤖 AI 托管：" + ("开" if own.get("auto") else "关"))
+
+        can = bool(own.get("alive")) and ph != "over"
+        want = tk.NORMAL if can else tk.DISABLED
+        for b in btn_widgets.values():
+            if str(b.cget("state")) != want:
+                b.configure(state=want)
+
+    # ---------- 帧循环 ----------
+    DT = 0.033
+
+    def tick():
+        if not ui["running"]:
+            return
+        try:
+            if not win.winfo_exists():
+                ui["running"] = False
+                return
+        except Exception:
+            ui["running"] = False
+            return
+        cg.t += DT
+        for msg in link.poll():
+            op = msg.get("op")
+            if op == "state":
+                prev = cg.snap
+                cg.feed(msg.get("s") or {})
+                if prev is None:
+                    ui["banner"] = {"title": f"第 {cg.night} 夜",
+                                    "sub": f"{my_name}，你是 {my_seat} 号房",
+                                    "kind": "wave", "life": 2.0}
+                elif cg.night != prev.get("night"):
+                    ui["banner"] = {"title": f"第 {cg.night} 夜",
+                                    "sub": "鬼换了目标，守好自己家",
+                                    "kind": "wave", "life": 1.6}
+                elif prev.get("phase") != cg.phase and cg.phase == "over":
+                    ui["banner"] = {"title": "全 队 沦 陷", "sub": "等房主开下一局",
+                                    "kind": "door_break", "life": 2.2}
+            elif op == "toast":
+                msg_var.set(msg.get("text", ""))
+            elif op == "deny":
+                msg_var.set(msg.get("msg") or "被房主拒绝了")
+            elif op == "__closed__":
+                msg_var.set("和房主的连接断了（房主可能关了窗口）")
+        if ui["banner"]:
+            ui["banner"]["life"] -= DT
+        _draw_client_scene(cv, cg, ui, my_seat)
+        draw_lan_cards(ncv, cg, ncv.winfo_width() or ROOM_W, my_seat)
+        refresh()
+        ui["job"] = win.after(33, tick)
+
+    def on_close():
+        ui["running"] = False
+        try:
+            if ui["job"]:
+                win.after_cancel(ui["job"])
+        except Exception:
+            pass
+        try:
+            link.close()
+        except Exception:
+            pass
+
+    win.bind("<Destroy>", lambda e: on_close() if e.widget is win else None)
+
+    try:
+        win.update_idletasks()
+        win.geometry(f"{ROOM_W + 262}x{win.winfo_reqheight() + 4}")
+    except Exception:
+        pass
+
     tick()
     return win
 

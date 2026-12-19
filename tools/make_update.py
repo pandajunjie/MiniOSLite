@@ -24,6 +24,7 @@ PUBLISH_FILES = [
     "apps_core.py",       # 基础工具 / Python 编辑器 / Defender / 更新日志 / 浏览器 / 天气 / 网络 / 积木编程
     "apps_games.py",      # 猛鬼宿舍 + 植物大战僵尸
     "dorm_tech.py",       # 猛鬼宿舍的科研中心（独立模块）
+    "dorm_lan.py",        # 猛鬼宿舍的局域网联机（TCP 协议 + UDP 发现）
     "minios_ui.py",       # 配色、按钮、圆角控件、界面动画
     "icons_data.py",
     "icons_data_legacy.py",  # v3.1 之前的旧版彩色图标，给「用回旧版图标」开关用
