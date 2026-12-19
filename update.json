@@ -1,16 +1,16 @@
 {
-  "version": "3.3",
+  "version": "3.4",
   "notes": [
-    "设置中心图标重做 + 用回旧版图标开关 + 旧版本通用升级补丁"
+    "更新到 v3.4"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "fe47d7f1324de85cc84c98ef21d0d4f2ca02ed3b666da32852dfd8c776c7b054",
-      "size": 222048
+      "sha256": "3d68c96f8ec37d88bb33c9f4102bb82c35371e78e1f17c7b2a94f6601b5829c3",
+      "size": 222285
     },
     "apps_core.py": {
-      "sha256": "bbb6772d181e9bbaa4c0e9994332eaabc57f9fbd15bcabbdd39cb6e6e295a3a9",
-      "size": 170842
+      "sha256": "3a5fa277c118039f66c51c72465d9fc9a293356b553f8e2b10683a391cab657a",
+      "size": 171162
     },
     "apps_games.py": {
       "sha256": "ff1c3ed7267434ffa89ee93f6ffb1d54e8ca4016f0396ed882926287300a6bde",
@@ -25,8 +25,8 @@
       "size": 41908
     },
     "icons_data.py": {
-      "sha256": "1928ec8d3585f13cf8faf6716b613c3082ac94c8ad32cd6c800479d18bc230d0",
-      "size": 208813
+      "sha256": "66a5230e67b294181992caf301760d7382f8ffec970e3d31ce6c00056546e5d0",
+      "size": 214347
     },
     "icons_data_legacy.py": {
       "sha256": "4118027f1ab3d6fa2a8e0bd8e6d4b2de57af9410c0508b4c96224fb6db07f03f",
@@ -52,13 +52,17 @@
       "sha256": "96580f123b02205ca6a2276c8c440f2b1a0c4f6ab2831800a4bf6e65ccdf59e7",
       "size": 52326
     },
+    "apps_stalker.py": {
+      "sha256": "6d3c28110eb08086f1b1332d01eb3962160e7411c845cfcaf5fc36fbe2108c15",
+      "size": 42935
+    },
     "updater.py": {
       "sha256": "8822a2fe7b824d33593a2ad5b93ffcb5ac61427d936777616d1aedc16207e55c",
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "209b23a1c2591ad496355013bed5e94484fa3cfb371a67b06720e215838fe77f",
-      "size": 9707
+      "sha256": "01d060bcb134d56c293119303c28d40643a29118d759db3ec10021d12f44dcb1",
+      "size": 10540
     }
   }
 }

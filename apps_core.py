@@ -510,6 +510,14 @@ class AppMixin:
         except Exception as e:
             messagebox.showerror("启动失败", f"门外人启动失败：\n{e}")
 
+    def game_stalker(self):
+        """夜班疗养院潜行恐怖：凝视者。"""
+        try:
+            from apps_stalker import open_stalker
+            return open_stalker(self)
+        except Exception as e:
+            messagebox.showerror("启动失败", f"凝视者启动失败：\n{e}")
+
     def game_guess(self):
         win = self.register_window(tk.Toplevel())
         win.title("猜数字")
@@ -1816,7 +1824,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # 被保护的系统文件：用户脚本不该去覆盖它们
 PROTECTED = ("main_os.py", "updater.py", "app_store.py",
-             "apps_core.py", "apps_games.py",
+             "apps_core.py", "apps_games.py", "apps_stalker.py",
              "minios_ui.py", "icons_data.py", "icons_data_legacy.py",
              "settings_icons.py", "CHANGELOG.md")
 

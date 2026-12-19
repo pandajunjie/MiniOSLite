@@ -54,7 +54,7 @@ try:
 except Exception:
     _SETTINGS_ICONS = {}
 
-SYS_NAME = "MiniOS Lite v3.3"
+SYS_NAME = "MiniOS Lite v3.4"
 
 # 设置中心每个分组配哪一个线稿（键和 settings() 里的分组名一致）
 SETTINGS_GLYPHS = {
@@ -2055,6 +2055,7 @@ def run(app):
             ("🌤️", "天气预报", self.weather),
             ("🕯", "守夜人协议", self.game_nightwatch),
             ("🚪", "门外人", self.game_outsider),
+            ("👁", "凝视者", self.game_stalker),
         ]
 
         # 读取 App Store 已安装的应用
@@ -3446,6 +3447,7 @@ def run(app):
             ("💣", "扫雷", self.game_mine),
             ("🕯", "守夜人协议", self.game_nightwatch),
             ("🚪", "门外人", self.game_outsider),
+            ("👁", "凝视者", self.game_stalker),
             ("🎨", "更换壁纸", self.change_wallpaper),
             ("🌤️", "天气预报", self.weather),
             ("🌐", "网络状态", self.net_panel_window),
@@ -3554,6 +3556,7 @@ def run(app):
         "扫雷": ["扫雷", "雷", "游戏", "好玩", "娱乐", "sl", "mine"],
         "守夜人协议": ["守夜", "守夜人", "规则", "怪谈", "恐怖", "解谜", "剧情", "syr", "nightwatch"],
         "门外人": ["门外", "门外人", "敲门", "山魈", "怪谈", "恐怖", "解谜", "mwr", "outsider"],
+        "凝视者": ["凝视", "凝视者", "盯着", "理智", "san", "药水", "恐怖", "潜行", "nz", "stalker", "stare"],
         "更换壁纸": ["壁纸", "背景", "换背景", "桌面", "bz", "wallpaper"],
         "天气预报": ["天气", "气温", "下雨", "温度", "tq", "weather"],
         "网络状态": ["网络", "网速", "延迟", "wifi", "wl", "net"],
