@@ -714,6 +714,137 @@ class DormGame:
             return self._seat_remove(room, lo["slot"])
         return False, "不认识这个操作"
 
+    # ==================== 联机：互相帮忙 ====================
+    def _help_owner(self, seat):
+        """某位「玩家」的钱袋子：0 = 房主（属性在 game 自己身上），1~3 = 客人坐着的完整房；
+        不是玩家（AI 邻居）或已出局返回 None"""
+        seat = int(seat)
+        if seat == 0:
+            if getattr(self, "alive0", True) and self.bed_hp > 0:
+                return self
+            return None
+        if 1 <= seat <= len(self.ai):
+            room = self.ai[seat - 1]
+            if room["alive"] and room.get("human"):
+                if not self._seat_full(room):
+                    self._seat_to_full(room)
+                return room
+        return None
+
+    def _help_name(self, seat):
+        if int(seat) == 0:
+            return getattr(self, "lan_host_name", "房主")
+        return self.ai[int(seat) - 1]["name"]
+
+    @staticmethod
+    def _help_get(owner, key):
+        if isinstance(owner, dict):
+            return owner.get(key, 0)
+        return getattr(owner, key, 0)
+
+    @staticmethod
+    def _help_add(owner, key, delta):
+        if isinstance(owner, dict):
+            owner[key] = owner.get(key, 0) + delta
+        else:
+            setattr(owner, key, getattr(owner, key, 0) + delta)
+
+    @staticmethod
+    def _help_door(owner):
+        """(门血, 门上限, 门等级)"""
+        if isinstance(owner, dict):
+            return (owner["door_hp"], DormGame.ai_door_max(owner), owner["door_lv"])
+        return (owner.door_hp, owner.door_max, owner.door_lv)
+
+    @staticmethod
+    def _help_set_door(owner, hp):
+        if isinstance(owner, dict):
+            owner["door_hp"] = hp
+        else:
+            owner.door_hp = hp
+
+    def _help_note(self, owner, text, banner_text=None):
+        """把「被帮忙」告诉被帮的人：座位房写进房间 msg（卡片/侧栏看得到），房主发事件弹横幅"""
+        if isinstance(owner, dict):
+            owner["msg"] = text[:16]
+            owner["help_flash"] = 1.6
+        else:
+            self.events.append({"type": "help", "text": banner_text or text})
+
+    def help_action(self, actor, target, act):
+        """联机互相帮忙：用「自己」的金币 / 闪电去帮另一位玩家。
+        actor / target：0 = 房主，1~3 = 客人座位；act：
+          coins:<n>  送 n 金币 · bolt:<n>  送 n 闪电
+          door       帮修门（门破了帮重建、掉血了帮修 +32%，都花帮忙者自己的金币）"""
+        if self.phase == "over":
+            return False, "这一局已经结束了，等房主重开"
+        if self.mode != "lan":
+            return False, "单机模式没有队友可帮"
+        try:
+            actor = int(actor)
+            target = int(target)
+        except Exception:
+            return False, "要帮谁？"
+        if actor == target:
+            return False, "那是你自己家"
+        src = self._help_owner(actor)
+        if src is None:
+            return False, "你的床已经被拆了，帮不了别人"
+        dst = self._help_owner(target)
+        if dst is None:
+            return False, "那位不是联机队友（AI 邻居或已出局的帮不了）"
+        an = self._help_name(actor)
+        bn = self._help_name(target)
+        act = str(act or "")
+        if act.startswith("coins:"):
+            try:
+                n = int(float(act.split(":", 1)[1]))
+            except Exception:
+                return False, "数目不对"
+            if n <= 0:
+                return False, "数目要大于 0"
+            have = self._help_get(src, "coins")
+            if have < n:
+                return False, f"金币不够（你有 {int(have)}）"
+            self._help_add(src, "coins", -n)
+            self._help_add(dst, "coins", n)
+            self._help_note(dst, f"🤝 {an}送{n}金", f"{an} 送了 {n} 金币给你")
+            return True, f"🤝 {an} 送了 {n} 金币给 {bn}"
+        if act.startswith("bolt:"):
+            try:
+                n = int(float(act.split(":", 1)[1]))
+            except Exception:
+                return False, "数目不对"
+            if n <= 0:
+                return False, "数目要大于 0"
+            have = self._help_get(src, "lightning")
+            if have + 1e-9 < n:
+                return False, f"闪电不够（你有 {have:.1f}）"
+            self._help_add(src, "lightning", -n)
+            self._help_add(dst, "lightning", n)
+            self._help_note(dst, f"⚡ {an}送{n}电", f"{an} 送了 {n} 个闪电给你")
+            return True, f"⚡ {an} 送了 {n} 闪电给 {bn}"
+        if act == "door":
+            dhp, dmax, dlv = self._help_door(dst)
+            if dhp <= 0:
+                cost = DOOR_REBUILD_COST
+                verb = "重建了门"
+                new_hp = float(dmax)
+            elif dhp < dmax - 0.5:
+                cost = int(DOOR_REPAIR_COST * dlv)
+                verb = "修了门 +32%"
+                new_hp = min(dmax, dhp + dmax * DOOR_REPAIR_RATE)
+            else:
+                return False, f"{bn} 的门是满血的，不用修"
+            have = self._help_get(src, "coins")
+            if have < cost:
+                return False, f"金币不够，帮修要 {cost}（你有 {int(have)}）"
+            self._help_add(src, "coins", -cost)
+            self._help_set_door(dst, new_hp)
+            self._help_note(dst, f"🔑 {an}帮修门", f"{an} 帮你{verb}，花了 {cost} 金币")
+            return True, f"🔑 {an} 帮 {bn} {verb}（花 {cost} 金币）"
+        return False, "不认识这个帮忙操作"
+
     @property
     def bed_max(self):
         return BED_HP * (1 + BED_HP_STEP * (self.bed_lv - 1))
@@ -1812,6 +1943,7 @@ class DormLanHost:
         self.game = game
         self.host_name = (str(host_name or "").strip() or "房主")[:8]
         self.link = link
+        game.lan_host_name = self.host_name
         self.started = False
         self.seat_of = {}      # cid -> seat(1~3)
         self.name_of = {}      # cid -> 昵称
@@ -1897,8 +2029,35 @@ class DormLanHost:
                 self.link.send(cid, {"op": "toast", "text": info})
                 if self.started:
                     self.broadcast_state(force=True)
+            elif op == "help":
+                # 客人帮另一位玩家（别人或房主）：用客人自己的金币 / 闪电
+                seat = self.seat_of.get(cid)
+                if seat is None:
+                    continue
+                try:
+                    target = int(obj.get("target"))
+                except Exception:
+                    continue
+                ok, info = self.game.help_action(seat, target,
+                                                 str(obj.get("act") or ""))
+                self.link.send(cid, {"op": "toast", "text": info})
+                if ok:
+                    self.toast_seat(target, f"🤝 收到帮忙：{info}")
+                    if self.started:
+                        self.broadcast_state(force=True)
             # 其它不认识的 op 直接忽略
         return toasts
+
+    def toast_seat(self, seat, text):
+        """给坐在 seat 的客人发一条提示（座位空着 / 是房主就忽略）"""
+        try:
+            seat = int(seat)
+        except Exception:
+            return
+        for c, s in self.seat_of.items():
+            if s == seat and self.link.alive():
+                self.link.send(c, {"op": "toast", "text": text})
+                return
 
     # ---------- 开局 / 重开 ----------
     def start(self):
@@ -1907,6 +2066,7 @@ class DormLanHost:
         g.mode = "lan"
         g.reset()
         g.mode = "lan"
+        g.lan_host_name = self.host_name      # 帮忙提示里显示「谁帮了谁」
         g.win_night = 10 ** 9
         g.msg = ("🌐 联机模式：每人守一间，鬼每夜轮流砸一家；"
                  "床被拆就出局，全队守得越久越好")
@@ -2798,8 +2958,24 @@ def draw_scene(cv, game, ui, dt):
         panel.draw()
 
 
+# 联机帮忙：邻居卡片下面一排小按钮（房主点它们帮客人）
+HELP_CARD_BTNS = (("💰+50", "coins:50"), ("⚡+2", "bolt:2"), ("🔑修门", "door"))
+HELP_BAR_Y, HELP_BAR_H = 88, 26
+
+
+def neighbor_help_rects(x0, cw):
+    """给定某张邻居卡的左边界 x0 和宽度 cw，返回 3 个帮忙按钮的点击区 (x0,y0,x1,y1,act)"""
+    gap = 4
+    w = (cw - 8 - gap * 2) / 3.0
+    out = []
+    for i, (_t, act) in enumerate(HELP_CARD_BTNS):
+        bx0 = x0 + 4 + i * (w + gap)
+        out.append((bx0, HELP_BAR_Y, bx0 + w, HELP_BAR_Y + HELP_BAR_H, act))
+    return out
+
+
 def draw_neighbors(cv, game, width):
-    """邻居面板：三张小卡片，谁家门被砸了一眼能看出来"""
+    """邻居面板：三张小卡片，谁家门被砸了一眼能看出来；联机时客人卡片下面多一排 🤝 帮忙按钮"""
     cv.delete("all")
     n = max(1, len(game.ai))
     gap = 8
@@ -2852,6 +3028,14 @@ def draw_neighbors(cv, game, width):
                            font=("Segoe UI Emoji", 11), fill="#ffd6de")
             _bar(cv, x0 + 8, 70, x0 + cw - 8, 76,
                  here[0]["hp"] / max(1.0, here[0]["max"]), "#ff6b81")
+        # 联机客人还活着：卡片下面画一排 🤝 帮忙按钮（送 50 金 / 送 2 电 / 帮修门）
+        if getattr(game, "mode", "") == "lan" and room.get("human") and alive:
+            for (bx0, by0, bx1, by1, _act), (txt, _a) in zip(
+                    neighbor_help_rects(x0, cw), HELP_CARD_BTNS):
+                cv.create_rectangle(bx0, by0, bx1, by1, fill="#2a3a1c",
+                                    outline="#8fbf5a", width=1)
+                cv.create_text((bx0 + bx1) / 2, (by0 + by1) / 2, text=txt,
+                               font=(UI_FONT, 7, "bold"), fill="#e8f5c8")
 
 
 # ==================== 局域网联机：客户端视图 ====================
@@ -3431,6 +3615,16 @@ def open_dorm(main_app):
     tiny("🏁 无尽", do_continue, "#4a3a10")
     tiny("↻ 重开", do_restart, "#4a2040")
 
+    # 🤝 联机互相帮忙：点每张客人卡片下面的小按钮，花自己的金币 / 闪电帮 TA
+    def do_help(target, act):
+        ok, info = game.help_action(0, target, act)
+        msg_var.set(info)
+        if ok:
+            lh = ui.get("lan")
+            if lh is not None:
+                lh.toast_seat(target, f"🤝 收到帮忙：{info}")
+        refresh()
+
 
     # ---------- 交互 ----------
     def on_move(e):
@@ -3491,10 +3685,24 @@ def open_dorm(main_app):
         if game.phase in ("over", "win"):
             return
         w = max(1, ncv.winfo_width())
-        idx = min(3, int(e.x / (w / 3.0))) + 1
+        n = max(1, len(game.ai))
+        gap = 8
+        cw = (w - gap * (n - 1)) / n
+        col = max(0, min(n - 1, int(e.x / (w / float(n)))))
+        idx = col + 1
         room = game.ai[idx - 1]
         if not room["alive"]:
             msg_var.set(f"{room['name']} 已经被淘汰了")
+            return
+        # 联机：卡片下面那排 🤝 按钮（点按钮 = 帮 TA，不切房间）
+        if e.y >= HELP_BAR_Y - 2 and game.mode == "lan":
+            if not room.get("human"):
+                msg_var.set("这是 AI 邻居，不是联机队友，帮不了")
+                return
+            for bx0, by0, bx1, by1, act in neighbor_help_rects(col * (cw + gap), cw):
+                if bx0 <= e.x <= bx1 and by0 - 2 <= e.y <= by1 + 2:
+                    do_help(idx, act)
+                    return
             return
         game.view = 0 if game.view == idx else idx
         msg_var.set(f"正在看 {room['name']} 的房间，点同一张卡或「🏠 回家」回来")
@@ -3623,6 +3831,9 @@ def open_dorm(main_app):
                 ui["banner"] = {"title": "你 的 床 被 拆 了",
                                 "sub": "联机继续：已切到还活着的队友家观战",
                                 "kind": "door_break", "life": 2.4}
+            elif t == "help":
+                ui["banner"] = {"title": "🤝 队友来帮忙了",
+                                "sub": ev.get("text", ""), "kind": "wave", "life": 1.8}
         game.events.clear()
 
     # ---------- 帧循环 ----------
@@ -3731,6 +3942,13 @@ def open_dorm(main_app):
                 pass
             start_frame[0] = None
             start_cv[0] = None
+            # 联机：邻居卡片下面多一排 🤝 帮忙按钮，画布加高、窗口跟着长高
+            try:
+                ncv.configure(height=HELP_BAR_Y + HELP_BAR_H + 4)
+                win.update_idletasks()
+                win.geometry(f"{ROOM_W + 262}x{win.winfo_reqheight() + 4}")
+            except Exception:
+                pass
             msg_var.set(game.msg)
             refresh()
 
@@ -4215,7 +4433,7 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
     foot = tk.Frame(win, bg=C["panel"], height=24)
     foot.pack(fill=tk.X, side=tk.BOTTOM)
     foot.pack_propagate(False)
-    tk.Label(foot, text="点上面卡片切房间看 · 回自己房间后：点格子造/升 · 右键拆 · 点床躺下/起床 · 和房主同一套设施与数值",
+    tk.Label(foot, text="点上面卡片切到队友家 → 侧栏 🤝 送金币 / 送闪电 / 帮修门 · 回自己房间：点格子造/升 · 右键拆 · 点床躺/起床",
              font=(UI_FONT, 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
 
     body = tk.Frame(win, bg=C["bg"])
@@ -4256,6 +4474,16 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
         msg_var.set(f"当前要摆：{BUILD_ICON[k]} {_spec['name']}"
                     + (f"（耗⚡{_bolt}）" if _bolt else f"（{_spec['cost']} 金）")
                     + " —— 点屋里空格子摆放")
+
+    def do_help(act):
+        """切到队友家（房主或别的客人）后：花自己的金币/闪电去帮 TA"""
+        if cg.snap is None:
+            return
+        target = cg.view
+        if target is None or target == my_seat:
+            msg_var.set("先点上面一张队友卡，切过去再点 🤝 帮忙按钮")
+            return
+        link.send({"op": "help", "target": int(target), "act": act})
 
     # 和房主同一套建造面板：六种设施都能造（点格子摆放 / 点已有设施升级 / 右键拆）
     # 侧栏窄，六种排成 2 列 × 3 行
@@ -4315,7 +4543,21 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
     b.pack(fill=tk.X, padx=12, pady=(3, 1))
     btn_widgets["auto"] = b
 
-    tk.Label(side, text="左键点格子造/升 · 右键拆 · 点床可躺下/起床 · 操作发给房主执行",
+    # 🤝 帮忙：切到队友家时可按，花的是自己的钱
+    help_row = tk.Frame(side, bg=C["panel"])
+    help_row.pack(fill=tk.X, padx=12, pady=(3, 0))
+    help_btns = []
+    for _htxt, _hact in (("💰送50金", "coins:50"), ("⚡送2电", "bolt:2"),
+                         ("🔑帮修门", "door")):
+        hb = tk.Button(help_row, text=_htxt, command=lambda a=_hact: do_help(a),
+                       bg="#2a3a1c", fg=C["text"], activebackground=C["hover"],
+                       activeforeground=C["text"], relief="flat", bd=0,
+                       font=(UI_FONT, 8), cursor="hand2",
+                       disabledforeground="#5a6478", state=tk.DISABLED)
+        hb.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=1)
+        help_btns.append(hb)
+
+    tk.Label(side, text="左键点格子造/升 · 右键拆 · 点床躺/起 · 切队友卡后 🤝 可送金/送电/帮修门",
              font=(UI_FONT, 8), bg=C["panel"], fg="#6f8099",
              wraplength=205, justify="left").pack(anchor="w", padx=12, pady=(4, 0))
 
@@ -4327,7 +4569,7 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
     def on_cv_click(e, right=False):
         if cg.view != my_seat:
             if not right:
-                msg_var.set("这是别人家，只能看；点上面你自己那张卡切回自己房间再操作")
+                msg_var.set("这是别人家，看归看；想帮忙就点右侧 🤝（送金币 / 送闪电 / 帮修门）")
             return
         do_act(f"{'rclick' if right else 'click'}:{int(e.x)}:{int(e.y)}")
 
@@ -4418,6 +4660,19 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
         for b in btn_widgets.values():
             if str(b.cget("state")) != want:
                 b.configure(state=want)
+        # 🤝 帮忙按钮：切到「活着的联机队友家」时可按（看 AI 邻居 / 自己家时禁用）
+        tv = cg.view
+        can_help = can and tv != my_seat
+        if can_help:
+            if tv == 0:
+                can_help = bool(host.get("alive", True))
+            else:
+                tr = rooms[tv - 1] if 0 <= tv - 1 < len(rooms) else None
+                can_help = bool(tr and tr.get("alive") and tr.get("human"))
+        hwant = tk.NORMAL if can_help else tk.DISABLED
+        for hb in help_btns:
+            if str(hb.cget("state")) != hwant:
+                hb.configure(state=hwant)
 
     # ---------- 帧循环 ----------
     DT = 0.033
