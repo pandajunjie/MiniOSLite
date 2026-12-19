@@ -3404,11 +3404,49 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
         link = lh.link
         lab(wrap, "🏠 房间已开，等朋友进来", 14, "#eaffff").pack(anchor="w")
         ips = dorm_lan.local_ips() or ["127.0.0.1"]
-        addr = "    ".join(f"{ip}:{link.port}" for ip in ips[:2])
-        lab(wrap, "把这个地址告诉同一 Wi-Fi 下的朋友：", 9, C["dim"]).pack(
-            anchor="w", pady=(8, 0))
-        tk.Label(wrap, text=addr, font=("Consolas", 15, "bold"), bg="#0b1a2c",
-                 fg="#7cf3ff", padx=10, pady=6).pack(anchor="w", pady=(2, 4))
+        addrs = [f"{ip}:{link.port}" for ip in ips[:2]]
+        lab(wrap, "把这个地址告诉同一 Wi-Fi 下的朋友（地址框里能选中 / Ctrl+C 复制）：", 9,
+            C["dim"]).pack(anchor="w", pady=(8, 0))
+        arow = tk.Frame(wrap, bg=C["panel"])
+        arow.pack(fill=tk.X, pady=(4, 2))
+        addr_var = tk.StringVar(value=addrs[0])        # 第一个通常就是 Wi-Fi 那张网卡
+        ent = tk.Entry(arow, textvariable=addr_var, font=("Consolas", 15, "bold"),
+                       state="readonly", readonlybackground="#0b1a2c", fg="#7cf3ff",
+                       relief="flat", bd=0, width=20)
+        ent.pack(side=tk.LEFT, ipady=6, padx=(0, 6))
+        tip_var = tk.StringVar(value="")
+
+        def copy_addr(text=None):
+            txt = text or addr_var.get()
+            try:
+                dlg.clipboard_clear()
+                dlg.clipboard_append(txt)
+                dlg.update_idletasks()
+                tip_var.set(f"✓ 已复制 {txt}")
+            except Exception as e:
+                tip_var.set(f"复制失败：{e}")
+
+        def pick_addr(a):
+            addr_var.set(a)
+            copy_addr(a)
+
+        def select_all(_e=None):
+            # 点一下地址框就全选，再按 Ctrl+C / 直接拖选只挑端口都行
+            ent.after(1, lambda: (ent.selection_range(0, tk.END), ent.icursor(tk.END)))
+
+        ent.bind("<Button-1>", select_all)
+        ent.bind("<FocusIn>", select_all)
+        btn(arow, "📋 复制地址", copy_addr, "#12405a", 9).pack(side=tk.LEFT, ipady=2)
+        btn(arow, "复制端口", lambda: copy_addr(str(link.port)), "#333a52", 8).pack(
+            side=tk.LEFT, padx=(4, 0), ipady=2)
+        tk.Label(wrap, textvariable=tip_var, font=(UI_FONT, 8), bg=C["panel"],
+                 fg="#7ff0a8").pack(anchor="w")
+        if len(addrs) > 1:
+            erow = tk.Frame(wrap, bg=C["panel"])
+            erow.pack(anchor="w", pady=(0, 2))
+            lab(erow, "连不上？换另一张网卡的地址：", 8, C["dim"]).pack(side=tk.LEFT)
+            for a in addrs[1:]:
+                btn(erow, a, lambda a=a: pick_addr(a), "#1c2740", 8).pack(side=tk.LEFT, padx=(4, 0))
         lab(wrap, f"朋友也可以点「加入别人的房间」，同一局域网里能直接搜到「{lh.host_name}」",
             8, C["dim"]).pack(anchor="w")
         plist = listbox(wrap, 6)
@@ -3446,6 +3484,12 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
             dlg.after(150, poll_lobby)
 
         poll_lobby()
+        try:
+            # 多了复制按钮 / 提示行，高度按内容撑开，别把底部按钮裁掉
+            dlg.update_idletasks()
+            dlg.geometry(f"480x{max(430, dlg.winfo_reqheight() + 4)}")
+        except Exception:
+            pass
 
     def do_start_host():
         lh = state.get("host")
