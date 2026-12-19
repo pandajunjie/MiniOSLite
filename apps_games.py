@@ -262,8 +262,152 @@ class DormGame:
             })
 
     # ==================== 局域网联机（房主侧） ====================
+    def _seat_full(self, room):
+        """这个座位是不是「完整房」（和房主同一套规则：六种设施 + 闪电 + 科研）"""
+        return isinstance(room.get("furn"), dict)
+
+    @staticmethod
+    def seat_bolt_rate(room):
+        """座位房的游戏机每秒产多少闪电（跟房主同一个公式）"""
+        total = 0.0
+        for b in (room.get("furn") or {}).values():
+            if FURN[b["kind"]].get("gen"):
+                total += ARCADE_RATE * (1 + ARCADE_LV_STEP * (b["lv"] - 1))
+        return total
+
+    def _seat_sync(self, room):
+        """完整房改了设施之后，把老字段 guns / mines 同步好，老界面照样能读"""
+        furn = room.get("furn")
+        if not isinstance(furn, dict):
+            return
+        room["guns"] = [b["lv"] for b in furn.values() if b["kind"] == "gun"]
+        room["mines"] = sum(1 for b in furn.values() if FURN[b["kind"]].get("mine"))
+
+    def _seat_to_full(self, room):
+        """把 AI 简配房升级成完整房：原来的炮台/矿场原样保留，再补上闪电和 3 点科研"""
+        if self._seat_full(room):
+            return
+        furn = {}
+        for i, lv in enumerate(room.get("guns", [])[:4]):
+            slot = VIEW_GUN_SLOTS[i]
+            spec = FURN["gun"]
+            furn[slot] = {"kind": "gun", "lv": int(lv), "hp": float(spec["hp"]),
+                          "max": float(spec["hp"]), "cd": 0.0, "slot": slot, "hit": 0.0}
+        for _ in range(int(room.get("mines", 0))):
+            slot = self._seat_free_slot(furn)
+            if slot is None:
+                break
+            spec = FURN["mine"]
+            furn[slot] = {"kind": "mine", "lv": 1, "hp": float(spec["hp"]),
+                          "max": float(spec["hp"]), "cd": 0.0, "slot": slot, "hit": 0.0}
+        room["furn"] = furn
+        room["lightning"] = 0.0
+        room["tech"] = TechTree(3)
+        room["sleeping"] = True
+        room["pick"] = "gun"
+        room["box"] = None                      # 地上的好运盲盒（和房主屋里同规则）
+        room["box_cd"] = self.rng.uniform(BOX_SPAWN_MIN, BOX_SPAWN_MAX)
+        self._seat_sync(room)
+
+    def _seat_to_simple(self, room):
+        """完整房退回 AI 简配房（玩家掉线、AI 接管时）"""
+        furn = room.get("furn")
+        if not isinstance(furn, dict):
+            return
+        room["guns"] = [b["lv"] for b in sorted(furn.values(), key=lambda b: b.get("slot", 0))
+                        if b["kind"] == "gun"]
+        room["mines"] = sum(1 for b in furn.values() if FURN[b["kind"]].get("mine"))
+        for k in ("furn", "tech", "lightning", "pick", "sleeping", "box", "box_cd"):
+            room.pop(k, None)
+
+    def _seat_free_slot(self, furn):
+        """自动摆放：挑离门最近的空格"""
+        empty = [i for i in range(len(SLOTS)) if i not in furn]
+        if not empty:
+            return None
+        empty.sort(key=lambda i: (SLOTS[i][0] - DOOR_X) ** 2 + (SLOTS[i][1] - DOOR_Y) ** 2)
+        return empty[0]
+
+    def _seat_free_spot(self, room, clear=34):
+        """给座位房的好运盲盒找块空地：不压床、不压门、不压设施"""
+        furn = room.get("furn") or {}
+        box = room.get("box")
+        for _ in range(40):
+            x = self.rng.uniform(215, 535)
+            y = self.rng.uniform(70, 380)
+            if math.hypot(x - BED_X, y - BED_Y) < 92:
+                continue
+            if x > DOOR_X - 70 and abs(y - DOOR_Y) < 80:
+                continue
+            if any(math.hypot(x - SLOTS[i][0], y - SLOTS[i][1]) < clear + 8 for i in furn):
+                continue
+            if box and math.hypot(x - box["x"], y - box["y"]) < clear:
+                continue
+            return x, y
+        return None
+
+    def _seat_tick_box(self, room, dt):
+        """座位房的好运盲盒：和房主屋里一样会刷新、会过期"""
+        room["box_cd"] = room.get("box_cd", 20.0) - dt
+        if room["box_cd"] <= 0:
+            if room.get("box") is None:
+                sp = self._seat_free_spot(room)
+                if sp is not None:
+                    room["box"] = {"x": sp[0], "y": sp[1], "life": BOX_LIFE}
+            room["box_cd"] = self.rng.uniform(BOX_SPAWN_MIN, BOX_SPAWN_MAX)
+        if room.get("box") is not None:
+            room["box"]["life"] -= dt
+            if room["box"]["life"] <= 0:
+                room["box"] = None
+
+    def _seat_open_box(self, room, x, y, reach=30):
+        """点开座位房地上的盲盒：奖励表和房主那套一模一样"""
+        box = room.get("box")
+        if box is None or math.hypot(box["x"] - x, box["y"] - y) > reach:
+            return False, ""
+        bx, by = box["x"], box["y"]
+        room["box"] = None
+        roll = self.rng.choices(
+            ["coins", "coins", "lightning", "door", "bed", "repair", "gun"],
+            weights=[26, 22, 14, 12, 12, 7, 7], k=1)[0]
+        if roll == "coins":
+            n = self.rng.randint(150, 420)
+            room["coins"] += n
+            text = f"💰 金币大礼包 +{n}"
+        elif roll == "lightning":
+            n = self.rng.randint(3, 8)
+            room["lightning"] = room.get("lightning", 0.0) + n
+            text = f"⚡ 一袋闪电 +{n}"
+        elif roll == "door" and room["door_lv"] < MAX_DOOR_LV:
+            room["door_lv"] += 1
+            room["door_hp"] = float(self.ai_door_max(room))
+            text = f"🔑 门白嫖一级 → Lv{room['door_lv']}"
+        elif roll == "bed" and room["bed_lv"] < MAX_BED_LV:
+            old = self.ai_bed_max(room)
+            room["bed_lv"] += 1
+            room["bed_hp"] = min(self.ai_bed_max(room),
+                                 room["bed_hp"] + (self.ai_bed_max(room) - old))
+            text = f"🛏 床白嫖一级 → Lv{room['bed_lv']}"
+        elif roll == "repair":
+            room["door_hp"] = float(self.ai_door_max(room))
+            text = "🔧 门被免费修满"
+        else:
+            idx = self._seat_free_slot(room["furn"])
+            if idx is not None:
+                spec = FURN["gun"]
+                room["furn"][idx] = {"kind": "gun", "lv": 2, "hp": float(spec["hp"]),
+                                     "max": float(spec["hp"]), "cd": 0.0, "slot": idx,
+                                     "hit": 0.0}
+                self._seat_sync(room)
+                text = "🔫 白送一台 2 级炮台"
+            else:
+                room["coins"] += 120
+                text = "屋里摆满了，折算 💰+120"
+        room["msg"] = f"好运盲盒：{text}"
+        return True, f"🎁 好运盲盒：{text} @({int(bx)},{int(by)})"
+
     def seat_human(self, seat, name):
-        """让局域网玩家接管第 seat 个邻居房间（1~3），不再跑人机 AI"""
+        """让局域网玩家接管第 seat 个邻居房间（1~3）：升级成和房主同一套的完整房"""
         seat = int(seat)
         if not (1 <= seat <= len(self.ai)):
             return False
@@ -272,10 +416,11 @@ class DormGame:
         room["auto"] = False
         room["name"] = (str(name or "").strip() or f"玩家{seat}")[:8]
         room["msg"] = "联机加入"
+        self._seat_to_full(room)
         return True
 
     def unseat_human(self, seat):
-        """联机玩家掉线：房间还给 AI 托管"""
+        """联机玩家掉线：完整房退回 AI 简配房，交给 AI 托管"""
         seat = int(seat)
         if not (1 <= seat <= len(self.ai)):
             return False
@@ -285,10 +430,207 @@ class DormGame:
         room["human"] = False
         room["auto"] = False
         room["msg"] = "掉线了，AI 接管"
+        self._seat_to_simple(room)
         return True
 
+    # ---------- 完整房（联机座位）的建造 / 升级 / 拆除：和房主同一套价格和公式 ----------
+    def _seat_build(self, room, slot, kind):
+        spec = FURN.get(kind)
+        if spec is None:
+            return False, "没有这种设施"
+        if slot in room["furn"]:
+            return False, "这里已经有东西了"
+        if room["coins"] < spec["cost"]:
+            return False, f"金币不够（{spec['name']}要 {spec['cost']}）"
+        bolt = spec.get("bolt", 0)
+        if bolt and room.get("lightning", 0.0) < bolt:
+            return False, f"闪电不够（{spec['name']}要 ⚡{bolt}，先造游戏机）"
+        room["coins"] -= spec["cost"]
+        if bolt:
+            room["lightning"] -= bolt
+        room["furn"][slot] = {"kind": kind, "lv": 1, "hp": float(spec["hp"]),
+                              "max": float(spec["hp"]), "cd": 0.0, "slot": slot, "hit": 0.0}
+        self._seat_sync(room)
+        room["msg"] = f"放好了{spec['name']}"
+        return True, (f"{BUILD_ICON.get(kind, '')} 放好了{spec['name']}（耗⚡{bolt}）"
+                      if bolt else f"{BUILD_ICON.get(kind, '')} 放好了{spec['name']}")
+
+    def _seat_upgrade(self, room, slot):
+        b = room["furn"].get(slot)
+        if not b:
+            return False, "这里什么都没有"
+        spec = FURN[b["kind"]]
+        if spec.get("mine"):
+            if b["lv"] >= MINE_MAX_LV:
+                return False, f"矿场已经满级（Lv{MINE_MAX_LV}）"
+            bolts = self.mine_up_bolt(b["lv"])
+            if room.get("lightning", 0.0) < bolts:
+                return False, f"闪电不够（要 ⚡{bolts}，矿场只能靠闪电升级）"
+            room["lightning"] -= bolts
+            b["lv"] += 1
+            b["max"] += 25
+            b["hp"] = b["max"]
+            self._seat_sync(room)
+            tier = MINE_TIERS[b["lv"] - 1][0]
+            room["msg"] = f"矿场升级成{tier}"
+            return True, (f"⛏ 矿场升级成{tier}（耗⚡{bolts}）："
+                          f"{self.mine_income(b['lv']):.1f}/秒")
+        cost = int(spec["cost"] * 0.7) * b["lv"]
+        if room["coins"] < cost:
+            return False, f"金币不够（升级{spec['name']}要 {cost}）"
+        room["coins"] -= cost
+        b["lv"] += 1
+        b["max"] += 30
+        b["hp"] = b["max"]
+        self._seat_sync(room)
+        room["msg"] = f"{spec['name']}升到 {b['lv']} 级"
+        return True, f"{BUILD_ICON.get(b['kind'], '')} {spec['name']}升到 Lv{b['lv']}"
+
+    def _seat_remove(self, room, slot):
+        b = room["furn"].pop(slot, None)
+        if not b:
+            return False, "这里什么都没有"
+        spec = FURN[b["kind"]]
+        self._seat_sync(room)
+        if spec.get("mine"):
+            room["lightning"] = room.get("lightning", 0.0) + 1
+            room["msg"] = "拆掉矿场"
+            return True, "⛏ 拆掉矿场，返还 ⚡1"
+        back = spec["cost"] // 2
+        room["coins"] += back
+        room["msg"] = f"拆掉{spec['name']}"
+        return True, f"拆掉{spec['name']}，返还 {back}"
+
+    def _seat_bed(self, room):
+        if room["bed_lv"] >= MAX_BED_LV:
+            return False, f"床已经满级（Lv{MAX_BED_LV}）"
+        cost = self.ai_bed_cost(room)
+        bolts = BED_LV_COST.get(room["bed_lv"], 0)
+        if room["coins"] < cost:
+            return False, f"金币不够（升床要 {cost}）"
+        if bolts and room.get("lightning", 0.0) < bolts:
+            return False, f"闪电不够（要 ⚡{bolts}，去造游戏机）"
+        old = self.ai_bed_max(room)
+        room["coins"] -= cost
+        room["lightning"] = room.get("lightning", 0.0) - bolts
+        room["bed_lv"] += 1
+        room["bed_hp"] = min(self.ai_bed_max(room),
+                             room["bed_hp"] + (self.ai_bed_max(room) - old))
+        room["msg"] = f"床升到 {room['bed_lv']} 级"
+        return True, (f"🛏 床升到 {room['bed_lv']} 级：产金 "
+                      f"{self.ai_income(room):.1f}/秒，耐久 {int(self.ai_bed_max(room))}")
+
+    def _seat_door(self, room):
+        dmax = self.ai_door_max(room)
+        if room["door_hp"] <= 0:
+            if room["coins"] < DOOR_REBUILD_COST:
+                return False, f"金币不够（重建门要 {DOOR_REBUILD_COST}）"
+            room["coins"] -= DOOR_REBUILD_COST
+            room["door_hp"] = float(dmax)
+            room["msg"] = "门重新装上了"
+            return True, f"🔑 门重新装上了（{int(dmax)} 耐久）"
+        if room["door_hp"] < dmax - 0.01:
+            cost = int(DOOR_REPAIR_COST * room["door_lv"])
+            if room["coins"] < cost:
+                return False, f"金币不够（修门要 {cost}）"
+            room["coins"] -= cost
+            room["door_hp"] = min(dmax, room["door_hp"] + dmax * DOOR_REPAIR_RATE)
+            room["msg"] = "在修门"
+            return True, f"🔑 修门 +{int(dmax * DOOR_REPAIR_RATE)} 耐久"
+        if room["door_lv"] >= MAX_DOOR_LV:
+            return False, f"门已经满级（Lv{MAX_DOOR_LV}）"
+        cost = self.ai_door_cost(room)
+        bolts = DOOR_LV_COST.get(room["door_lv"], 0)
+        if room["coins"] < cost:
+            return False, f"金币不够（升门要 {cost}）"
+        if bolts and room.get("lightning", 0.0) < bolts:
+            return False, f"闪电不够（要 ⚡{bolts}，去造游戏机）"
+        room["coins"] -= cost
+        room["lightning"] = room.get("lightning", 0.0) - bolts
+        room["door_lv"] += 1
+        room["door_hp"] = float(self.ai_door_max(room))
+        room["msg"] = f"门升到 Lv{room['door_lv']}"
+        return True, f"🔑 门升到 Lv{room['door_lv']}（{int(room['door_hp'])} 耐久）"
+
+    def _seat_tech(self, room, key):
+        t = room.get("tech")
+        if t is None:
+            return False, "这个房间没有科研"
+        ok, info = t.upgrade(key)
+        if ok:
+            if key == "door" and room["door_hp"] > 0:
+                room["door_hp"] = min(self.ai_door_max(room),
+                                      room["door_hp"] + DOOR_HP * 0.15)
+            room["msg"] = info[:12]
+        return ok, info
+
+    def _seat_auto(self, room):
+        """托管：替开了托管的联机玩家花钱，跟房主一样能造六种设施"""
+        furn = room["furn"]
+        coins = room["coins"]
+        dmax = self.ai_door_max(room)
+        if room["door_hp"] <= 0 and coins >= DOOR_REBUILD_COST:
+            self._seat_door(room)
+            return
+        if 0 < room["door_hp"] < dmax * 0.55:
+            if coins >= int(DOOR_REPAIR_COST * room["door_lv"]):
+                self._seat_door(room)
+                return
+        guns = [b for b in furn.values() if b["kind"] == "gun"]
+        if len(guns) < 2 and coins >= FURN["gun"]["cost"]:
+            slot = self._seat_free_slot(furn)
+            if slot is not None:
+                self._seat_build(room, slot, "gun")
+                return
+        mines = [b for b in furn.values() if FURN[b["kind"]].get("mine")]
+        arcs = [b for b in furn.values() if FURN[b["kind"]].get("gen")]
+        if not arcs and coins >= FURN["game"]["cost"] and len(furn) < 12:
+            slot = self._seat_free_slot(furn)
+            if slot is not None:
+                self._seat_build(room, slot, "game")
+                return
+        if mines or arcs:
+            if len(mines) < 3 and room.get("lightning", 0.0) >= MINE_BOLT_COST:
+                slot = self._seat_free_slot(furn)
+                if slot is not None:
+                    self._seat_build(room, slot, "mine")
+                    return
+            lo_m = [b for b in mines if b["lv"] < MINE_MAX_LV]
+            if lo_m and room.get("lightning", 0.0) >= self.mine_up_bolt(min(b["lv"] for b in lo_m)):
+                self._seat_upgrade(room, min(lo_m, key=lambda b: b["lv"])["slot"])
+                return
+        if guns:
+            lo = min(guns, key=lambda b: b["lv"])
+            if coins >= int(FURN["gun"]["cost"] * 0.7) * lo["lv"]:
+                self._seat_upgrade(room, lo["slot"])
+                return
+        t = room.get("tech")
+        if t is not None and t.points > 0:
+            for key in ("gold", "door", "rate"):
+                c = t.cost(key)
+                if c is not None and t.points >= c:
+                    ok, _info = self._seat_tech(room, key)
+                    if ok:
+                        return
+        if room["bed_lv"] < MAX_BED_LV:
+            cost = self.ai_bed_cost(room)
+            bolts = BED_LV_COST.get(room["bed_lv"], 0)
+            if coins >= cost and room.get("lightning", 0.0) >= bolts:
+                self._seat_bed(room)
+                return
+        if room["door_lv"] < MAX_DOOR_LV and room["door_hp"] >= dmax - 0.01:
+            cost = self.ai_door_cost(room)
+            bolts = DOOR_LV_COST.get(room["door_lv"], 0)
+            if coins >= cost and room.get("lightning", 0.0) >= bolts:
+                self._seat_door(room)
+                return
+        room["msg"] = "托管中"
+
     def room_action(self, seat, act):
-        """联机客人对自己房间的操作（床 / 门 / 炮台 / 矿场 / 托管），房主这边校验并执行"""
+        """联机客人对自己房间的操作：跟房主同一套 —— 六种设施 / 科研 / 床 / 门 / 托管。
+        动作格式：click:x:y（点格子摆或升）· rclick:x:y（拆）· pick:<种类> ·
+        build:<种类> / upg:<种类> / sell:<种类>（自动找位/最低级那个，兼容老按钮）·
+        bed / door / tech:<rate|gold|door> / auto"""
         seat = int(seat)
         if not (1 <= seat <= len(self.ai)):
             return False, "座位不对"
@@ -299,79 +641,77 @@ class DormGame:
             return False, "你的床已经被拆了，正在观战"
         if not room.get("human"):
             return False, "这个房间现在不归你管"
-        if act == "bed":
-            if room["bed_lv"] >= MAX_BED_LV:
-                return False, f"床已经满级（Lv{MAX_BED_LV}）"
-            cost = self.ai_bed_cost(room)
-            if room["coins"] < cost:
-                return False, f"金币不够（升床要 {cost}，现有 {int(room['coins'])}）"
-            room["coins"] -= cost
-            room["bed_lv"] += 1
-            room["bed_hp"] = self.ai_bed_max(room)
-            room["msg"] = f"床升到 Lv{room['bed_lv']}"
-            return True, f"🛏 床升到 Lv{room['bed_lv']}（产金 {self.ai_income(room):.1f}/s）"
-        if act == "door":
-            dmax = self.ai_door_max(room)
-            if room["door_hp"] <= 0:
-                if room["coins"] < DOOR_REBUILD_COST:
-                    return False, f"金币不够（重建门要 {DOOR_REBUILD_COST}）"
-                room["coins"] -= DOOR_REBUILD_COST
-                room["door_hp"] = float(dmax)
-                room["msg"] = "门重新装上了"
-                return True, f"🔑 门重新装上了（{int(dmax)} 耐久）"
-            if room["door_hp"] < dmax:
-                cost = int(DOOR_REPAIR_COST * room["door_lv"])
-                if room["coins"] < cost:
-                    return False, f"金币不够（修门要 {cost}）"
-                room["coins"] -= cost
-                room["door_hp"] = min(dmax, room["door_hp"] + dmax * DOOR_REPAIR_RATE)
-                room["msg"] = "在修门"
-                return True, f"🔑 修门 +{int(dmax * DOOR_REPAIR_RATE)} 耐久"
-            if room["door_lv"] >= MAX_DOOR_LV:
-                return False, f"门已经满级（Lv{MAX_DOOR_LV}）"
-            cost = self.ai_door_cost(room)
-            if room["coins"] < cost:
-                return False, f"金币不够（升门要 {cost}）"
-            room["coins"] -= cost
-            room["door_lv"] += 1
-            room["door_hp"] = float(self.ai_door_max(room))
-            room["msg"] = f"门升到 Lv{room['door_lv']}"
-            return True, f"🔑 门升到 Lv{room['door_lv']}（{int(room['door_hp'])} 耐久）"
-        if act == "gun":
-            if len(room["guns"]) >= AI_MAX_GUNS:
-                return False, f"炮台上限 {AI_MAX_GUNS} 台"
-            cost = FURN["gun"]["cost"]
-            if room["coins"] < cost:
-                return False, f"金币不够（造炮台要 {cost}）"
-            room["coins"] -= cost
-            room["guns"].append(1)
-            room["msg"] = "装了一台炮台"
-            return True, "🔫 装了一台炮台"
-        if act == "gun_up":
-            if not room["guns"]:
-                return False, "还没有炮台，先造一台"
-            i = min(range(len(room["guns"])), key=lambda k: room["guns"][k])
-            cost = int(FURN["gun"]["cost"] * 0.7) * room["guns"][i]
-            if room["coins"] < cost:
-                return False, f"金币不够（升炮台要 {cost}）"
-            room["coins"] -= cost
-            room["guns"][i] += 1
-            room["msg"] = f"炮台升到 Lv{room['guns'][i]}"
-            return True, f"🔫 炮台升到 Lv{room['guns'][i]}"
-        if act == "mine":
-            if room["mines"] >= 3:
-                return False, "矿场上限 3 座"
-            if room["coins"] < MINE_COST:
-                return False, f"金币不够（造矿场要 {MINE_COST}）"
-            room["coins"] -= MINE_COST
-            room["mines"] += 1
-            room["msg"] = "挖了一座矿场"
-            return True, f"⛏ 挖了一座矿场（+{MINE_INCOME * 1.15:.1f}/s）"
+        if not self._seat_full(room):
+            self._seat_to_full(room)
+        furn = room["furn"]
+        act = str(act or "")
         if act == "auto":
             room["auto"] = not room.get("auto", False)
             room["msg"] = "托管中" if room["auto"] else "手动操作"
             return True, ("🤖 AI 托管已开，房主帮你点" if room["auto"]
                           else "🎮 已收回手动操作")
+        if act.startswith("pick:"):
+            k = act.split(":", 1)[1]
+            if k not in FURN:
+                return False, "没有这种设施"
+            room["pick"] = k
+            return True, f"当前要摆：{BUILD_ICON.get(k, '')} {FURN[k]['name']}"
+        if act == "bed":
+            return self._seat_bed(room)
+        if act == "door":
+            return self._seat_door(room)
+        if act.startswith("tech:"):
+            return self._seat_tech(room, act.split(":", 1)[1])
+        if act.startswith("click:") or act.startswith("rclick:"):
+            right = act.startswith("r")
+            try:
+                _op, xs, ys = act.split(":", 2)
+                x, y = float(xs), float(ys)
+            except Exception:
+                return False, "点子的位置不对"
+            idx = self.nearest_slot(x, y)
+            if right:
+                if idx is None or idx not in furn:
+                    return False, "这里没有设施可拆"
+                return self._seat_remove(room, idx)
+            # 先看有没有点到地上的好运盲盒（和房主 on_click 的顺序一致）
+            if room.get("box") is not None:
+                ok_box, info_box = self._seat_open_box(room, x, y)
+                if ok_box:
+                    return True, info_box
+            if idx is not None:
+                if idx in furn:
+                    return self._seat_upgrade(room, idx)
+                return self._seat_build(room, idx, room.get("pick", "gun"))
+            if math.hypot(x - BED_X, y - BED_Y) < 78:
+                room["sleeping"] = not room.get("sleeping", True)
+                room["msg"] = "躺下了" if room["sleeping"] else "起床了"
+                return True, ("😴 躺下了：产金 ×3" if room["sleeping"] else "😴 起床了")
+            return False, "没点到格子上"
+        if act.startswith("build:") or act in ("gun", "mine"):
+            k = act.split(":", 1)[1] if ":" in act else act
+            if k not in FURN:
+                return False, "没有这种设施"
+            idx = self._seat_free_slot(furn)
+            if idx is None:
+                return False, "屋里摆满了"
+            return self._seat_build(room, idx, k)
+        if act.startswith("upg:") or act == "gun_up":
+            k = act.split(":", 1)[1] if ":" in act else "gun"
+            if k not in FURN:
+                return False, "没有这种设施"
+            cand = [b for b in furn.values() if b["kind"] == k]
+            if not cand:
+                return False, f"还没有{FURN[k]['name']}，先造一个"
+            lo = min(cand, key=lambda b: b["lv"])
+            return self._seat_upgrade(room, lo["slot"])
+        if act.startswith("sell:"):
+            k = act.split(":", 1)[1]
+            cand = [b for b in furn.values() if b["kind"] == k]
+            if not cand:
+                return False, "没有可拆的"
+            lo = min(cand, key=lambda b: b["lv"])
+            return self._seat_remove(room, lo["slot"])
         return False, "不认识这个操作"
 
     @property
@@ -443,13 +783,18 @@ class DormGame:
 
     @staticmethod
     def ai_door_max(room):
-        return DOOR_HP * (DOOR_HP_MULT ** (room["door_lv"] - 1))
+        t = room.get("tech")
+        return DOOR_HP * (DOOR_HP_MULT ** (room["door_lv"] - 1)) * (t.door_mul if t is not None else 1.0)
 
     @staticmethod
     def ai_income(room):
-        """人机默认躺着睡，产金比玩家醒着高"""
-        return (BED_INCOME * (1 + BED_INCOME_STEP * (room["bed_lv"] - 1))
-                * AI_SLEEP_MULT)
+        """人机默认躺着睡，产金比玩家醒着高；
+        联机座位（完整房）跟房主同公式：基础 × 躺着 3 倍（可起床）× 科研金币加成"""
+        base = BED_INCOME * (1 + BED_INCOME_STEP * (room["bed_lv"] - 1))
+        t = room.get("tech")
+        if t is not None:
+            return base * (SLEEP_MULT if room.get("sleeping", True) else 1.0) * t.gold_mul
+        return base * AI_SLEEP_MULT
 
     @staticmethod
     def ai_door_cost(room):
@@ -558,12 +903,25 @@ class DormGame:
                 room["fx"] = [e for e in room["fx"] if e["life"] > 0]
             if not room["alive"]:
                 continue
-            room["coins"] += (self.ai_income(room)
-                              + room["mines"] * MINE_INCOME * 1.15) * dt
-            # 人机床也会慢慢修，不然被打一次就永远半血
-            bmax = self.ai_bed_max(room)
-            if room["bed_hp"] < bmax:
-                room["bed_hp"] = min(bmax, room["bed_hp"] + bmax * AI_BED_REGEN * dt)
+            if self._seat_full(room):
+                # 联机座位（完整房）：跟房主同一套经济 —— 床产金 ×3（躺着）· 科研加成 ·
+                # 游戏机产闪电 · 矿场靠闪电产出金币；床不回血（房主也没有）
+                room["coins"] += self.ai_income(room) * dt
+                t = room.get("tech")
+                gmul = t.gold_mul if t is not None else 1.0
+                for b in room["furn"].values():
+                    if FURN[b["kind"]].get("mine"):
+                        room["coins"] += self.mine_income(b["lv"]) * gmul * dt
+                room["lightning"] = (room.get("lightning", 0.0)
+                                     + self.seat_bolt_rate(room) * dt)
+                self._seat_tick_box(room, dt)   # 好运盲盒也照常刷
+            else:
+                room["coins"] += (self.ai_income(room)
+                                  + room["mines"] * MINE_INCOME * 1.15) * dt
+                # 人机床也会慢慢修，不然被打一次就永远半血
+                bmax = self.ai_bed_max(room)
+                if room["bed_hp"] < bmax:
+                    room["bed_hp"] = min(bmax, room["bed_hp"] + bmax * AI_BED_REGEN * dt)
             if room["hit"] > 0:
                 room["hit"] = max(0.0, room["hit"] - dt)
             room["think"] -= dt
@@ -571,7 +929,10 @@ class DormGame:
                 room["think"] = self.rng.uniform(AI_THINK_MIN, AI_THINK_MAX)
                 # 联机玩家接管的房间：除非开了「AI 托管」，不然由玩家自己花钱
                 if not (room.get("human") and not room.get("auto")):
-                    self._ai_act(room)
+                    if self._seat_full(room):
+                        self._seat_auto(room)
+                    else:
+                        self._ai_act(room)
 
     # ==================== 地上的矿石 / 好运盲盒 ====================
     def _free_floor_spot(self, clear=40):
@@ -961,6 +1322,13 @@ class DormGame:
                 else:
                     # 是邻居的炮台打死的：金币记在人家账上，玩家没份
                     self.ai[room - 1]["coins"] += gh["reward"]
+                    t = self.ai[room - 1].get("tech")
+                    if gh["kind"] == "big" and t is not None:
+                        t.add(1)        # 联机座位房：大鬼死在这家，这家的科研 +1（同房主）
+                        self.events.append({"type": "ai_tech", "idx": room - 1, "value": 1})
+                    if self.mode == "lan":
+                        # 联机：鬼死在哪家都算全队守住了这一夜，人人拿守夜奖励
+                        self.night_killed = True
                     self.events.append({"type": "ai_kill", "idx": room - 1,
                                         "kind": gh["kind"]})
             else:
@@ -1017,6 +1385,10 @@ class DormGame:
             elif self.night_killed:
                 self.coins += CLEAR_BONUS + 3 * self.night
                 self.tech.add(1)           # 打死鬼并守过一夜：科研 +1 点
+                for r0 in self.ai:         # 联机座位房：每人同样 +1 点，跟房主平权
+                    t0 = r0.get("tech")
+                    if t0 is not None and r0.get("alive"):
+                        t0.add(1)
                 self.events.append({"type": "tech", "value": 1})
                 self.msg = (f"第 {self.night} 夜的鬼已打死！科研 +1 点，"
                             f"下一波 {int(self.timer)} 秒后")
@@ -1141,6 +1513,52 @@ class DormGame:
         gh["stopx"] = self.ghost_stop(gh["r"])
         gh["stun"] = 0.0
 
+    def _seat_furn_hit(self, room, seat, dt):
+        """联机座位房（完整房）：六种设施按房主的数值打鬼 —— 单体/范围炮台、减速陷阱、电磁塔。
+        鬼在座位房门口是「站定在走廊 stopx、DOOR_Y」的（和画面上看到的一致），按这个位置算距离。"""
+        t = room.get("tech")
+        cd_mul = t.cd_mul if t is not None else 1.0
+        foes = []
+        for g in self.ghosts:
+            if g.get("room", 0) != seat or g.get("hp", 0) <= 0 or g.get("fleeing"):
+                continue
+            foes.append((float(g.get("stopx", GHOST_STOP_X)), float(DOOR_Y), g))
+        for b in room["furn"].values():
+            spec = FURN[b["kind"]]
+            if b.get("hit", 0.0) > 0:
+                b["hit"] = max(0.0, b["hit"] - dt)
+            if spec.get("gen") or spec.get("mine"):
+                continue
+            b["cd"] = max(0.0, b.get("cd", 0.0) - dt)
+            if b["cd"] > 0 or not foes:
+                continue
+            sx, sy = SLOTS[b["slot"]]
+            hit = [f for f in foes if math.hypot(f[0] - sx, f[1] - sy) <= spec["range"]]
+            if not hit:
+                continue
+            dmg = spec["dmg"] * b["lv"]
+            fx_, fy_, nearest = min(hit, key=lambda f: math.hypot(f[0] - sx, f[1] - sy))
+            if b["kind"] == "spike":
+                nearest["hp"] -= dmg
+                nearest["hit"] = 0.12
+            elif b["kind"] == "bolt":
+                nearest["hp"] -= dmg
+                nearest["hit"] = 0.12
+                nearest["stun"] = max(nearest.get("stun", 0.0), spec["stun"])
+            elif b["kind"] == "bomb":
+                # 范围炮台：落点 42 半径内全炸
+                for fx2, fy2, g in foes:
+                    if math.hypot(fx2 - fx_, fy2 - fy_) <= 42.0:
+                        g["hp"] -= dmg
+                        g["hit"] = 0.12
+            else:
+                nearest["hp"] -= dmg
+                nearest["hit"] = 0.12
+            b["cd"] = spec["cd"] * cd_mul
+            room.setdefault("fx", []).append({
+                "x0": sx, "y0": sy, "x1": fx_, "y1": fy_,
+                "life": 0.16, "dur": 0.16, "lv": b["lv"]})
+
     def _update_ghost_vs_ai(self, gh, dt, rage):
         """鬼在邻居家：砸那边的门，人家的炮台也还手"""
         room = self.ai[gh["room"] - 1]
@@ -1157,22 +1575,26 @@ class DormGame:
             gh["stun"] = 0.0
             return
 
-        dps = sum(AI_GUN_DPS * lv * (1 + 0.18 * gun_tier(lv)) for lv in room["guns"])
-        if dps > 0:
-            gh["hp"] -= dps * dt
+        if self._seat_full(room):
+            # 联机玩家的完整房：跟房主一样，设施按冷却一发一发实打实扣血
+            self._seat_furn_hit(room, gh["room"], dt)
+        else:
+            dps = sum(AI_GUN_DPS * lv * (1 + 0.18 * gun_tier(lv)) for lv in room["guns"])
+            if dps > 0:
+                gh["hp"] -= dps * dt
 
-        # 邻居的炮台也打曳光弹：看邻居家时能看见炮口到鬼身上的弹道
-        if room["guns"]:
-            room["fx_cd"] = room.get("fx_cd", 0.0) - dt
-            if room["fx_cd"] <= 0:
-                room["fx_cd"] = 0.22
-                tx = gh.get("stopx", GHOST_STOP_X)
-                ty = DOOR_Y - 14
-                for i, lv in enumerate(room["guns"][:4]):
-                    sx, sy = SLOTS[VIEW_GUN_SLOTS[i]]
-                    room.setdefault("fx", []).append({
-                        "x0": sx, "y0": sy, "x1": tx, "y1": ty,
-                        "life": 0.16, "dur": 0.16, "lv": lv})
+            # 邻居的炮台也打曳光弹：看邻居家时能看见炮口到鬼身上的弹道
+            if room["guns"]:
+                room["fx_cd"] = room.get("fx_cd", 0.0) - dt
+                if room["fx_cd"] <= 0:
+                    room["fx_cd"] = 0.22
+                    tx = gh.get("stopx", GHOST_STOP_X)
+                    ty = DOOR_Y - 14
+                    for i, lv in enumerate(room["guns"][:4]):
+                        sx, sy = SLOTS[VIEW_GUN_SLOTS[i]]
+                        room.setdefault("fx", []).append({
+                            "x0": sx, "y0": sy, "x1": tx, "y1": ty,
+                            "life": 0.16, "dur": 0.16, "lv": lv})
 
         # 门快破了，人机自己也会掏钱修（不再傻等「思考」那一下）；联机玩家自己修，不代劳
         if (not room.get("human") and room["door_hp"] > 0
@@ -1353,8 +1775,22 @@ def dorm_snapshot(game, host_name="房主"):
             "human": bool(r.get("human")), "auto": bool(r.get("auto")),
             "coins": int(r["coins"]),
             "bed_lv": r["bed_lv"], "bed_hp": round(r["bed_hp"], 1),
+            "bed_max": round(game.ai_bed_max(r), 1),
             "door_lv": r["door_lv"], "door_hp": round(r["door_hp"], 1),
+            "door_max": round(game.ai_door_max(r), 1),
+            "income": round(game.ai_income(r), 2),
             "guns": list(r["guns"]), "mines": r["mines"],
+            "lightning": round(r.get("lightning", 0.0), 1),
+            "bolt_rate": round(game.seat_bolt_rate(r), 2),
+            "sleeping": bool(r.get("sleeping", True)),
+            "pick": r.get("pick", "gun"),
+            "furn": [[b["slot"], b["kind"], b["lv"], round(b.get("hp", 0)),
+                      round(b.get("max", 0))]
+                     for b in (r.get("furn") or {}).values()],
+            "tech": ({"points": r["tech"].points, "levels": dict(r["tech"].levels)}
+                     if r.get("tech") is not None else None),
+            "box": ([round(r["box"]["x"]), round(r["box"]["y"])]
+                    if r.get("box") is not None else None),
             "msg": r.get("msg", ""),
         } for r in game.ai],
         "ghosts": [{
@@ -2211,6 +2647,8 @@ def draw_over(cv, game):
 class _RoomView:
     """把邻居房间伪装成 DormGame，直接复用床/门/炮台/鬼的画法"""
 
+    mine_income = staticmethod(DormGame.mine_income)
+
     def __init__(self, game, idx):
         room = game.ai[idx - 1]
         self.room = room
@@ -2219,17 +2657,39 @@ class _RoomView:
         self.sleeping = True
         self.bed_lv = room["bed_lv"]
         self.bed_hp = room["bed_hp"]
-        self.bed_max = DormGame.ai_bed_max(room)
+        self.bed_max = room.get("bed_max") or DormGame.ai_bed_max(room)
         self.door_lv = room["door_lv"]
         self.door_hp = room["door_hp"]
-        self.door_max = DormGame.ai_door_max(room)
+        self.door_max = room.get("door_max") or DormGame.ai_door_max(room)
         self.door_alive = room["door_hp"] > 0
         self.furn = {}
-        for i, lv in enumerate(room["guns"][:4]):
-            self.furn[i] = {"kind": "gun", "lv": lv,
-                            "slot": VIEW_GUN_SLOTS[i],
-                            "hp": FURN["gun"]["hp"], "max": FURN["gun"]["hp"],
-                            "hit": 0.0, "cd": 0.0}
+        furn = room.get("furn")
+        if isinstance(furn, dict):
+            # 房主侧：联机玩家接管的完整房（六种设施，和房主自己的 furn 同一个格式）
+            self.furn = furn
+        elif isinstance(furn, (list, tuple)):
+            # 联机客户端：快照里压成 [[slot, kind, lv, hp, max], ...]
+            for it in furn:
+                try:
+                    slot, kind, lv, hp, mx = it[:5]
+                    self.furn[int(slot)] = {"kind": kind, "lv": int(lv),
+                                            "slot": int(slot), "hp": float(hp),
+                                            "max": float(mx or 1), "hit": 0.0, "cd": 0.0}
+                except Exception:
+                    pass
+        else:
+            for i, lv in enumerate(room["guns"][:4]):
+                self.furn[i] = {"kind": "gun", "lv": lv,
+                                "slot": VIEW_GUN_SLOTS[i],
+                                "hp": FURN["gun"]["hp"], "max": FURN["gun"]["hp"],
+                                "hit": 0.0, "cd": 0.0}
+        bx = room.get("box")
+        if isinstance(bx, dict):
+            self.box = dict(bx)       # 房主侧：完整房里刷的盲盒
+        elif isinstance(bx, (list, tuple)) and len(bx) >= 2:
+            self.box = {"x": float(bx[0]), "y": float(bx[1])}   # 快照里是 [x, y]
+        else:
+            self.box = None
         self.ghosts = []
         for gh in game.ghosts:
             if gh.get("room", 0) != idx:
@@ -2276,6 +2736,7 @@ def draw_ai_room(cv, game, idx):
     draw_bed(cv, view)
     draw_door(cv, view)
     draw_furn(cv, view)
+    draw_pickups(cv, view)
     draw_ghosts(cv, view)
     draw_ai_bullets(cv, game, idx)
     cv.create_text(22, 26, anchor="w", text=f"{room['name']} 的房间",
@@ -2283,6 +2744,8 @@ def draw_ai_room(cv, game, idx):
     cv.create_text(ROOM_W - 26, 26, anchor="e",
                    text=(f"💰{int(room['coins'])} · 床产 "
                          f"{DormGame.ai_income(room):.1f}/s"
+                         + (f" · ⚡{room.get('lightning', 0.0):.1f}"
+                            if room.get("tech") is not None else "")
                          + (f" · ⛏{room['mines']}" if room["mines"] else "")),
                    font=(UI_FONT, 8), fill=C["dim"])
     cv.create_text(ROOM_W // 2, ROOM_H - 14,
@@ -2459,10 +2922,34 @@ class LanClientGame:
             d = dict(r)
             d["color"] = d.get("color") or AI_NAMES[i % len(AI_NAMES)][1]
             d["fx"] = []
+            fr = {}
+            for it in (d.get("furn") or []):
+                try:
+                    slot, kind, lv, hp, mx = it[:5]
+                    fr[int(slot)] = {"slot": int(slot), "kind": kind, "lv": int(lv),
+                                     "hp": float(hp), "max": float(mx or 1),
+                                     "hit": 0.0, "cd": 0.0}
+                except Exception:
+                    pass
+            d["furn_dict"] = fr
             ai.append(d)
         self.ai = ai
         self.phase = snap.get("phase", "prep")
         self.night = snap.get("night", 0)
+
+
+def _furn_line(room):
+    """房间卡上那行设施：完整房显示六种设施的图标+数量，AI 简配房还是「炮台▮▮」"""
+    fl = room.get("furn")
+    if isinstance(fl, (list, tuple)) and fl:
+        cnt = {}
+        for it in fl:
+            cnt[it[1]] = cnt.get(it[1], 0) + 1
+        return " ".join(f"{BUILD_ICON.get(k, '')}{cnt[k]}"
+                        for k in ("gun", "bomb", "spike", "bolt", "game", "mine")
+                        if k in cnt)
+    guns = room.get("guns") or []
+    return "炮台" + ("▮" * len(guns) if guns else "—")
 
 
 def draw_lan_cards(cv, cg, width, my_seat):
@@ -2481,16 +2968,18 @@ def draw_lan_cards(cv, cg, width, my_seat):
         "door_lv": h.get("door_lv", 1), "bed_lv": h.get("bed_lv", 1),
         "door_hp": h.get("door_hp", 0.0), "door_max": max(1.0, h.get("door_max", 1.0)),
         "bed_hp": h.get("bed_hp", 0.0), "bed_max": max(1.0, h.get("bed_max", 1.0)),
-        "guns": "炮台%d" % sum(1 for f in h.get("furn", []) if f[1] == "gun"),
+        "guns": _furn_line(h),
         "msg": "躺着" if h.get("sleeping") else "醒着",
     }]
     for r in cg.ai[:3]:
         cards.append({
             "name": r["name"], "color": r["color"], "alive": bool(r["alive"]),
             "door_lv": r["door_lv"], "bed_lv": r["bed_lv"],
-            "door_hp": r["door_hp"], "door_max": max(1.0, DormGame.ai_door_max(r)),
-            "bed_hp": r["bed_hp"], "bed_max": max(1.0, DormGame.ai_bed_max(r)),
-            "guns": "炮台" + ("▮" * len(r["guns"]) if r["guns"] else "—"),
+            "door_hp": r["door_hp"],
+            "door_max": max(1.0, r.get("door_max") or DormGame.ai_door_max(r)),
+            "bed_hp": r["bed_hp"],
+            "bed_max": max(1.0, r.get("bed_max") or DormGame.ai_bed_max(r)),
+            "guns": _furn_line(r),
             "msg": str(r.get("msg", ""))[:8],
         })
     for i, card in enumerate(cards[:4]):
@@ -2537,16 +3026,20 @@ def _draw_client_room(cv, cg, idx, my_seat):
     draw_bed(cv, view)
     draw_door(cv, view)
     draw_furn(cv, view)
+    draw_pickups(cv, view)
     draw_ghosts(cv, view)
     who = "（你）" if idx == my_seat else ("· 联机玩家" if room.get("human") else "· AI 邻居")
     cv.create_text(22, 26, anchor="w", text=f"{room['name']} 的房间 {who}",
                    font=(UI_FONT, 13, "bold"), fill=room["color"])
     cv.create_text(ROOM_W - 26, 26, anchor="e",
-                   text=(f"💰{int(room['coins'])} · 床产 {DormGame.ai_income(room):.1f}/s"
-                         + (f" · ⛏{room['mines']}" if room["mines"] else "")),
+                   text=(f"💰{int(room['coins'])} · 床产 {room.get('income', 0.0):.1f}/s"
+                         + (f" · ⚡{room.get('lightning', 0.0):.1f}"
+                            if room.get("tech") is not None else "")
+                         + (f" · ⛏{room['mines']}" if room.get("mines") else "")),
                    font=(UI_FONT, 8), fill=C["dim"])
     cv.create_text(ROOM_W // 2, ROOM_H - 14,
-                   text="点上面的卡片切换房间；右边按钮只能动自己的房间",
+                   text=("点上面的卡片切换房间；回自己房间后点格子造/升、右键拆"
+                         if idx == my_seat else "点上面的卡片切换房间；右边按钮只能动自己的房间"),
                    font=(UI_FONT, 8), fill="#9fb0cc")
 
 
@@ -3722,7 +4215,7 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
     foot = tk.Frame(win, bg=C["panel"], height=24)
     foot.pack(fill=tk.X, side=tk.BOTTOM)
     foot.pack_propagate(False)
-    tk.Label(foot, text="点上面卡片切房间看 · 右边按钮只能动自己房间 · 床被拆了只能观战",
+    tk.Label(foot, text="点上面卡片切房间看 · 回自己房间后：点格子造/升 · 右键拆 · 点床躺下/起床 · 和房主同一套设施与数值",
              font=(UI_FONT, 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
 
     body = tk.Frame(win, bg=C["bg"])
@@ -3749,32 +4242,100 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
 
     btn_vars = {}
     btn_widgets = {}
+    kind_btns = {}
+    ui["kind"] = "gun"
 
     def do_act(name):
         link.send({"op": "act", "act": name})
 
-    for key, bg in (("bed", C["card"]), ("door", C["card"]), ("gun", C["card"]),
-                    ("gun_up", C["card"]), ("mine", C["card"]), ("auto", "#3a2440")):
+    def do_pick(k):
+        ui["kind"] = k
+        do_act(f"pick:{k}")
+        _spec = FURN[k]
+        _bolt = _spec.get("bolt", 0)
+        msg_var.set(f"当前要摆：{BUILD_ICON[k]} {_spec['name']}"
+                    + (f"（耗⚡{_bolt}）" if _bolt else f"（{_spec['cost']} 金）")
+                    + " —— 点屋里空格子摆放")
+
+    # 和房主同一套建造面板：六种设施都能造（点格子摆放 / 点已有设施升级 / 右键拆）
+    # 侧栏窄，六种排成 2 列 × 3 行
+    pal = tk.Frame(side, bg=C["panel"])
+    pal.pack(fill=tk.X, padx=12, pady=(0, 1))
+    pal.columnconfigure(0, weight=1)
+    pal.columnconfigure(1, weight=1)
+    for i, k in enumerate(("gun", "bomb", "spike", "bolt", "game", "mine")):
+        _spec = FURN[k]
+        _bolt = _spec.get("bolt", 0)
+        _txt = (f"{BUILD_ICON[k]} {_spec['name']} "
+                + (f"{_spec['cost']}" if _spec["cost"] else "")
+                + (f" ⚡{_bolt}" if _bolt else "")).strip()
+        kb = tk.Button(pal, text=_txt, command=lambda kk=k: do_pick(kk),
+                       bg=C["card"], fg=C["text"], activebackground=C["hover"],
+                       activeforeground=C["text"], relief="flat", bd=0,
+                       font=(UI_FONT, 8), cursor="hand2",
+                       padx=4, pady=2, disabledforeground="#5a6478")
+        kb.grid(row=i // 2, column=i % 2, sticky="ew",
+                padx=(0, 1) if i % 2 == 0 else (1, 0), pady=1)
+        kind_btns[k] = kb
+        btn_widgets["kind:" + k] = kb
+
+    for key in ("door", "bed"):
         v = tk.StringVar(value=" ")
         btn_vars[key] = v
         b = tk.Button(side, textvariable=v, command=lambda kk=key: do_act(kk),
-                      bg=bg, fg=C["text"], activebackground=C["hover"],
+                      bg=C["card"], fg=C["text"], activebackground=C["hover"],
                       activeforeground=C["text"], relief="flat", bd=0,
                       font=(UI_FONT, 10), cursor="hand2", anchor="w",
-                      padx=10, pady=3, disabledforeground="#5a6478")
+                      padx=10, pady=2, disabledforeground="#5a6478")
         b.pack(fill=tk.X, padx=12, pady=1)
         btn_widgets[key] = b
 
-    tk.Label(side, text="操作发给房主执行，最多延迟约 0.1 秒", font=(UI_FONT, 8),
-             bg=C["panel"], fg="#6f8099").pack(anchor="w", padx=12, pady=(8, 0))
+    # 科研：三个小按钮一行（和房主同一棵科技树、同样的点数规则）
+    trow = tk.Frame(side, bg=C["panel"])
+    trow.pack(fill=tk.X, padx=12, pady=(3, 0))
+    tech_vars = {}
+    for key in ("rate", "gold", "door"):
+        tv = tk.StringVar(value=" ")
+        tech_vars[key] = tv
+        tb = tk.Button(trow, textvariable=tv, command=lambda kk=key: do_act(f"tech:{kk}"),
+                       bg="#123a4a", fg=C["text"], activebackground=C["hover"],
+                       activeforeground=C["text"], relief="flat", bd=0,
+                       font=(UI_FONT, 8), cursor="hand2",
+                       disabledforeground="#5a6478")
+        tb.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=1)
+        btn_widgets["tech:" + key] = tb
+
+    v = tk.StringVar(value="🤖 AI 托管：关")
+    btn_vars["auto"] = v
+    b = tk.Button(side, textvariable=v, command=lambda: do_act("auto"),
+                  bg="#3a2440", fg=C["text"], activebackground=C["hover"],
+                  activeforeground=C["text"], relief="flat", bd=0,
+                  font=(UI_FONT, 10), cursor="hand2", anchor="w",
+                  padx=10, pady=2, disabledforeground="#5a6478")
+    b.pack(fill=tk.X, padx=12, pady=(3, 1))
+    btn_widgets["auto"] = b
+
+    tk.Label(side, text="左键点格子造/升 · 右键拆 · 点床可躺下/起床 · 操作发给房主执行",
+             font=(UI_FONT, 8), bg=C["panel"], fg="#6f8099",
+             wraplength=205, justify="left").pack(anchor="w", padx=12, pady=(4, 0))
 
     # ---------- 交互 ----------
     def on_card_click(e):
         w = max(1, ncv.winfo_width())
         cg.view = min(3, int(e.x / (w / 4.0)))
 
+    def on_cv_click(e, right=False):
+        if cg.view != my_seat:
+            if not right:
+                msg_var.set("这是别人家，只能看；点上面你自己那张卡切回自己房间再操作")
+            return
+        do_act(f"{'rclick' if right else 'click'}:{int(e.x)}:{int(e.y)}")
+
     ncv.bind("<Button-1>", on_card_click)
     ncv.configure(cursor="hand2")
+    cv.bind("<Button-1>", lambda e: on_cv_click(e))
+    cv.bind("<Button-3>", lambda e: on_cv_click(e, True))
+    cv.configure(cursor="hand2")
 
     # ---------- 状态刷新 ----------
     def refresh():
@@ -3782,7 +4343,8 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
         if not snap:
             return
         rooms = snap.get("rooms") or []
-        own = rooms[my_seat - 1] if 0 <= my_seat - 1 < len(rooms) else None
+        own_idx = my_seat - 1
+        own = rooms[own_idx] if 0 <= own_idx < len(rooms) else None
         if own is None:
             return
         host = snap.get("host", {})
@@ -3794,48 +4356,62 @@ def open_dorm_client(main_app, link, host_name, my_seat, my_name):
             phase_txt = "鬼来了"
         else:
             phase_txt = "已结束"
+        tech = own.get("tech") or {"points": 0, "levels": {}}
+        tl = tech.get("levels") or {}
+        fac = cg.ai[own_idx].get("furn_dict") or {}
+        cnt = {}
+        for b in fac.values():
+            cnt.setdefault(b["kind"], []).append(b["lv"])
+        parts = []
+        for k in ("gun", "bomb", "spike", "bolt", "game", "mine"):
+            lvs = cnt.get(k) or []
+            if not lvs:
+                continue
+            lo_, hi_ = min(lvs), max(lvs)
+            parts.append(f"{BUILD_ICON[k]}{len(lvs)}"
+                         + (f"(Lv{lo_})" if lo_ == hi_ else f"(Lv{lo_}-{hi_})"))
+        fac_txt = " ".join(parts) if parts else "还没摆设施"
         hud.set(f"第{snap.get('night', 0)}夜 {phase_txt} · 存活{alive_n}/4 · "
-                f"金{own['coins']} · 床Lv{own['bed_lv']} · 门Lv{own['door_lv']}")
-        guns = own.get("guns") or []
-        gun_txt = " ".join(f"Lv{g}" for g in guns) if guns else "—"
-        me_var.set(f"你：{my_name}（{my_seat} 号房）\n"
-                   f"金币 {own['coins']} · 产金 {DormGame.ai_income(own):.1f}/s\n"
-                   f"床 Lv{own['bed_lv']}  {int(own['bed_hp'])}/{int(DormGame.ai_bed_max(own))}\n"
-                   f"门 Lv{own['door_lv']}  {int(own['door_hp'])}/{int(DormGame.ai_door_max(own))}\n"
-                   f"炮台 {gun_txt} · 矿场 {own.get('mines', 0)}/3")
+                f"金{own['coins']} · 电{own.get('lightning', 0.0):.0f} · "
+                f"床Lv{own['bed_lv']} · 门Lv{own['door_lv']}")
+        me_var.set(f"你：{my_name}（{my_seat} 号房）{'😴' if own.get('sleeping', True) else '🏃'}\n"
+                   f"💰{own['coins']} · 产金 {own.get('income', 0):.1f}/s · "
+                   f"⚡{own.get('lightning', 0):.1f}(+{own.get('bolt_rate', 0):.2f}/s)\n"
+                   f"🛏 Lv{own['bed_lv']} {int(own['bed_hp'])}/{int(own.get('bed_max', 1))} · "
+                   f"🔑 Lv{own['door_lv']} {int(own['door_hp'])}/{int(own.get('door_max', 1))}\n"
+                   f"设施：{fac_txt} · 科技点 {tech.get('points', 0)}")
 
         lv = own["bed_lv"]
         if lv >= MAX_BED_LV:
             btn_vars["bed"].set(f"🛏 床已满级 Lv{MAX_BED_LV}")
         else:
+            bb = BED_LV_COST.get(lv, 0)
             btn_vars["bed"].set(f"🛏 升床 →Lv{lv + 1}  "
-                                f"{int(BED_UP_COST * BED_UP_COST_MULT ** (lv - 1))}")
+                                f"{int(BED_UP_COST * BED_UP_COST_MULT ** (lv - 1))}"
+                                + (f" +⚡{bb}" if bb else ""))
         dlv = own["door_lv"]
-        dm = DormGame.ai_door_max(own)
+        dm = own.get("door_max") or DormGame.ai_door_max(own)
         if own["door_hp"] <= 0:
             btn_vars["door"].set(f"🔑 重建门  {DOOR_REBUILD_COST}")
         elif own["door_hp"] < dm - 0.5:
-            btn_vars["door"].set(f"🔑 修门  {int(DOOR_REPAIR_COST * dlv)}")
+            btn_vars["door"].set(f"🔑 修门 +32%  {int(DOOR_REPAIR_COST * dlv)}")
         elif dlv >= MAX_DOOR_LV:
             btn_vars["door"].set(f"🔑 门已满级 Lv{MAX_DOOR_LV}")
         else:
+            db = DOOR_LV_COST.get(dlv, 0)
             btn_vars["door"].set(f"🔑 升门 →Lv{dlv + 1}  "
-                                 f"{int(DOOR_UP_COST * DOOR_UP_COST_MULT ** (dlv - 1))}")
-        if len(guns) >= AI_MAX_GUNS:
-            btn_vars["gun"].set(f"🔫 炮台已满 {AI_MAX_GUNS} 台")
-        else:
-            btn_vars["gun"].set(f"🔫 造炮台  {FURN['gun']['cost']}")
-        if not guns:
-            btn_vars["gun_up"].set("⬆ 升炮台（先造一台）")
-        else:
-            lo = min(guns)
-            btn_vars["gun_up"].set(f"⬆ 升炮台 →Lv{lo + 1}  "
-                                   f"{int(FURN['gun']['cost'] * 0.7) * lo}")
-        if own.get("mines", 0) >= 3:
-            btn_vars["mine"].set("⛏ 矿场已满 3 座")
-        else:
-            btn_vars["mine"].set(f"⛏ 造矿场  {MINE_COST}")
+                                 f"{int(DOOR_UP_COST * DOOR_UP_COST_MULT ** (dlv - 1))}"
+                                 + (f" +⚡{db}" if db else ""))
+        tech_vars["rate"].set(f"攻速+{int(round(10 * tl.get('rate', 0)))}%")
+        tech_vars["gold"].set(f"金币+{int(round(12 * tl.get('gold', 0)))}%")
+        tech_vars["door"].set(f"门血+{int(round(15 * tl.get('door', 0)))}%")
         btn_vars["auto"].set("🤖 AI 托管：" + ("开" if own.get("auto") else "关"))
+
+        # 当前选中的建造种类高亮
+        for k, kb in kind_btns.items():
+            want_bg = "#1e4d8c" if k == ui.get("kind") else C["card"]
+            if str(kb.cget("bg")) != want_bg:
+                kb.configure(bg=want_bg)
 
         can = bool(own.get("alive")) and ph != "over"
         want = tk.NORMAL if can else tk.DISABLED
