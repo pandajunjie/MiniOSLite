@@ -73,7 +73,7 @@ apps_core.py      基础应用：记事本/计算器/任务管理器/文件管�
 apps_games.py     游戏：猛鬼宿舍、植物大战僵尸
 apps_nightwatch.py 《守夜人协议》规则怪谈 / 解谜
 apps_outsider.py  《门外人》山村敲门怪谈 / 心理恐怖
-apps_stalker.py   《凝视者》夜班疗养院 / 潜行恐怖（实时）
+apps_stalker.py   《凝视者》望山村 / 2.5D 斜 45° 潜行恐怖（实时）
 app_store.py      应用商店 + 货架应用
 apps_webview.py   网页浏览器（WebView2，独立子进程，商店里可下载）
 icons_data.py     图标数据（Base64 PNG）
@@ -96,7 +96,7 @@ archive/          历史归档：versions/ 版本快照、merged_*/ 已合并的
 
 ## 版本
 
-当前 **v3.4**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
+当前 **v3.5**。历史快照在 `archive/versions/`，可以用 `tools/recover.py` 回滚。
 
 更新走 `update.json` + GitHub raw 直链，不需要 token；只有在下载失败时才会退回本地缓存并提示。
 

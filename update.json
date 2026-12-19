@@ -1,11 +1,13 @@
 {
-  "version": "3.4",
+  "version": "3.5",
   "notes": [
-    "更新到 v3.4"
+    "《凝视者》2.5D 斜 45° 俯视版：望山村 / 望石 / 母体 / 四结局",
+    "新机制：闭眼、凝视冷却、熬药限时、抛物线投掷、望人学躲药水",
+    "修复凝视者启动报错，夜景调亮"
   ],
   "files": {
     "main_os.py": {
-      "sha256": "3d68c96f8ec37d88bb33c9f4102bb82c35371e78e1f17c7b2a94f6601b5829c3",
+      "sha256": "9016d04b61d5ad0e82d4a3d05257e76ba3583f75a2b90ab8ebfc5fe56f696b9e",
       "size": 222285
     },
     "apps_core.py": {
@@ -53,16 +55,16 @@
       "size": 52326
     },
     "apps_stalker.py": {
-      "sha256": "6d3c28110eb08086f1b1332d01eb3962160e7411c845cfcaf5fc36fbe2108c15",
-      "size": 42935
+      "sha256": "1f15fce622b892a288223f190bf85356617b995ef5e1cdeb0be1f9593bb7364d",
+      "size": 79010
     },
     "updater.py": {
       "sha256": "8822a2fe7b824d33593a2ad5b93ffcb5ac61427d936777616d1aedc16207e55c",
       "size": 48135
     },
     "CHANGELOG.md": {
-      "sha256": "01d060bcb134d56c293119303c28d40643a29118d759db3ec10021d12f44dcb1",
-      "size": 10540
+      "sha256": "f982063fa86b35b6093aed45ba511ff6502f25af5e6eeef80f461fd46e70efbc",
+      "size": 12003
     }
   }
 }
