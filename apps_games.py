@@ -3526,11 +3526,6 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
             C["dim"]).pack(side=tk.LEFT)
         tk.Label(wrap, textvariable=st, font=(UI_FONT, 8), bg=C["panel"], fg="#9fb0cc",
                  anchor="w", justify="left", wraplength=440).pack(anchor="w", pady=(8, 0))
-        row2 = tk.Frame(wrap, bg=C["panel"])
-        row2.pack(fill=tk.X, pady=(8, 0))
-        btn(row2, "🔍 重新搜索", do_search, C["card"], 9).pack(side=tk.LEFT)
-        btn(row2, "🔗 连接", do_connect, "#1b6b46", 10).pack(side=tk.LEFT, padx=(6, 0))
-        btn(row2, "← 返回", show_home, "#333a52", 9).pack(side=tk.RIGHT)
 
         def fill_found(found):
             state["found"] = found
@@ -3632,6 +3627,14 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
                 enter_client_lobby(link, reply)
 
             wait()
+
+        # 按钮要等 do_search / do_connect 都定义完再建（之前写在前头，点「加入别人的房间」
+        # 直接 UnboundLocalError，列表空着、也没有「连接」按钮）
+        row2 = tk.Frame(wrap, bg=C["panel"])
+        row2.pack(fill=tk.X, pady=(8, 0))
+        btn(row2, "🔍 重新搜索", do_search, C["card"], 9).pack(side=tk.LEFT)
+        btn(row2, "🔗 连接", do_connect, "#1b6b46", 10).pack(side=tk.LEFT, padx=(6, 0))
+        btn(row2, "← 返回", show_home, "#333a52", 9).pack(side=tk.RIGHT)
 
         do_search()
 

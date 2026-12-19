@@ -316,7 +316,7 @@ class HostLink:
             if not data.startswith(MAGIC.encode("utf-8")):
                 continue
             info = {"magic": MAGIC, "port": self.port, "host": self.host_name,
-                    "players": self.seat_count}
+                    "players": int(self.seat_count) + 1}   # 客人 + 房主自己
             try:
                 u.sendto(json.dumps(info, ensure_ascii=False).encode("utf-8"), addr)
             except OSError:
