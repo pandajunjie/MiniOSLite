@@ -3503,7 +3503,28 @@ def run(app):
         self.power_btn.bind("<Enter>", lambda e: self.power_btn.config(bg=Theme.BG_HOVER))
         self.power_btn.bind("<Leave>", lambda e: self.power_btn.config(bg=Theme.START_BG))
 
+        # 底栏别写死 45：「界面字体」调大后按钮会变高，写死就会被裁成一条缝，
+        # 看起来像「电源」按钮被挤没了。按按钮真实请求高度撑开。
+        try:
+            bottom_frame.update_idletasks()
+            need_bh = self.power_btn.winfo_reqheight() + 12
+            if need_bh > 45:
+                bottom_frame.configure(height=need_bh)
+        except Exception:
+            pass
+
         self.start_menu_open = False
+
+        # 开始菜单的固定高度是 500 * 缩放；字体放大后内容（用户条 / 搜索框 / 列表 / 底栏）
+        # 一超，最后 pack 的底栏和「电源」就会被挤扁。这里把窗口高度撑到装得下全部内容。
+        try:
+            self.start_menu.geometry("")       # 先撤掉写死的尺寸，问真实的请求高度
+            self.start_menu.update_idletasks()
+            need_h = self.start_menu.winfo_reqheight()
+            if need_h > int(500 * _z):
+                self.start_menu.geometry(f"{int(320 * _z)}x{need_h}")
+        except Exception:
+            pass
 
     def _populate_menu(self, apps):
         self.menu_tree.delete(*self.menu_tree.get_children())
@@ -3686,8 +3707,16 @@ def run(app):
             btn_x = self.root.winfo_x() + 10
             btn_y = self.root.winfo_y() + self.root.winfo_height() - 60
 
-        menu_w, menu_h = int(320 * self.zoom()), int(500 * self.zoom())
+        menu_w = int(320 * self.zoom())
+        # 高度按内容来：字体调大后固定 500 装不下，底下「电源」那一行会被挤没
+        try:
+            self.start_menu.update_idletasks()
+            need_h = self.start_menu.winfo_reqheight()
+        except Exception:
+            need_h = 0
+        menu_h = max(int(500 * self.zoom()), need_h)
         screen_h = self.root.winfo_screenheight()
+        menu_h = min(menu_h, max(320, screen_h - 80))
         x, y = btn_x, btn_y - menu_h - 5
         if y < 0: y = 5
         if y + menu_h > screen_h: y = screen_h - menu_h - 10
