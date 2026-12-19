@@ -5,3 +5,7 @@ __pycache__/
 *.py[cod]
 # 本地凭据
 github_token.txt
+
+# 本地备份 / 更新缓存（自动备份的原版 zip、更新器备份，不推仓库）
+archive/
+updates/

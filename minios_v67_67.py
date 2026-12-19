@@ -4,18 +4,143 @@
 独立单文件整活小程序，和 D:\\MiniOS 里的正经 v3.7 没有任何关系（一行主程序代码都没 import）。
 直接运行：  python minios_v67_67.py
 
+因为 v67.67 不是正式版：每次启动前都会「自动把原版程序全部备份」成一个 zip，
+放在原版程序目录的  archive/backups/official_pre_v67_67_<时间>.zip（最多留最近 5 份，
+原版文件没变就沿用上次那份，不会重复堆包）。整活版自己不会写坏原版任何文件。
+
 声明：本版本中所有「系统更新 / 关机 / 蓝屏 / 恢复出厂设置」均为整活演出，
       全部是假的、假的、假的，不会动你电脑上的任何东西。
 """
 
+import datetime
+import hashlib
+import json
 import math
+import os
 import random
 import time
 import tkinter as tk
+import zipfile
 
 VERSION = "67.67"
 APP_TITLE = "MiniOS Lite v67.67"
 TAGLINE = "完全重写 · 纯属整活版"
+
+# ==================== 原版程序自动备份 ====================
+# 备份放在原版目录的 archive/backups/ 下（archive 本来就是这个项目的本地备份区）
+BACKUP_PREFIX = "official_pre_v67_67_"
+BACKUP_KEEP = 5                 # 最多保留最近几份
+BACKUP_SKIP_TOPS = {"archive", "updates", "__pycache__", ".idea", ".git",
+                    "backups", ".venv", "venv"}
+BACKUP_SKIP_FILES = {"minios_v67_67.py"}   # 整活版自己不算「原版程序」，不进备份
+
+
+def _original_program_files(base):
+    """收集原版 MiniOS 的全部文件：根目录文件 + apps/ tools/ data/ screenshots/ mini_system_disk/ 等"""
+    out = []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for name in names:
+        p = os.path.join(base, name)
+        if os.path.isfile(p):
+            if name in BACKUP_SKIP_FILES or name.endswith((".pyc", ".pyo")):
+                continue
+            out.append(name)
+        elif os.path.isdir(p):
+            if name in BACKUP_SKIP_TOPS:
+                continue
+            for root, dirs, files in os.walk(p):
+                dirs[:] = sorted(d for d in dirs
+                                 if d not in ("__pycache__", ".idea", ".git"))
+                for fn in sorted(files):
+                    if fn.endswith((".pyc", ".pyo")):
+                        continue
+                    out.append(os.path.relpath(os.path.join(root, fn), base))
+    return out
+
+
+def _backup_fingerprint(base, files):
+    """给原版程序算个指纹：文件没变就不重复备份"""
+    h = hashlib.sha256()
+    for rel in files:
+        p = os.path.join(base, rel)
+        h.update(rel.encode("utf-8", "replace"))
+        h.update(b"\0")
+        try:
+            h.update(str(os.path.getsize(p)).encode())
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(hashlib.sha256(chunk).digest())
+        except OSError:
+            h.update(b"?")
+    return h.hexdigest()
+
+
+def auto_backup_original(base=None):
+    """自动把原版 MiniOS 程序完整备份成一个 zip。
+
+    返回 {"ok": bool, "created": bool, "path": str, "files": int, "note": str}
+    - 原版程序旁边没有 main_os.py（比如整活版被单独拷走）→ ok=False，跳过备份
+    - 原版文件没变化 → 沿用上次那份备份，created=False（不重复生成）
+    """
+    base = os.path.abspath(base or os.path.dirname(os.path.abspath(__file__)))
+    main_py = os.path.join(base, "main_os.py")
+    if not os.path.isfile(main_py):
+        return {"ok": False, "created": False, "path": "", "files": 0,
+                "note": "旁边没有原版 main_os.py，跳过备份"}
+    files = _original_program_files(base)
+    fp = _backup_fingerprint(base, files)
+    bdir = os.path.join(base, "archive", "backups")
+    try:
+        os.makedirs(bdir, exist_ok=True)
+    except OSError as e:
+        return {"ok": False, "created": False, "path": "", "files": len(files),
+                "note": f"建备份目录失败：{e}"}
+    olds = sorted(f for f in os.listdir(bdir)
+                  if f.startswith(BACKUP_PREFIX) and f.endswith(".zip"))
+    # 原版没变：沿用最近那份
+    if olds:
+        last = os.path.join(bdir, olds[-1])
+        try:
+            with zipfile.ZipFile(last) as z:
+                info = json.loads(z.read("_backup_info.json").decode("utf-8"))
+            if info.get("fingerprint") == fp:
+                return {"ok": True, "created": False, "path": last,
+                        "files": len(files), "note": "原版程序没变，沿用上次备份"}
+        except Exception:
+            pass
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    zpath = os.path.join(bdir, BACKUP_PREFIX + stamp + ".zip")
+    info = {
+        "what": "MiniOS Lite 原版（正式版）完整备份",
+        "why": "运行 v67.67 整活版前自动备份（整活版不是正式版）",
+        "created": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "base": base,
+        "count": len(files),
+        "files": files,
+        "fingerprint": fp,
+    }
+    try:
+        with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            for rel in files:
+                z.write(os.path.join(base, rel), rel)
+            z.writestr("_backup_info.json",
+                       json.dumps(info, ensure_ascii=False, indent=2))
+    except Exception as e:
+        return {"ok": False, "created": False, "path": "", "files": len(files),
+                "note": f"写备份包失败：{e}"}
+    # 只留最近 BACKUP_KEEP 份
+    olds = sorted(f for f in os.listdir(bdir)
+                  if f.startswith(BACKUP_PREFIX) and f.endswith(".zip"))
+    for name in olds[:-BACKUP_KEEP]:
+        try:
+            os.remove(os.path.join(bdir, name))
+        except OSError:
+            pass
+    return {"ok": True, "created": True, "path": zpath, "files": len(files),
+            "note": f"已自动备份原版程序 {len(files)} 个文件"}
 
 # 土味赛博 Win98 配色
 C_BG = "#14002e"
@@ -107,6 +232,7 @@ class JokeOS:
     def __init__(self, root, boot=True):
         self.root = root
         self.boot = boot
+        self.backup_info = None      # main() 里自动备份原版的结果，启动画面会显示
         self.wins = {}
         self.rain = []
         self.abstract = False
@@ -298,6 +424,13 @@ class JokeOS:
                        font=(UI_FONT, 150, "bold"))
         cv.create_text(rw // 2, 26, text="MiniOS BIOS v67.67 · 整活科技（点一下跳过）",
                        fill="#c8ffc8", font=F(10, True))
+        lines = list(BOOT_LINES)
+        bk = self.backup_info or {}
+        if bk.get("ok"):
+            _tag = "已自动备份" if bk.get("created") else "沿用上次备份"
+            lines.insert(2, f"自动备份原版程序：{bk.get('files', 0)} 个文件 ...... OK（{_tag}）")
+        elif bk:
+            lines.insert(2, f"自动备份原版程序 ...... 跳过（{bk.get('note', '原因不明')}）")
         st = {"i": 0, "done": False}
 
         def close(e=None):
@@ -306,6 +439,17 @@ class JokeOS:
             st["done"] = True
             try:
                 w.destroy()
+            except tk.TclError:
+                pass
+            # 启动画面收起后，角落再提醒一句「原版已经备份好了」
+            bk2 = self.backup_info or {}
+            try:
+                if bk2.get("ok") and bk2.get("created"):
+                    self.toast(f"🛡 已自动备份原版程序（{bk2.get('files', 0)} 个文件）"
+                               f"→ archive/backups/{os.path.basename(bk2.get('path', ''))}", 4.5)
+                elif bk2.get("ok"):
+                    self.toast(f"🛡 原版程序没变，沿用上次备份："
+                               f"{os.path.basename(bk2.get('path', ''))}", 3.5)
             except tk.TclError:
                 pass
 
@@ -317,13 +461,13 @@ class JokeOS:
                     return
             except tk.TclError:
                 return
-            if st["i"] >= len(BOOT_LINES):
+            if st["i"] >= len(lines):
                 cv.create_text(rw // 2, rh - 66,
                                text="✅ 启动完成，即将进入桌面…（其实已经进了）",
                                fill=C_NEON, font=(MONO_FONT, 12, "bold"))
                 w.after(800, close)
                 return
-            cv.create_text(40, 64 + st["i"] * 34, anchor="w", text=BOOT_LINES[st["i"]],
+            cv.create_text(40, 64 + st["i"] * 34, anchor="w", text=lines[st["i"]],
                            fill="#7CFC00", font=(MONO_FONT, 12))
             st["i"] += 1
             w.after(230, step)
@@ -1128,6 +1272,8 @@ class JokeOS:
                  font=F(12, True)).pack(pady=(0, 8))
         info = ("这是一个和正经 MiniOS 毫无关系的单文件整活版：\n"
                 "• 没 import 主程序的任何一行，完全独立\n"
+                "• 不是正式版：每次启动前自动把原版程序全部文件备份成 zip\n"
+                "  （放 archive/backups/official_pre_v67_67_*.zip，最多留 5 份）\n"
                 "• 所有「更新 / 关机 / 蓝屏 / 恢复出厂」都是演出，不会动你电脑\n"
                 "• 作者：🐼 panda（整活时精神状态良好）\n"
                 "• 构建时间：昨天，或者前天，记不清了\n"
@@ -1163,12 +1309,24 @@ class JokeOS:
 
 
 def main():
+    # 第 0 步（自动）：整活版不是正式版 —— 启动前先把原版 MiniOS 全部文件备份成一个 zip
+    bk = auto_backup_original()
+    try:
+        if bk.get("ok"):
+            print(("[备份] 已自动备份原版程序：%s（%d 个文件）"
+                   if bk.get("created") else "[备份] 原版程序没变，沿用上次备份：%s（%d 个文件）")
+                  % (bk.get("path"), bk.get("files", 0)))
+        else:
+            print("[备份] 没备份原版程序：", bk.get("note"))
+    except Exception:
+        pass
     root = tk.Tk()
     root.title(f"{APP_TITLE} · {TAGLINE}")
     root.geometry("980x640")
     root.minsize(860, 560)
     root.configure(bg=C_BG)
     app = JokeOS(root)
+    app.backup_info = bk
     app.start()
     root.mainloop()
 
