@@ -84,10 +84,13 @@ ENDING_TEXT = {
     ),
     "stay": (
         "守门人",
-        "你没有走。你把门闩重新插好，坐在门后等天亮。\n\n"
-        "第二天，村里又多了一户“换了人”的人家。\n\n"
-        "第三天的夜里，有人在门外敲了三下。你没有问是谁，只是把耳朵贴了上去。",
+        "你没有走。你把门闩重新插紧，背靠着门坐下，把顶门的木棍横在膝上。\n\n"
+        "敲门声一直响到天快亮，然后忽然静了。你站起来——墙上的钟停在 05:58，窗外还是夜，雨还在下。\n\n"
+        "从那天起，你成了老宅的守门人：白天睡在门后，天一黑就插好门闩。开过门的人第二天会换一张脸；守在门后的人不会。\n\n"
+        "后来村里再办丧事，都会留一个人在老宅守夜。他们只说：别开门，坐到天亮。\n"
+        "没人提过——天亮以后，守门的人去了哪里。",
         "#f0b35a",
+        "门外的雨没有停。你也没有再站起来。",
     ),
     "outside": (
         "门外人",
@@ -356,6 +359,9 @@ class DoorGame:
             return
         c.delete("all")
         c.create_rectangle(0, 0, w, h, fill="#080b0d", outline="")
+        if self.stage == "ending" and self.ending == "stay":
+            self._draw_gatekeeper(c, w, h)
+            return
         # 雨
         for i in range(18):
             x = (i * 97 + self._tick * 7) % w
@@ -410,6 +416,61 @@ class DoorGame:
                           fill="#d66a6a", font=(UI_MONO, 8))
         for y in range(4, h, 5):
             c.create_line(0, y, w, y, fill="#0c1012", width=1)
+
+    def _draw_gatekeeper(self, c, w, h):
+        """守门人结局：门闩插死的门 + 背靠门坐着的人 + 停在 05:58 的钟"""
+        # 雨（窗外）
+        for i in range(18):
+            x = (i * 97 + self._tick * 7) % w
+            y = (i * 43 + self._tick * 13) % h
+            c.create_line(x, y, x - 5, y + 13, fill="#131b21", width=1)
+        # 墙
+        c.create_rectangle(12, 12, w - 12, h - 12, fill="#0b0c0d",
+                           outline="#2a241d")
+        # 油灯的一圈暗黄光晕（左下）
+        for r, col in ((74, "#151008"), (54, "#1e160a"), (34, "#2b1f0e")):
+            c.create_oval(34 - r, h - 42 - r, 34 + r, h - 42 + r,
+                          fill=col, outline="")
+        c.create_oval(28, h - 48, 40, h - 36, fill="#d6a24a", outline="#6c4d2b")
+        # 门：比平时更暗，门闩横在中间
+        door_x0, door_x1 = w * 0.32, w * 0.68
+        door_y0, door_y1 = 26, h - 22
+        c.create_rectangle(door_x0 - 7, door_y0 - 7, door_x1 + 7, door_y1 + 7,
+                           fill="#1b160f", outline="#3a2d1e")
+        c.create_rectangle(door_x0, door_y0, door_x1, door_y1,
+                           fill="#2a1f14", outline="#5a4026", width=2)
+        for i in range(1, 6):
+            x = door_x0 + (door_x1 - door_x0) * i / 6
+            c.create_line(x, door_y0 + 2, x, door_y1 - 2, fill="#3f2d1a")
+        # 门闩：木杠 + 两端铁扣
+        lat_y = door_y0 + (door_y1 - door_y0) * 0.46
+        c.create_rectangle(door_x0 - 10, lat_y - 5, door_x1 + 10, lat_y + 5,
+                           fill="#6c4d2b", outline="#b08a4f", width=2)
+        c.create_rectangle(door_x0 - 16, lat_y - 9, door_x0 + 2, lat_y + 9,
+                           fill="#2a241d", outline="#8a6a3f")
+        c.create_rectangle(door_x1 - 2, lat_y - 9, door_x1 + 16, lat_y + 9,
+                           fill="#2a241d", outline="#8a6a3f")
+        # 背靠门坐着的人（守门人），木棍横在膝上
+        px = w / 2
+        py = h - 34
+        c.create_oval(px - 10, py - 46, px + 10, py - 26,
+                      fill="#050607", outline="#2a241d")
+        c.create_polygon(px - 17, py - 28, px - 24, py, px + 24, py,
+                         px + 17, py - 28, fill="#050607", outline="#2a241d")
+        c.create_line(px - 30, py - 12, px + 30, py - 16,
+                      fill="#6c4d2b", width=3)
+        # 门缝里透进来的一点冷光
+        c.create_rectangle(door_x0, door_y1 - 4, door_x1, door_y1 + 2,
+                           fill="#5a6b73", outline="")
+        # HUD
+        c.create_text(18, 14, anchor="nw", text="老宅 · 堂屋",
+                      fill="#b8a382", font=(UI_MONO, 8))
+        c.create_text(w - 18, 14, anchor="ne", text="● 守门人 · 05:58",
+                      fill="#f0b35a", font=(UI_MONO, 8))
+        c.create_text(w / 2, 22, text="天亮以后，守门的人去了哪里",
+                      fill="#776b5c", font=(UI_FONT, 8))
+        for y in range(4, h, 5):
+            c.create_line(0, y, w, y, fill="#0a0d0f", width=1)
 
     def _draw_outside_door(self, c, w, h):
         c.create_rectangle(0, 0, w, h, fill="#050708", outline="")
@@ -1002,7 +1063,7 @@ class DoorGame:
         self._set_choices([
             ("从后窗离开，不再回头", lambda: self._show_ending("leave"), "#1a1712"),
             ("点着堂屋，把门封死", lambda: self._show_ending("burn"), "#5b1f24"),
-            ("坐在门后，等天亮", lambda: self._show_ending("stay"), "#2a241d"),
+            ("留下来，坐在门后守到天亮", lambda: self._show_ending("stay"), "#2a241d"),
         ])
         self.notice_var.set("这是最后一次选择。")
 
@@ -1033,8 +1094,10 @@ class DoorGame:
         self._save_state()
 
     def _show_ending(self, key, from_load=False):
-        title, text, color = ENDING_TEXT.get(
+        info = ENDING_TEXT.get(
             key, ("天亮", "雨停了。你不确定自己是否还在老宅。", "#8fb8e8"))
+        title, text, color = info[0], info[1], info[2]
+        closing = info[3] if len(info) >= 4 else "你没有再听见敲门声。"
         self.stage = "ending"
         self.ending = key
         self._time = "06:00"
@@ -1049,7 +1112,7 @@ class DoorGame:
             ("结局 · 门外人\n\n", "dim"),
             (text + "\n\n", "body"),
             (f"错误开门 {self.wrong_opens} 次 · 拒绝 {self.denied} 次\n", "quote"),
-            ("你没有再听见敲门声。", "dim"),
+            (closing, "dim"),
         ])
         self._set_choices([
             ("重新守一夜", self._reset, "#1a1712"),
