@@ -24,10 +24,12 @@ import json
 import os
 import queue
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
-from minios_ui import UI_FONT
+from minios_ui import UI_FONT, HoverButton
 from tkinter import messagebox
 import urllib.error
 import urllib.request
@@ -83,6 +85,67 @@ def ver_tuple(text):
     while len(parts) < 3:
         parts.append(0)
     return tuple(parts[:3])
+
+
+def _mix_hex(c1, c2, t):
+    """两个 #rrggbb 颜色按 t(0~1) 线性混合，给横幅画渐变用"""
+    try:
+        a = str(c1).lstrip("#")
+        b = str(c2).lstrip("#")
+        ra, ga, ba = int(a[0:2], 16), int(a[2:4], 16), int(a[4:6], 16)
+        rb, gb, bb = int(b[0:2], 16), int(b[2:4], 16), int(b[4:6], 16)
+        t = max(0.0, min(1.0, float(t)))
+        return "#%02x%02x%02x" % (int(ra + (rb - ra) * t),
+                                  int(ga + (gb - ga) * t),
+                                  int(ba + (bb - ba) * t))
+    except Exception:
+        return c1
+
+
+# 整活版文件名格式：minios_v67_67.py / minios_v68.py …（独立小程序，不是正式版）
+_JOKE_FILE_RE = re.compile(r"^minios_v([0-9][0-9A-Za-z._-]*)\.py$", re.I)
+
+
+def detect_joke_versions(root_dir):
+    """主程序检测整活版：扫程序目录里所有 minios_v*.py（排除正式版 main_os.py）。
+
+    返回 [{"filename", "path", "version", "tagline", "size", "mtime"}]，按版本号从新到旧；
+    一个都没有就返回 []，更新界面据此决定要不要新开一个「整活版」列表。
+    """
+    out = []
+    try:
+        names = sorted(os.listdir(root_dir))
+    except OSError:
+        return out
+    for name in names:
+        m = _JOKE_FILE_RE.match(name)
+        if not m:
+            continue
+        path = os.path.join(root_dir, name)
+        if not os.path.isfile(path):
+            continue
+        ver = m.group(1).replace("_", ".")
+        tagline = ""
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                head = f.read(6000)
+            vm = re.search(r'^VERSION\s*=\s*["\']([^"\']+)["\']', head, re.M)
+            if vm:
+                ver = vm.group(1).strip()
+            tm = re.search(r'^TAGLINE\s*=\s*["\']([^"\']+)["\']', head, re.M)
+            if tm:
+                tagline = tm.group(1).strip()
+        except OSError:
+            pass
+        try:
+            st = os.stat(path)
+            size, mtime = st.st_size, st.st_mtime
+        except OSError:
+            size, mtime = 0, 0.0
+        out.append({"filename": name, "path": path, "version": ver,
+                    "tagline": tagline, "size": size, "mtime": mtime})
+    out.sort(key=lambda e: ver_tuple(e["version"]), reverse=True)
+    return out
 
 
 def sha256_of(path):
@@ -637,6 +700,55 @@ class History:
 
 # ==================== 界面层 ====================
 
+class _MiniScroll(tk.Canvas):
+    """细窄的暗色滚动条（tk.Scrollbar 在 Windows 上白底灰块，跟暗色主题不搭）"""
+
+    def __init__(self, master, target, track="#16213e", thumb="#2b3a55"):
+        super().__init__(master, width=10, highlightthickness=0, bd=0,
+                         bg=track, cursor="hand2")
+        self.target = target
+        self._track = track
+        self._thumb = thumb
+        self._lo, self._hi = 0.0, 1.0
+        self.bind("<Configure>", lambda e: self._draw())
+        self.bind("<Button-1>", self._jump)
+        self.bind("<B1-Motion>", self._jump)
+        self._draw()
+
+    def set(self, lo, hi):
+        try:
+            self._lo, self._hi = float(lo), float(hi)
+        except (TypeError, ValueError):
+            self._lo, self._hi = 0.0, 1.0
+        self._draw()
+
+    def _draw(self):
+        try:
+            self.delete("all")
+            w = self.winfo_width() or 10
+            h = self.winfo_height() or 1
+            self.create_rectangle(3, 2, w - 3, h - 2, fill=self._track, outline="")
+            lo = max(0.0, min(1.0, self._lo))
+            hi = max(lo, min(1.0, self._hi))
+            if hi - lo >= 0.999:
+                return
+            y0 = 2 + int((h - 4) * lo)
+            y1 = max(y0 + 16, 2 + int((h - 4) * hi))
+            self.create_rectangle(3, y0, w - 3, min(h - 2, y1),
+                                  fill=self._thumb, outline="")
+        except tk.TclError:
+            pass
+
+    def _jump(self, event):
+        try:
+            h = max(1, self.winfo_height())
+            span = max(0.02, self._hi - self._lo)
+            frac = max(0.0, min(1.0, event.y / h - span / 2.0))
+            self.target.yview_moveto(frac)
+        except tk.TclError:
+            pass
+
+
 class UpdateWindow:
     def __init__(self, main_app):
         from main_os import Theme
@@ -649,72 +761,109 @@ class UpdateWindow:
         self.q = queue.Queue()
         self.manifest = None
         self.busy = False
+        self._bar_frac = 0.0
+        self.joke_lb = None
+        # 主程序检测整活版：目录里有 minios_v*.py 就给它新开一个单独的列表
+        self.jokes = detect_joke_versions(self.root_dir)
 
         win = main_app.register_window(tk.Toplevel(main_app.root))
         self.win = win
         win.title("🔄 系统更新")
-        win.geometry("640x660")
         win.configure(bg=Theme.BG_MAIN)
         win.resizable(False, False)
 
-        header = tk.Frame(win, bg=Theme.BG_CARD, height=56)
-        header.pack(fill=tk.X)
-        header.pack_propagate(False)
-        tk.Label(header, text="🔄 系统更新", font=(UI_FONT, 16, "bold"),
-                 bg=Theme.BG_CARD, fg=Theme.TEXT).pack(side=tk.LEFT, padx=18, pady=12)
-        tk.Label(header, text="从 GitHub 拉取最新代码", font=(UI_FONT, 9),
-                 bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.RIGHT, padx=18)
+        # ---------- 顶部渐变横幅 ----------
+        self.header = tk.Canvas(win, height=94, bg=Theme.BG_CARD,
+                                highlightthickness=0)
+        self.header.pack(fill=tk.X)
+        self.header.bind("<Configure>", self._draw_header)
 
         body = tk.Frame(win, bg=Theme.BG_MAIN)
-        body.pack(fill=tk.BOTH, expand=True, padx=18, pady=12)
+        body.pack(fill=tk.BOTH, expand=True, padx=18, pady=(12, 10))
 
-        # ---- 版本对比 ----
-        ver_box = tk.Frame(body, bg=Theme.BG_PANEL)
-        ver_box.pack(fill=tk.X)
+        # ---------- 版本对比卡片 ----------
+        ver_row = tk.Frame(body, bg=Theme.BG_MAIN)
+        ver_row.pack(fill=tk.X)
+        ver_row.grid_columnconfigure(0, weight=1, uniform="ver")
+        ver_row.grid_columnconfigure(2, weight=1, uniform="ver")
         self.cur_var = tk.StringVar(value=current_version(self.root_dir))
         self.new_var = tk.StringVar(value="--")
-        self._ver_row(ver_box, "当前版本", self.cur_var, Theme.TEXT)
-        self._ver_row(ver_box, "远程版本", self.new_var, Theme.ACCENT)
+        self._ver_card(ver_row, 0, "📍 当前版本", self.cur_var,
+                       Theme.TEXT, "本地已安装")
+        tk.Label(ver_row, text="➜", font=(UI_FONT, 18, "bold"),
+                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).grid(row=0, column=1, padx=8)
+        self._ver_card(ver_row, 2, "☁ 远程版本", self.new_var,
+                       Theme.ACCENT, "GitHub main 分支")
 
-        # ---- 状态文本 ----
-        tk.Label(body, text="更新日志", font=(UI_FONT, 9, "bold"),
-                 bg=Theme.BG_MAIN, fg=self.T.TEXT_DIM,
-                 anchor="w").pack(fill=tk.X, pady=(12, 4))
-        text_box = tk.Frame(body, bg=Theme.BG_PANEL)
+        # ---------- 更新日志 ----------
+        log_head = tk.Frame(body, bg=Theme.BG_MAIN)
+        log_head.pack(fill=tk.X, pady=(10, 5))
+        tk.Label(log_head, text="📝 更新日志", font=(UI_FONT, 10, "bold"),
+                 bg=Theme.BG_MAIN, fg=Theme.TEXT).pack(side=tk.LEFT)
+        self.badge_var = tk.StringVar(value="等待检查")
+        self.badge = tk.Label(log_head, textvariable=self.badge_var,
+                              font=(UI_FONT, 8, "bold"), bg=Theme.BG_CARD,
+                              fg=Theme.TEXT_DIM, padx=10, pady=3)
+        self.badge.pack(side=tk.RIGHT)
+
+        text_box = tk.Frame(body, bg=Theme.BG_PANEL, highlightthickness=1,
+                            highlightbackground=Theme.BORDER)
         text_box.pack(fill=tk.BOTH, expand=True)
-        self.log = tk.Text(text_box, height=9, bg=Theme.BG_PANEL,
+        self.log = tk.Text(text_box, height=6, bg=Theme.BG_PANEL,
                            fg=Theme.TEXT, bd=0, relief=tk.FLAT,
                            font=(UI_FONT, 9), wrap="word",
-                           insertbackground=Theme.TEXT)
-        sb = tk.Scrollbar(text_box, command=self.log.yview)
+                           insertbackground=Theme.TEXT, padx=10, pady=8,
+                           spacing1=2, spacing3=2,
+                           selectbackground=Theme.BG_HOVER)
+        sb = _MiniScroll(text_box, self.log, track=Theme.BG_MAIN,
+                         thumb=Theme.BORDER)
         self.log.configure(yscrollcommand=sb.set)
-        self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=6)
-        sb.pack(side=tk.RIGHT, fill=tk.Y, pady=6)
-        self.log.insert("1.0", "点「检查更新」开始。\n")
+        self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 2), pady=4)
+        self.log.tag_configure("ok", foreground=Theme.BTN_SUCCESS)
+        self.log.tag_configure("err", foreground=Theme.BTN_DANGER)
+        self.log.tag_configure("info", foreground=Theme.ACCENT)
+        self.log.tag_configure("dim", foreground=Theme.TEXT_DIM)
+        self.log.insert("1.0", "点「检查更新」开始，也可以等它自己查。\n", "dim")
         self.log.configure(state="disabled")
 
-        # ---- 进度条 ----
-        self.bar = tk.Canvas(body, height=10, bg=Theme.BG_PANEL,
+        # ---------- 进度条 ----------
+        self.bar = tk.Canvas(body, height=14, bg=Theme.BG_MAIN,
                              highlightthickness=0)
-        self.bar.pack(fill=tk.X, pady=(10, 4))
-        self.bar_fill = self.bar.create_rectangle(0, 0, 0, 10,
-                                                  fill=Theme.BTN_SUCCESS, outline="")
+        self.bar.pack(fill=tk.X, pady=(10, 5))
+        self.bar_track = self.bar.create_rectangle(0, 2, 10, 12,
+                                                   fill=Theme.BG_PANEL,
+                                                   outline=Theme.BORDER)
+        self.bar_fill = self.bar.create_rectangle(1, 4, 1, 10,
+                                                  fill=Theme.ACCENT, outline="")
+        self.bar.bind("<Configure>", lambda e: self._redraw_bar())
 
+        st_row = tk.Frame(body, bg=Theme.BG_MAIN)
+        st_row.pack(fill=tk.X)
         self.status = tk.StringVar(value="就绪")
-        tk.Label(body, textvariable=self.status, font=(UI_FONT, 9),
-                 bg=Theme.BG_MAIN, fg=self.T.TEXT_DIM, anchor="w").pack(fill=tk.X)
+        tk.Label(st_row, textvariable=self.status, font=(UI_FONT, 9),
+                 bg=Theme.BG_MAIN, fg=self.T.TEXT_DIM,
+                 anchor="w").pack(side=tk.LEFT)
+        self.pct_var = tk.StringVar(value="0%")
+        tk.Label(st_row, textvariable=self.pct_var, font=("Consolas", 9, "bold"),
+                 bg=Theme.BG_MAIN, fg=Theme.ACCENT,
+                 anchor="e").pack(side=tk.RIGHT)
 
-        # ---- 按钮 ----
+        # ---------- 整活版列表（只有检测到才新开这块） ----------
+        if self.jokes:
+            self._build_joke_list(body)
+
+        # ---------- 按钮 ----------
         bar_row = tk.Frame(body, bg=Theme.BG_MAIN)
         bar_row.pack(fill=tk.X, pady=(10, 0))
         for c in range(5):
             bar_row.grid_columnconfigure(c, weight=1, uniform="btns")
-        self.check_btn = self._btn(bar_row, "检查更新", self.check, Theme.BTN_PRIMARY)
+        self.check_btn = self._btn(bar_row, "🔍 检查更新", self.check, Theme.BTN_PRIMARY)
         self.check_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.apply_btn = self._btn(bar_row, "下载并安装", self.apply, Theme.BTN_SUCCESS)
+        self.apply_btn = self._btn(bar_row, "⬇ 下载并安装", self.apply, Theme.BTN_SUCCESS)
         self.apply_btn.grid(row=0, column=1, sticky="ew", padx=4)
         self.apply_btn.config(state=tk.DISABLED)
-        self._btn(bar_row, "回滚上一版", self.rollback, Theme.BTN_WARNING).grid(
+        self._btn(bar_row, "↩ 回滚上一版", self.rollback, Theme.BTN_WARNING).grid(
             row=0, column=2, sticky="ew", padx=4)
         self._btn(bar_row, "📚 历史版本",
                   lambda: open_versions(self.main_app), Theme.BTN_PURPLE).grid(
@@ -729,16 +878,165 @@ class UpdateWindow:
         # 启动时把上一次更新结果读出来
         state = self.installer.read_state()
         if state.get("pending_restart"):
-            self._write(f"上次更新到 v{state.get('installed_version', '?')}，"
-                        f"备份在 {state.get('backup_dir', 'updates/backup')}，重启后生效。\n")
+            self._write(f"⏳ 上次更新到 v{state.get('installed_version', '?')}，"
+                        f"备份在 {state.get('backup_dir', 'updates/backup')}，重启后生效。")
+
+        # 按内容自适应窗口高度：不同主题/字体下都不会把按钮挤出窗口底边
+        try:
+            win.update_idletasks()
+            need_h = max(480, min(850, win.winfo_reqheight()))
+            win.geometry(f"700x{need_h}")
+        except Exception:
+            win.geometry("700x776" if self.jokes else "700x636")
 
         self.win.after(80, self._pump)
         # 打开就自动查一次：新版的检查只读 Atom + update.json 直链，不烧 API 配额，
         # 「远程版本」不必等用户先点一下才显示。
         self.win.after(200, self.check)
 
+    # ---- 外观 ----
+    def _draw_header(self, _=None):
+        """渐变横幅：标题 + 副标题 + 右侧环形装饰 + 仓库名"""
+        cv = self.header
+        try:
+            w = cv.winfo_width() or 700
+        except tk.TclError:
+            return
+        h = 94
+        T = self.T
+        cv.delete("all")
+        steps = 56
+        for i in range(steps):
+            col = _mix_hex(T.BG_CARD, T.BG_MAIN, i / (steps - 1))
+            x0 = int(w * i / steps)
+            x1 = int(w * (i + 1) / steps) + 1
+            cv.create_rectangle(x0, 0, x1, h, fill=col, outline="")
+        cx, cy = w - 96, h // 2
+        cv.create_oval(cx - 40, cy - 40, cx + 40, cy + 40,
+                       outline=T.ACCENT, width=2)
+        cv.create_oval(cx - 28, cy - 28, cx + 28, cy + 28,
+                       outline=T.BTN_PURPLE, width=2)
+        cv.create_text(cx, cy, text="🔄", font=(UI_FONT, 24))
+        cv.create_text(22, 30, anchor="w", text="🔄 系统更新",
+                       font=(UI_FONT, 18, "bold"), fill=T.TEXT)
+        cv.create_text(22, 63, anchor="w",
+                       text="从 GitHub 拉取最新代码 · MiniOS Lite 自动更新",
+                       font=(UI_FONT, 9), fill=T.TEXT_DIM)
+
+    def _ver_card(self, parent, col, title, var, color, sub):
+        """版本对比卡片：小标题 + 大号版本号 + 说明"""
+        T = self.T
+        card = tk.Frame(parent, bg=T.BG_PANEL, highlightthickness=1,
+                        highlightbackground=T.BORDER, padx=16, pady=10)
+        card.grid(row=0, column=col, sticky="ew")
+        tk.Label(card, text=title, font=(UI_FONT, 9), bg=T.BG_PANEL,
+                 fg=T.TEXT_DIM, anchor="w").pack(fill=tk.X)
+        tk.Label(card, textvariable=var, font=("Consolas", 24, "bold"),
+                 bg=T.BG_PANEL, fg=color, anchor="w").pack(fill=tk.X, pady=(2, 0))
+        tk.Label(card, text=sub, font=(UI_FONT, 8), bg=T.BG_PANEL,
+                 fg=T.TEXT_DIM, anchor="w").pack(fill=tk.X)
+        return card
+
+    def _build_joke_list(self, parent):
+        """主程序检测到整活版：新开一个「整活版」专用列表"""
+        T = self.T
+        card = tk.Frame(parent, bg=T.BG_PANEL, highlightthickness=1,
+                        highlightbackground=T.BTN_PURPLE, padx=12, pady=8)
+        card.pack(fill=tk.X, pady=(12, 0))
+        top = tk.Frame(card, bg=T.BG_PANEL)
+        top.pack(fill=tk.X)
+        tk.Label(top, text="🎪 检测到整活版", font=(UI_FONT, 10, "bold"),
+                 bg=T.BG_PANEL, fg=T.GOLD).pack(side=tk.LEFT)
+        tk.Label(top, text=f"单独列表 · 共 {len(self.jokes)} 个 · 非正式版",
+                 font=(UI_FONT, 8), bg=T.BG_PANEL,
+                 fg=T.TEXT_DIM).pack(side=tk.RIGHT)
+        lb_box = tk.Frame(card, bg=T.BG_CARD, highlightthickness=1,
+                          highlightbackground=T.BORDER)
+        lb_box.pack(fill=tk.X, pady=(6, 6))
+        self.joke_lb = tk.Listbox(lb_box, height=min(3, len(self.jokes)),
+                                  bg=T.BG_CARD, fg=T.TEXT,
+                                  selectbackground=T.BG_HOVER,
+                                  selectforeground=T.TEXT, bd=0,
+                                  relief=tk.FLAT, font=(UI_FONT, 9),
+                                  activestyle="none", highlightthickness=0,
+                                  exportselection=False)
+        self.joke_lb.pack(side=tk.LEFT, fill=tk.X, expand=True,
+                          padx=(8, 0), pady=4)
+        if len(self.jokes) > 3:
+            jsb = _MiniScroll(lb_box, self.joke_lb, track=T.BG_CARD,
+                              thumb=T.BORDER)
+            self.joke_lb.configure(yscrollcommand=jsb.set)
+            jsb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 2), pady=4)
+        for e in self.jokes:
+            self.joke_lb.insert(tk.END, self._joke_line(e))
+        self.joke_lb.selection_set(0)
+        self.joke_lb.bind("<Double-Button-1>", lambda ev: self.launch_joke())
+        foot = tk.Frame(card, bg=T.BG_PANEL)
+        foot.pack(fill=tk.X)
+        tk.Label(foot, text="启动前会自动备份原版全部文件 · 和正式版互不影响 · 双击也能启动",
+                 font=(UI_FONT, 8), bg=T.BG_PANEL,
+                 fg=T.TEXT_DIM).pack(side=tk.LEFT)
+        HoverButton(foot, text="🚀 启动整活版", command=self.launch_joke,
+                    color=T.BTN_PURPLE, fg="#ffffff",
+                    font=(UI_FONT, 9, "bold"), padx=10,
+                    pady=3).pack(side=tk.RIGHT)
+
+    @staticmethod
+    def _joke_line(e):
+        tag = f" · {e['tagline']}" if e.get("tagline") else ""
+        return (f"  🎪 MiniOS Lite v{e['version']}{tag}{'  —  '}{e['filename']}"
+                f"  ({e['size'] / 1024.0:.0f} KB)")
+
+    def launch_joke(self):
+        """启动选中的整活版（独立进程，不动正式版）"""
+        if not self.jokes:
+            return
+        e = self.jokes[0]
+        try:
+            sel = self.joke_lb.curselection() if self.joke_lb else ()
+        except tk.TclError:
+            sel = ()
+        if sel:
+            e = self.jokes[sel[0]]
+        path = e["path"]
+        if not os.path.isfile(path):
+            messagebox.showerror("启动整活版", f"找不到文件：\n{path}",
+                                 parent=self.win)
+            self._set_badge("整活版文件不存在", "err")
+            return
+        try:
+            subprocess.Popen([sys.executable, path], cwd=self.root_dir)
+        except Exception as ex:
+            messagebox.showerror("启动整活版", f"启动失败：\n{ex}",
+                                 parent=self.win)
+            self._set_badge("整活版启动失败", "err")
+            return
+        self._write(f"🎪 已启动整活版 v{e['version']}（{e['filename']}），它会先自动备份原版。")
+        self._st(f"已启动整活版 v{e['version']}")
+        self._set_badge(f"已启动整活版 v{e['version']}", "info")
+
+    def _set_badge(self, text, tone="dim"):
+        col = {"new": self.T.GOLD, "ok": self.T.BTN_SUCCESS,
+               "dim": self.T.TEXT_DIM, "err": self.T.BTN_DANGER,
+               "info": self.T.ACCENT}.get(tone, self.T.ACCENT)
+        try:
+            self.badge.configure(fg=col)
+            self.badge_var.set(text)
+        except Exception:
+            pass
+
+    def _redraw_bar(self):
+        try:
+            w = max(1, self.bar.winfo_width())
+            self.bar.coords(self.bar_track, 0, 2, w, 12)
+            frac = max(0.0, min(1.0, self._bar_frac))
+            self.bar.coords(self.bar_fill, 1, 4, max(1, int(w * frac)), 10)
+        except tk.TclError:
+            pass
+
     # ---- 小部件 ----
     def _ver_row(self, parent, label, var, color):
+        # 兼容旧接口：一行「标签 + 版本号」
         row = tk.Frame(parent, bg=self.T.BG_PANEL)
         row.pack(fill=tk.X, padx=14, pady=6)
         tk.Label(row, text=label, font=(UI_FONT, 9),
@@ -751,26 +1049,36 @@ class UpdateWindow:
         # width 不写死：以前按「字符数」填 9/10，中文一个字实际占两个字符宽，
         # 「下载并安装」就被按钮边缘切掉半截。交给 Tk 按文字自适应，再配合
         # 外层 grid 的等权列，整排按钮一眼齐平，也不会再切字。
-        b = tk.Button(parent, text=text, command=cmd,
-                      font=(UI_FONT, 10, "bold"),
-                      bg=color, fg="#ffffff",
-                      activebackground=self.T.BG_HOVER,
-                      activeforeground=self.T.TEXT,
-                      relief=tk.FLAT, bd=0, cursor="hand2",
-                      padx=10, pady=6)
+        b = HoverButton(parent, text=text, command=cmd, color=color,
+                        fg="#ffffff", font=(UI_FONT, 10, "bold"),
+                        padx=10, pady=6)
         if width:
             b.configure(width=width)
         return b
 
     def _write(self, text, newline=True):
+        tag = None
+        s = text.lstrip()
+        if s.startswith("✓") or s.startswith("⏳"):
+            tag = "ok"
+        elif s.startswith("✗"):
+            tag = "err"
+        elif s.startswith("●") or s.startswith("🎪"):
+            tag = "info"
+        elif s.startswith("   ") or s.startswith("=") or s.startswith("点「"):
+            tag = "dim"
         self.log.configure(state="normal")
-        self.log.insert("end", text + ("\n" if newline else ""))
+        self.log.insert("end", text + ("\n" if newline else ""), tag or ())
         self.log.see("end")
         self.log.configure(state="disabled")
 
     def _progress(self, frac):
-        w = max(1, self.bar.winfo_width())
-        self.bar.coords(self.bar_fill, 0, 0, int(w * max(0, min(1, frac))), 10)
+        self._bar_frac = max(0.0, min(1.0, frac))
+        self._redraw_bar()
+        try:
+            self.pct_var.set(f"{int(round(self._bar_frac * 100))}%")
+        except Exception:
+            pass
 
     def _alive(self):
         try:
@@ -826,9 +1134,13 @@ class UpdateWindow:
             elif kind == "manifest":
                 self.manifest = payload
                 self.new_var.set(payload.get("version", "?"))
+            elif kind == "badge":
+                text, tone = payload
+                self._set_badge(text, tone)
             elif kind == "error":
                 self._write("✗ " + payload)
                 self.status.set("失败")
+                self._set_badge("检查失败", "err")
                 self._progress(0)
             elif kind == "idle":
                 self.busy = False
@@ -847,6 +1159,7 @@ class UpdateWindow:
     # ---- 动作 ----
     def check(self):
         self.manifest = None
+        self._set_badge("检查中…", "dim")
         self._write("● 正在读取 update.json ...")
 
         def work():
@@ -862,14 +1175,17 @@ class UpdateWindow:
                 for note in (m.get("notes") or [])[:6]:
                     self._log(f"   · {note}")
                 self._st(f"有新版本 {remote}")
+                self.q.put(("badge", (f"发现新版本 v{remote}", "new")))
             elif ver_tuple(remote) == ver_tuple(local):
                 self._log(f"= 已是最新（{local}）")
                 self._st("已是最新")
                 self._pg(1)
+                self.q.put(("badge", ("已是最新", "ok")))
             else:
                 self._log(f"本地 {local} 比远程 {remote} 还新，不处理")
                 self._st("本地版本更新")
                 self._pg(1)
+                self.q.put(("badge", ("本地版本更新", "dim")))
 
         # 检查完成后，idle 分支会按结果自动放开「下载并安装」
         self._run(work)
@@ -903,6 +1219,7 @@ class UpdateWindow:
             self._log(f"   备份：{os.path.relpath(bdir, self.root_dir)}（{len(saved)} 个文件）")
             self._log("   重启 MiniOS 后新代码生效。")
             self._st("完成，重启生效")
+            self.q.put(("badge", (f"已更新到 v{self.manifest.get('version')}", "ok")))
             self.manifest = None
 
         self._run(work)
@@ -914,10 +1231,12 @@ class UpdateWindow:
         except Exception as e:
             self._write("✗ " + str(e))
             self._st("回滚失败")
+            self._set_badge("回滚失败", "err")
             return
         self._log(f"✓ 已从 {os.path.basename(bdir)} 恢复 {len(restored)} 个文件")
         self._log("   重启 MiniOS 后生效。")
         self._st("已回滚，重启生效")
+        self._set_badge("已回滚上一版", "ok")
         self.cur_var.set(current_version(self.root_dir))
 
 
@@ -1141,3 +1460,4 @@ def boot_notice(main_app):
             json.dump(state, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+
