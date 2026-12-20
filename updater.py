@@ -148,6 +148,41 @@ def detect_joke_versions(root_dir):
     return out
 
 
+def normalize_remote_jokes(manifest):
+    """从 update.json 的 jokes 字段取远程整活版清单（过滤非法文件名）。
+
+    没有这个字段 / 格式不对都返回 []，老清单照常能用。
+    """
+    out = []
+    try:
+        raw = manifest.get("jokes") if isinstance(manifest, dict) else None
+        if not isinstance(raw, list):
+            return out
+        for e in raw:
+            if not isinstance(e, dict):
+                continue
+            fn = str(e.get("filename") or "").strip()
+            m = _JOKE_FILE_RE.match(fn)
+            if not m or os.path.basename(fn) != fn:
+                continue
+            ver = str(e.get("version") or m.group(1).replace("_", ".")).strip()
+            try:
+                size = int(e.get("size") or 0)
+            except Exception:
+                size = 0
+            out.append({
+                "filename": fn,
+                "version": ver,
+                "tagline": str(e.get("tagline") or "").strip(),
+                "size": size,
+                "sha256": str(e.get("sha256") or "").strip(),
+            })
+    except Exception:
+        return []
+    out.sort(key=lambda e: ver_tuple(e["version"]), reverse=True)
+    return out
+
+
 def sha256_of(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -763,8 +798,15 @@ class UpdateWindow:
         self.busy = False
         self._bar_frac = 0.0
         self.joke_lb = None
-        # 主程序检测整活版：目录里有 minios_v*.py 就给它新开一个单独的列表
+        self.joke_dl_btn = None
+        self.joke_skip_btn = None
+        self.joke_remote_lb = None
+        self._joke_skip = False
+        self._remote_shown = []
+        self._ui_ready = False
+        # 本地有就直接列出来启动；没有也照样显示整活版面板，等检查更新拿到远程清单后可选择下载
         self.jokes = detect_joke_versions(self.root_dir)
+        self.remote_jokes = []
 
         win = main_app.register_window(tk.Toplevel(main_app.root))
         self.win = win
@@ -849,9 +891,8 @@ class UpdateWindow:
                  bg=Theme.BG_MAIN, fg=Theme.ACCENT,
                  anchor="e").pack(side=tk.RIGHT)
 
-        # ---------- 整活版列表（只有检测到才新开这块） ----------
-        if self.jokes:
-            self._build_joke_list(body)
+        # ---------- 整活版面板（始终显示：本地没有也能自己选下载 / 不下载） ----------
+        self._build_joke_panel(body)
 
         # ---------- 按钮 ----------
         bar_row = tk.Frame(body, bg=Theme.BG_MAIN)
@@ -887,7 +928,8 @@ class UpdateWindow:
             need_h = max(480, min(850, win.winfo_reqheight()))
             win.geometry(f"700x{need_h}")
         except Exception:
-            win.geometry("700x776" if self.jokes else "700x636")
+            win.geometry("700x776")
+        self._ui_ready = True
 
         self.win.after(80, self._pump)
         # 打开就自动查一次：新版的检查只读 Atom + update.json 直链，不烧 API 配额，
@@ -937,55 +979,248 @@ class UpdateWindow:
                  fg=T.TEXT_DIM, anchor="w").pack(fill=tk.X)
         return card
 
-    def _build_joke_list(self, parent):
-        """主程序检测到整活版：新开一个「整活版」专用列表"""
+    def _build_joke_panel(self, parent):
+        """整活版面板：本地有就列出启动；本地没有也显示，等检查更新后可自己选择下载 / 不下载"""
         T = self.T
-        card = tk.Frame(parent, bg=T.BG_PANEL, highlightthickness=1,
-                        highlightbackground=T.BTN_PURPLE, padx=12, pady=8)
-        card.pack(fill=tk.X, pady=(12, 0))
-        top = tk.Frame(card, bg=T.BG_PANEL)
+        self.joke_card = tk.Frame(parent, bg=T.BG_PANEL, highlightthickness=1,
+                                  highlightbackground=T.BTN_PURPLE, padx=12, pady=8)
+        self.joke_card.pack(fill=tk.X, pady=(10, 0))
+        top = tk.Frame(self.joke_card, bg=T.BG_PANEL)
         top.pack(fill=tk.X)
-        tk.Label(top, text="🎪 检测到整活版", font=(UI_FONT, 10, "bold"),
-                 bg=T.BG_PANEL, fg=T.GOLD).pack(side=tk.LEFT)
-        tk.Label(top, text=f"单独列表 · 共 {len(self.jokes)} 个 · 非正式版",
-                 font=(UI_FONT, 8), bg=T.BG_PANEL,
-                 fg=T.TEXT_DIM).pack(side=tk.RIGHT)
-        lb_box = tk.Frame(card, bg=T.BG_CARD, highlightthickness=1,
-                          highlightbackground=T.BORDER)
-        lb_box.pack(fill=tk.X, pady=(6, 6))
-        self.joke_lb = tk.Listbox(lb_box, height=min(3, len(self.jokes)),
-                                  bg=T.BG_CARD, fg=T.TEXT,
-                                  selectbackground=T.BG_HOVER,
-                                  selectforeground=T.TEXT, bd=0,
-                                  relief=tk.FLAT, font=(UI_FONT, 9),
-                                  activestyle="none", highlightthickness=0,
-                                  exportselection=False)
-        self.joke_lb.pack(side=tk.LEFT, fill=tk.X, expand=True,
-                          padx=(8, 0), pady=4)
-        if len(self.jokes) > 3:
-            jsb = _MiniScroll(lb_box, self.joke_lb, track=T.BG_CARD,
-                              thumb=T.BORDER)
-            self.joke_lb.configure(yscrollcommand=jsb.set)
-            jsb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 2), pady=4)
-        for e in self.jokes:
-            self.joke_lb.insert(tk.END, self._joke_line(e))
-        self.joke_lb.selection_set(0)
-        self.joke_lb.bind("<Double-Button-1>", lambda ev: self.launch_joke())
-        foot = tk.Frame(card, bg=T.BG_PANEL)
-        foot.pack(fill=tk.X)
-        tk.Label(foot, text="启动前会自动备份原版全部文件 · 和正式版互不影响 · 双击也能启动",
-                 font=(UI_FONT, 8), bg=T.BG_PANEL,
-                 fg=T.TEXT_DIM).pack(side=tk.LEFT)
-        HoverButton(foot, text="🚀 启动整活版", command=self.launch_joke,
+        self.joke_title = tk.Label(top, text="🎪 整活版（可选）",
+                                   font=(UI_FONT, 10, "bold"),
+                                   bg=T.BG_PANEL, fg=T.GOLD)
+        self.joke_title.pack(side=tk.LEFT)
+        self.joke_note = tk.Label(top, text="非正式版 · 和正式版互不影响",
+                                  font=(UI_FONT, 8), bg=T.BG_PANEL,
+                                  fg=T.TEXT_DIM)
+        self.joke_note.pack(side=tk.RIGHT)
+        self.joke_body = tk.Frame(self.joke_card, bg=T.BG_PANEL)
+        self.joke_body.pack(fill=tk.X, pady=(6, 0))
+        self._render_joke_card()
+
+    def _fit_height(self):
+        if not getattr(self, "_ui_ready", False):
+            return
+        try:
+            self.win.update_idletasks()
+            need_h = max(480, min(850, self.win.winfo_reqheight()))
+            self.win.geometry(f"700x{need_h}")
+        except Exception:
+            pass
+
+    def _render_joke_card(self):
+        """按当前状态刷新整活版卡片：本地已有 / 远程可选 / 已选暂不下载 / 离线待检查"""
+        T = self.T
+        try:
+            for w in self.joke_body.winfo_children():
+                w.destroy()
+        except Exception:
+            pass
+        self.joke_lb = None
+        self.joke_dl_btn = None
+        self.joke_skip_btn = None
+        self.joke_remote_lb = None
+        self._remote_shown = []
+        body = self.joke_body
+
+        local = list(self.jokes or [])
+        local_names = {e["filename"] for e in local}
+        remote = [r for r in (self.remote_jokes or [])
+                  if r["filename"] not in local_names]
+
+        # ---- 情况 1：本地已有整活版 → 直接列表 + 启动 ----
+        if local:
+            self.joke_title.config(text="🎪 检测到整活版")
+            self.joke_note.config(text=f"单独列表 · 共 {len(local)} 个 · 非正式版")
+            lb_box = tk.Frame(body, bg=T.BG_CARD, highlightthickness=1,
+                              highlightbackground=T.BORDER)
+            lb_box.pack(fill=tk.X, pady=(0, 6))
+            self.joke_lb = tk.Listbox(lb_box, height=min(3, len(local)),
+                                      bg=T.BG_CARD, fg=T.TEXT,
+                                      selectbackground=T.BG_HOVER,
+                                      selectforeground=T.TEXT, bd=0,
+                                      relief=tk.FLAT, font=(UI_FONT, 9),
+                                      activestyle="none", highlightthickness=0,
+                                      exportselection=False)
+            self.joke_lb.pack(side=tk.LEFT, fill=tk.X, expand=True,
+                              padx=(8, 0), pady=4)
+            if len(local) > 3:
+                jsb = _MiniScroll(lb_box, self.joke_lb, track=T.BG_CARD,
+                                  thumb=T.BORDER)
+                self.joke_lb.configure(yscrollcommand=jsb.set)
+                jsb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 2), pady=4)
+            for e in local:
+                self.joke_lb.insert(tk.END, self._joke_line(e))
+            self.joke_lb.selection_set(0)
+            self.joke_lb.bind("<Double-Button-1>", lambda ev: self.launch_joke())
+            foot = tk.Frame(body, bg=T.BG_PANEL)
+            foot.pack(fill=tk.X)
+            tk.Label(foot, text="启动前自动备份原版 · 互不影响 · 双击启动",
+                     font=(UI_FONT, 8), bg=T.BG_PANEL,
+                     fg=T.TEXT_DIM).pack(side=tk.LEFT)
+            HoverButton(foot, text="🚀 启动整活版", command=self.launch_joke,
+                        color=T.BTN_PURPLE, fg="#ffffff",
+                        font=(UI_FONT, 9, "bold"), padx=10,
+                        pady=3).pack(side=tk.RIGHT)
+            if remote:
+                r = remote[0]
+                HoverButton(foot, text=f"⬇ 下载 v{r['version']}",
+                            command=lambda rr=r: self.download_joke(rr),
+                            color=T.BTN_SUCCESS, fg="#ffffff",
+                            font=(UI_FONT, 9, "bold"), padx=8,
+                            pady=3).pack(side=tk.RIGHT, padx=(0, 6))
+
+        # ---- 情况 2：本地没有、远程有 → 让用户自己选下载或不下载 ----
+        elif remote:
+            if self._joke_skip:
+                self.joke_title.config(text="🎪 整活版（可选）")
+                self.joke_note.config(text="已跳过 · 不影响正式版")
+                row = tk.Frame(body, bg=T.BG_PANEL)
+                row.pack(fill=tk.X)
+                tk.Label(row, text="已选择暂不下载整活版；以后想玩了随时可以再下载。",
+                         font=(UI_FONT, 9), bg=T.BG_PANEL,
+                         fg=T.TEXT_DIM).pack(side=tk.LEFT)
+                HoverButton(row, text="重新选择", command=self._joke_reselect,
+                            color=T.BTN_DEFAULT, fg="#ffffff",
+                            font=(UI_FONT, 9, "bold"), padx=10,
+                            pady=3).pack(side=tk.RIGHT)
+            else:
+                self.joke_title.config(text="🎪 整活版（可选下载）")
+                self.joke_note.config(text=f"远程提供 {len(remote)} 个 · 非正式版")
+                self._remote_shown = remote
+                lb_box = tk.Frame(body, bg=T.BG_CARD, highlightthickness=1,
+                                  highlightbackground=T.BORDER)
+                lb_box.pack(fill=tk.X, pady=(0, 6))
+                self.joke_remote_lb = tk.Listbox(
+                    lb_box, height=min(3, len(remote)),
+                    bg=T.BG_CARD, fg=T.TEXT,
+                    selectbackground=T.BG_HOVER,
+                    selectforeground=T.TEXT, bd=0,
+                    relief=tk.FLAT, font=(UI_FONT, 9),
+                    activestyle="none", highlightthickness=0,
+                    exportselection=False)
+                self.joke_remote_lb.pack(side=tk.LEFT, fill=tk.X, expand=True,
+                                         padx=(8, 0), pady=4)
+                for e in remote:
+                    self.joke_remote_lb.insert(tk.END, self._joke_remote_line(e))
+                self.joke_remote_lb.selection_set(0)
+                self.joke_remote_lb.bind("<Double-Button-1>",
+                                         lambda ev: self.download_joke())
+                foot = tk.Frame(body, bg=T.BG_PANEL)
+                foot.pack(fill=tk.X)
+                tk.Label(foot, text="可选下载：不下载不影响正式版更新 · 启动前自动备份原版",
+                         font=(UI_FONT, 8), bg=T.BG_PANEL,
+                         fg=T.TEXT_DIM).pack(side=tk.LEFT)
+                self.joke_dl_btn = HoverButton(
+                    foot, text="⬇ 下载整活版", command=self.download_joke,
                     color=T.BTN_PURPLE, fg="#ffffff",
-                    font=(UI_FONT, 9, "bold"), padx=10,
-                    pady=3).pack(side=tk.RIGHT)
+                    font=(UI_FONT, 9, "bold"), padx=10, pady=3)
+                self.joke_dl_btn.pack(side=tk.RIGHT)
+                self.joke_skip_btn = HoverButton(
+                    foot, text="暂不下载", command=self._joke_skip_download,
+                    color=T.BTN_DEFAULT, fg="#ffffff",
+                    font=(UI_FONT, 9), padx=8, pady=3)
+                self.joke_skip_btn.pack(side=tk.RIGHT, padx=(0, 6))
+
+        # ---- 情况 3：本地没有、还没拿到远程清单（还没检查 / 离线 / 旧清单） ----
+        else:
+            self.joke_title.config(text="🎪 整活版（可选）")
+            self.joke_note.config(text="本地没有 · 联网检查后可选择下载")
+            tk.Label(body, text="本地没有检测到整活版。点「检查更新」拉取远程清单后，"
+                                "可以在这里自己选择下载或不下载（不影响正式版更新）。",
+                     font=(UI_FONT, 9), bg=T.BG_PANEL, fg=T.TEXT_DIM,
+                     justify="left", wraplength=620).pack(anchor="w")
+
+        self._fit_height()
+
+    def _joke_reselect(self):
+        self._joke_skip = False
+        self._render_joke_card()
+
+    def _joke_skip_download(self):
+        self._joke_skip = True
+        self._render_joke_card()
+        self._write("   · 已跳过整活版下载（不影响正式版更新；随时可以回来重新选择）")
+        self._st("已跳过整活版")
+
+    @staticmethod
+    def _joke_remote_line(e):
+        tag = f" · {e['tagline']}" if e.get("tagline") else ""
+        size = f"{e['size'] / 1024.0:.0f} KB" if e.get("size") else "大小未知"
+        return (f"  🎪 MiniOS Lite v{e['version']}{tag}{'  —  '}{e['filename']}"
+                f"  ({size} · 未下载)")
 
     @staticmethod
     def _joke_line(e):
         tag = f" · {e['tagline']}" if e.get("tagline") else ""
         return (f"  🎪 MiniOS Lite v{e['version']}{tag}{'  —  '}{e['filename']}"
                 f"  ({e['size'] / 1024.0:.0f} KB)")
+
+    def download_joke(self, entry=None):
+        """下载远程选中的整活版（只下载这一个文件，可选、不覆盖正式版、不覆盖已有同名文件）"""
+        if self.busy:
+            return
+        if entry is None:
+            idx = 0
+            try:
+                sel = self.joke_remote_lb.curselection() if self.joke_remote_lb else ()
+                if sel:
+                    idx = sel[0]
+            except tk.TclError:
+                idx = 0
+            pool = self._remote_shown or []
+            if not pool:
+                return
+            entry = pool[max(0, min(len(pool) - 1, idx))]
+        try:
+            fn = str(entry.get("filename") or "")
+            if not _JOKE_FILE_RE.match(fn) or os.path.basename(fn) != fn:
+                raise RuntimeError("整活版文件名不合法")
+            ver = entry.get("version") or fn
+            target = os.path.join(self.root_dir, fn)
+            if os.path.exists(target):
+                self.jokes = detect_joke_versions(self.root_dir)
+                self._render_joke_card()
+                return
+        except Exception as ex:
+            self._write("✗ " + str(ex))
+            return
+        self._write(f"● 正在下载整活版 v{ver}（{fn}）...")
+        self._st("下载整活版…")
+        self._set_badge("下载整活版…", "info")
+
+        def work():
+            try:
+                net = Net(timeout=15, retries=2)
+                data = net.get_bytes(fn)
+                expect = entry.get("sha256") or ""
+                if expect:
+                    got = hashlib.sha256(data).hexdigest().lower()
+                    if got != str(expect).lower():
+                        raise RuntimeError("校验失败：哈希不匹配（文件可能被截断）")
+                try:
+                    compile(data.decode("utf-8-sig"), fn, "exec")
+                except Exception as ex:
+                    raise RuntimeError(f"下载到的文件不是有效的 Python 脚本：{ex}")
+                if os.path.exists(target):
+                    raise RuntimeError("本地已有同名整活版，未覆盖")
+                part = target + ".part"
+                with open(part, "wb") as f:
+                    f.write(data)
+                os.replace(part, target)
+                self.q.put(("jokes_changed", fn))
+                self._log(f"✓ 整活版 v{ver} 已下载到 {fn}（{len(data) / 1024.0:.1f} KB）")
+                self._log("   点「🚀 启动整活版」即可运行；启动前会自动备份原版，"
+                          "不下载也完全不影响正式版。")
+                self._st("整活版已就绪")
+                self.q.put(("badge", (f"整活版 v{ver} 已就绪", "ok")))
+            except Exception as ex:
+                self._log("✗ 整活版下载失败：" + str(ex))
+                self._st("整活版下载失败")
+                self.q.put(("badge", ("整活版下载失败", "err")))
+
+        self._run(work)
 
     def launch_joke(self):
         """启动选中的整活版（独立进程，不动正式版）"""
@@ -1106,6 +1341,13 @@ class UpdateWindow:
     def _set_buttons(self, enable):
         state = tk.NORMAL if enable else tk.DISABLED
         self.check_btn.config(state=state)
+        for b in (getattr(self, "joke_dl_btn", None),
+                  getattr(self, "joke_skip_btn", None)):
+            if b is not None:
+                try:
+                    b.config(state=state)
+                except Exception:
+                    pass
         if not enable:
             self.apply_btn.config(state=tk.DISABLED)
         elif self.manifest and self._has_new():
@@ -1134,6 +1376,12 @@ class UpdateWindow:
             elif kind == "manifest":
                 self.manifest = payload
                 self.new_var.set(payload.get("version", "?"))
+                self.remote_jokes = normalize_remote_jokes(payload)
+                self._render_joke_card()
+            elif kind == "jokes_changed":
+                self.jokes = detect_joke_versions(self.root_dir)
+                self._joke_skip = False
+                self._render_joke_card()
             elif kind == "badge":
                 text, tone = payload
                 self._set_badge(text, tone)

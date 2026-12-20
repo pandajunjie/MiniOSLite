@@ -15,7 +15,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from updater import current_version, sha256_of
+from updater import current_version, sha256_of, detect_joke_versions
 
 # 要发布的系统模块（精确清单，避免把同目录下的作业脚本一起打包）
 # 以后新增模块时，在这里加一行即可
@@ -59,10 +59,23 @@ def build(notes=()):
         print("没有找到 main_os.py，无法确定版本号")
         return None
 
+    # 整活版清单：不放进正式 files（不参与自动更新/体检），只告诉更新界面
+    # 远程有哪些可选整活版，本地没有时用户也能自己选择下载或不下载。
+    jokes = []
+    for e in detect_joke_versions(ROOT):
+        jokes.append({
+            "filename": e["filename"],
+            "version": e["version"],
+            "tagline": e["tagline"],
+            "size": e["size"],
+            "sha256": sha256_of(e["path"]),
+        })
+
     manifest = {
         "version": version,
         "notes": list(notes) or [f"更新到 v{version}"],
         "files": files,
+        "jokes": jokes,
     }
     out = os.path.join(ROOT, "update.json")
     with open(out, "w", encoding="utf-8") as f:
