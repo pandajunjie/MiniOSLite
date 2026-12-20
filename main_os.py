@@ -834,11 +834,9 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         self.net_start()
         self.root.after(1500, self._update_boot_notice)
         
-        # 创建存放图标的容器：用 Label 而不是 Frame，才能把壁纸图片直接铺在
-        # 容器自己身上——Tk 的 Frame 不透明，填满桌面会把图片壁纸整块盖住。
-        self.icons_container = tk.Label(self.bg, bd=0, highlightthickness=0,
-                                        bg=self.current_wallpaper, anchor="nw")
-        self.icons_container.pack(expand=True, fill=tk.BOTH)
+        # 桌面图标不再放进实心容器，直接铺在 self.bg 上（壁纸层 bg_img 在最底下），
+        # 这样图片壁纸能从图标间隙透出来；icons_container 保留为 bg 的别名兼容旧代码。
+        self.icons_container = self.bg
         
         # 首次生成桌面图标
         self.refresh_desktop_icons()
@@ -1993,8 +1991,9 @@ def run(app):
             self._desktop_menu_show = show_menu
         # 图标容器盖住了 bg 的大部分区域，两处都绑上才点得到；
         # 缩放重排后 bg / 容器都是新的，这里重新绑一次
-        for w in (self.bg, self.icons_container):
-            w.bind("<Button-3>", self._desktop_menu_show)
+        for w in (self.bg, getattr(self, "bg_img", None)):
+            if w is not None:
+                w.bind("<Button-3>", self._desktop_menu_show)
 
     def _desktop_menu_refresh(self):
         """右键刷新：绕过内容指纹缓存，强制重建一遍图标"""
@@ -2060,6 +2059,16 @@ def run(app):
         except Exception:
             return Theme.TEXT
 
+    def _clear_icon_cells(self):
+        """清空桌面上的图标画布（图标直接挂在 self.bg 上，不能按子控件全清）"""
+        for cell in getattr(self, "_icon_cells", []) or []:
+            try:
+                cell["cv"].destroy()
+            except Exception:
+                pass
+        self._icon_cells = []
+        self._icon_apps = []
+
     def refresh_desktop_icons(self, force=False):
         """动态刷新桌面图标（内容没变就直接返回，避免每次重建 60+ 控件卡顿）"""
         # 设置里关掉了"显示桌面图标"：直接清空，用特殊签名区分
@@ -2067,11 +2076,7 @@ def run(app):
             if not force and self._desktop_sig == "__hidden__":
                 return
             self._desktop_sig = "__hidden__"
-            try:
-                for w in self.icons_container.winfo_children():
-                    w.destroy()
-            except Exception:
-                pass
+            self._clear_icon_cells()
             return
 
         sig = self._desktop_signature()
@@ -2079,8 +2084,7 @@ def run(app):
             return
         self._desktop_sig = sig
 
-        for widget in self.icons_container.winfo_children():
-            widget.destroy()
+        self._clear_icon_cells()
 
         # 合并成一个列表，按 Windows 桌面的方式平铺（不再分卡片）
         all_apps = [
@@ -2123,16 +2127,10 @@ def run(app):
             rows = max(1, min(ICON_ROWS, int(avail // cell_h)))
         except Exception:
             rows = ICON_ROWS
-        self._create_icon_grid(self.icons_container, all_apps, rows=rows)
-
-        # 让图标从左上角开始排，而不是飘在中间
-        try:
-            self.icons_container.grid_anchor("nw")
-        except Exception:
-            pass
+        self._create_icon_grid(self.bg, all_apps, rows=rows)
 
         # 强制刷新，防止界面卡住不渲染
-        self.icons_container.update_idletasks()
+        self.bg.update_idletasks()
         self._apply_icon_backdrops()
 
 
@@ -2530,12 +2528,26 @@ def run(app):
             d["moved"] = True
             cv = cell["cv"]
             try:
-                cv.grid_forget()          # 从网格里摘出来，跟着鼠标走
+                cv.place_forget()          # 从网格里摘出来，跟着鼠标走
             except Exception:
                 pass
             try:
                 cv.delete("bgimg")        # 拖动时别把壁纸碎片一起拖走
                 cell["bg_photo"] = None
+                _b, _hc, _t = self._icon_palette()
+                cv.configure(bg=_hc)      # 格子底色跟卡片一致，拖起来不会露出黑边框
+                try:
+                    # 把圆角高亮卡片撑到格子边缘，拖动时就是一张完整卡片而不是方框套圆角
+                    co = cv.coords(cell["tile"])
+                    if co and len(co) >= 4:
+                        xs, ys = co[0::2], co[1::2]
+                        x0, x1 = min(xs), max(xs)
+                        y0, y1 = min(ys), max(ys)
+                        if x1 > x0 and y1 > y0:
+                            cv.scale(cell["tile"], (x0 + x1) / 2, (y0 + y1) / 2,
+                                     (x1 - x0 + 8) / (x1 - x0), (y1 - y0 + 8) / (y1 - y0))
+                except Exception:
+                    pass
                 self._paint_icon_cell(cell, True, 1.0)
             except Exception:
                 pass
@@ -2549,7 +2561,14 @@ def run(app):
             px = event.x_root - parent.winfo_rootx() - d["offx"]
             py = event.y_root - parent.winfo_rooty() - d["offy"]
             px = max(0, min(max(0, parent.winfo_width() - cv.winfo_width()), px))
-            py = max(0, min(max(0, parent.winfo_height() - cv.winfo_height()), py))
+            try:
+                bottom = parent.winfo_height()
+                if getattr(self, "taskbar", None) is not None:
+                    bottom = self.taskbar.winfo_rooty() - parent.winfo_rooty()
+                bottom = max(cv.winfo_height(), bottom)
+            except Exception:
+                bottom = parent.winfo_height()
+            py = max(0, min(max(0, bottom - cv.winfo_height()), py))
             cv.place(x=px, y=py)
         except Exception:
             pass
@@ -2693,18 +2712,16 @@ def run(app):
         z = self.zoom()
         cw, ch = int(ICON_CELL_W * z), int(ICON_CELL_H * z)
         # 这一块区域横向最多能放几列
-        # 图标等左、上留出原先 40px 的外边距（容器现在铺满整个桌面，用网格留白）
+        # 图标等左、上留出原先 40px 的外边距（直接 place 在 bg 上，用坐标留白）
         _pad = max(4, int(8 * z))
         _margin = max(8, int(32 * z))
         try:
-            parent.grid_rowconfigure(0, minsize=_margin)
-            parent.grid_columnconfigure(0, minsize=_margin)
             avail_w = parent.winfo_width() - 2 * _margin
             if avail_w <= 1:                     # 布局还没算完（窗口还没 map），按默认窗口宽度估
                 avail_w = int(1020 * z) - 2 * _margin
         except Exception:
             avail_w = int(1020 * z)
-        max_cols = max(1, avail_w // (cw + 20))
+        max_cols = max(1, avail_w // (cw + 2 * _pad + 4))
 
         rows = max(1, rows or ICON_ROWS)
         if -(-len(apps) // rows) > max_cols:     # 列太多会超出右侧 → 每列多放几个
@@ -2723,7 +2740,10 @@ def run(app):
             cell_cv = tk.Canvas(parent, width=cw, height=ch,
                                 bg=base, highlightthickness=0, bd=0,
                                 cursor="hand2")
-            cell_cv.grid(row=row + 1, column=col + 1, padx=_pad, pady=_pad, sticky="nw")
+            ix = _margin + _pad + col * (cw + 2 * _pad)
+            iy = _margin + _pad + row * (ch + 2 * _pad)
+            cell_cv.place(x=ix, y=iy)
+            cell_cv._home_xy = (ix, iy)
 
             tile = minios_ui.draw_round_rect(
                 cell_cv, 4, 4, cw - 4, ch - 4, int(12 * z),
@@ -4017,10 +4037,6 @@ def run(app):
         try:
             self.bg_img.config(image=photo)
             self.bg_img.image = photo
-            # 图标容器自己也显示同一张图（左上对齐），否则实心 Frame 会把壁纸盖住
-            if getattr(self, "icons_container", None) is not None:
-                self.icons_container.config(image=photo)
-                self.icons_container.image = photo
         except Exception:
             return False
         self.prefs["wallpaper_image"] = path
@@ -4041,9 +4057,6 @@ def run(app):
         try:
             self.bg_img.config(image="")
             self.bg_img.image = None
-            if getattr(self, "icons_container", None) is not None:
-                self.icons_container.config(image="")
-                self.icons_container.image = None
         except Exception:
             pass
         if save:
