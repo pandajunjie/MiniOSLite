@@ -834,10 +834,11 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         self.net_start()
         self.root.after(1500, self._update_boot_notice)
         
-        # 创建存放图标的容器
-        self.icons_container = tk.Frame(self.bg, bg=self.current_wallpaper)
-        self.icons_container.pack(expand=True, fill=tk.BOTH,
-                                  padx=int(40 * self.zoom()))
+        # 创建存放图标的容器：用 Label 而不是 Frame，才能把壁纸图片直接铺在
+        # 容器自己身上——Tk 的 Frame 不透明，填满桌面会把图片壁纸整块盖住。
+        self.icons_container = tk.Label(self.bg, bd=0, highlightthickness=0,
+                                        bg=self.current_wallpaper, anchor="nw")
+        self.icons_container.pack(expand=True, fill=tk.BOTH)
         
         # 首次生成桌面图标
         self.refresh_desktop_icons()
@@ -2118,7 +2119,7 @@ def run(app):
             h = self.root.winfo_height()
             if h <= 1:
                 h = self.desktop_size()[1]
-            avail = h - int(52 * z) - 2 * pad
+            avail = h - int(52 * z) - 2 * pad - int(32 * z)
             rows = max(1, min(ICON_ROWS, int(avail // cell_h)))
         except Exception:
             rows = ICON_ROWS
@@ -2621,10 +2622,15 @@ def run(app):
         z = self.zoom()
         cw, ch = int(ICON_CELL_W * z), int(ICON_CELL_H * z)
         # 这一块区域横向最多能放几列
+        # 图标等左、上留出原先 40px 的外边距（容器现在铺满整个桌面，用网格留白）
+        _pad = max(4, int(8 * z))
+        _margin = max(8, int(32 * z))
         try:
-            avail_w = parent.winfo_width()
+            parent.grid_rowconfigure(0, minsize=_margin)
+            parent.grid_columnconfigure(0, minsize=_margin)
+            avail_w = parent.winfo_width() - 2 * _margin
             if avail_w <= 1:                     # 布局还没算完（窗口还没 map），按默认窗口宽度估
-                avail_w = int(1020 * z)
+                avail_w = int(1020 * z) - 2 * _margin
         except Exception:
             avail_w = int(1020 * z)
         max_cols = max(1, avail_w // (cw + 20))
@@ -2646,8 +2652,7 @@ def run(app):
             cell_cv = tk.Canvas(parent, width=cw, height=ch,
                                 bg=base, highlightthickness=0, bd=0,
                                 cursor="hand2")
-            _pad = max(4, int(8 * z))
-            cell_cv.grid(row=row, column=col, padx=_pad, pady=_pad, sticky="nw")
+            cell_cv.grid(row=row + 1, column=col + 1, padx=_pad, pady=_pad, sticky="nw")
 
             tile = minios_ui.draw_round_rect(
                 cell_cv, 1, 1, cw - 1, ch - 1, int(12 * z),
@@ -3933,6 +3938,10 @@ def run(app):
         try:
             self.bg_img.config(image=photo)
             self.bg_img.image = photo
+            # 图标容器自己也显示同一张图（左上对齐），否则实心 Frame 会把壁纸盖住
+            if getattr(self, "icons_container", None) is not None:
+                self.icons_container.config(image=photo)
+                self.icons_container.image = photo
         except Exception:
             return False
         self.prefs["wallpaper_image"] = path
@@ -3951,6 +3960,10 @@ def run(app):
         self._wallpaper_lum = None
         try:
             self.bg_img.config(image="")
+            self.bg_img.image = None
+            if getattr(self, "icons_container", None) is not None:
+                self.icons_container.config(image="")
+                self.icons_container.image = None
         except Exception:
             pass
         if save:
