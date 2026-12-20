@@ -28,6 +28,7 @@ PUBLISH_FILES = [
     "minios_ui.py",       # 配色、按钮、圆角控件、界面动画
     "icons_data.py",
     "icons_data_legacy.py",  # v3.1 之前的旧版彩色图标，给「用回旧版图标」开关用
+    "wallpapers_data.py", # v3.8 内置图片壁纸（6 张 1280×720 PNG 的 base64）
     "settings_icons.py",  # 设置中心的分组线性小标（白色线稿，运行时染色）
     "app_store.py",
     "apps_webview.py",    # 网页浏览器（WebView2，独立进程，商店里可下载）

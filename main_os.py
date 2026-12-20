@@ -8,6 +8,8 @@ import re
 import sys
 import json
 import math
+import base64
+import io
 import random
 import datetime
 import importlib.util
@@ -54,7 +56,7 @@ try:
 except Exception:
     _SETTINGS_ICONS = {}
 
-SYS_NAME = "MiniOS Lite v3.7"
+SYS_NAME = "MiniOS Lite v3.8"
 
 # 设置中心每个分组配哪一个线稿（键和 settings() 里的分组名一致）
 SETTINGS_GLYPHS = {
@@ -119,6 +121,34 @@ THEME_WALLPAPER = {"dark": "#1a1a2e", "light": "#e9eff8",
 # 没装 Pillow 时退回 Tk 自带的 PNG/GIF 解码，效果差一点但能用。
 WALLPAPER_DIR = os.path.join(BASE_DIR, "wallpapers")
 WALLPAPER_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
+
+# 系统自带的内置图片壁纸（base64 PNG 打包在 wallpapers_data.py 里，随更新下发）
+try:
+    from wallpapers_data import BUILTIN_WALLPAPERS
+except Exception:
+    BUILTIN_WALLPAPERS = []
+
+BUILTIN_WALLPAPER_PREFIX = "内置_"
+
+
+def builtin_wallpaper_asset(name):
+    """按名字取内置壁纸的 base64 PNG；没有返回空串"""
+    for n, b64 in BUILTIN_WALLPAPERS:
+        if n == name:
+            return b64
+    return ""
+
+
+def builtin_wallpaper_file_name(name):
+    return f"{BUILTIN_WALLPAPER_PREFIX}{name}.png"
+
+
+def builtin_wallpaper_name_of(path):
+    """路径是内置壁纸（wallpapers/内置_xxx.png）就返回 xxx，否则空串"""
+    base = os.path.basename(path or "")
+    if base.startswith(BUILTIN_WALLPAPER_PREFIX) and base.lower().endswith(".png"):
+        return base[len(BUILTIN_WALLPAPER_PREFIX):-4]
+    return ""
 
 
 def _pil_module():
@@ -826,6 +856,11 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
         saved = self.prefs.get("wallpaper_image") or ""
         if saved and os.path.isfile(saved):
             self.apply_wallpaper_image(saved, save=False)
+        elif saved:
+            # wallpapers/ 被清理过：如果是内置壁纸，就从自带数据里重新释放出来
+            bname = builtin_wallpaper_name_of(saved)
+            if bname:
+                self.apply_builtin_wallpaper(bname, save=False)
 
     # ====================== 第三方应用（插件） ======================
     # 约定：把 .py 丢进 MiniOS\apps\，里面写 NAME / ICON / run(app) 三样东西，
@@ -3864,6 +3899,9 @@ def run(app):
     def wallpaper_name(self):
         img = self.wallpaper_image_path()
         if img:
+            bname = builtin_wallpaper_name_of(img)
+            if bname:
+                return f"内置壁纸：{bname}"
             return f"图片：{os.path.basename(img)}"
         for name, color in WALLPAPER_THEMES:
             if color == self.current_wallpaper:
@@ -3922,6 +3960,41 @@ def run(app):
         except Exception:
             pass
         return True
+
+    # ---------- 内置图片壁纸 ----------
+    def builtin_wallpaper_path(self, name, create=True):
+        """把内置壁纸释放到 wallpapers/内置_<名字>.png，返回路径；失败返回空串"""
+        b64 = builtin_wallpaper_asset(name)
+        if not b64:
+            return ""
+        try:
+            data = base64.b64decode(b64)
+        except Exception:
+            return ""
+        dst = os.path.join(WALLPAPER_DIR, builtin_wallpaper_file_name(name))
+        need = True
+        if os.path.isfile(dst):
+            try:
+                need = os.path.getsize(dst) != len(data)
+            except OSError:
+                need = True
+        if need and create:
+            try:
+                os.makedirs(WALLPAPER_DIR, exist_ok=True)
+                tmp = dst + ".part"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, dst)
+            except Exception:
+                return ""
+        return dst if os.path.isfile(dst) else ""
+
+    def apply_builtin_wallpaper(self, name, save=True):
+        """把一张系统自带的内置图片设为桌面壁纸"""
+        path = self.builtin_wallpaper_path(name)
+        if not path:
+            return False
+        return self.apply_wallpaper_image(path, save=save)
 
     def import_wallpaper_image(self, parent=None):
         """选一张图片当壁纸；会先拷进 MiniOS\\wallpapers\\ 再使用"""
@@ -4608,16 +4681,26 @@ def run(app):
         swatch_row = tk.Frame(g1, bg=Theme.BG_MAIN)
         swatch_row.pack(anchor="w", padx=10, pady=6)
         swatches = {}
+        builtin_btns = {}
 
         def mark_current():
+            img_on = bool(self.wallpaper_image_path())
             for color, btn in swatches.items():
                 try:
-                    on = (color == self.current_wallpaper)
+                    on = (color == self.current_wallpaper) and not img_on
                     btn.config(relief=tk.SOLID if on else tk.FLAT,
                                bd=2 if on else 0,
                                highlightthickness=1 if on else 0,
                                highlightbackground=Theme.ACCENT,
                                highlightcolor=Theme.ACCENT)
+                except Exception:
+                    pass
+            cur_img = self.wallpaper_image_path()
+            cur_bn = builtin_wallpaper_name_of(cur_img) if cur_img else ""
+            for bname, holder in builtin_btns.items():
+                try:
+                    # 缩略图外面套 2px 描边：选中的那张亮起主题强调色
+                    holder.config(bg=Theme.ACCENT if bname == cur_bn else Theme.BG_MAIN)
                 except Exception:
                     pass
 
@@ -4636,6 +4719,75 @@ def run(app):
             b.grid(row=i // 5, column=i % 5, padx=3, pady=3)
             swatches[color] = b
         mark_current()
+
+        # ---- 内置图片壁纸：系统自带，点缩略图直接铺上桌面 ----
+        if BUILTIN_WALLPAPERS:
+            tk.Label(g1, text="🖼 内置图片壁纸（系统自带，点击缩略图直接设为壁纸）",
+                     font=(UI_FONT, 9, "bold"), bg=Theme.BG_MAIN,
+                     fg=Theme.TEXT).pack(anchor="w", padx=12, pady=(6, 2))
+            builtin_row = tk.Frame(g1, bg=Theme.BG_MAIN)
+            builtin_row.pack(anchor="w", padx=10, pady=(0, 4))
+            self._builtin_thumb_refs = []
+
+            def make_thumb(b64, tw=196, th=110):
+                """缩略图：有 Pillow 就等比裁切缩小；没有就用 Tk 自己解 PNG 再缩"""
+                Image, ImageTk = _pil_module()
+                if Image is not None:
+                    try:
+                        im = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+                        sw, sh = im.size
+                        sc = max(tw / sw, th / sh)
+                        nw, nh = max(tw, int(sw * sc + 0.5)), max(th, int(sh * sc + 0.5))
+                        im = im.resize((nw, nh), Image.LANCZOS)
+                        left, top = (nw - tw) // 2, (nh - th) // 2
+                        im = im.crop((left, top, left + tw, top + th))
+                        return ImageTk.PhotoImage(im)
+                    except Exception:
+                        pass
+                try:
+                    ph = tk.PhotoImage(data=b64)
+                    z = max(1, -(-ph.width() // tw), -(-ph.height() // th))
+                    if z > 1:
+                        ph = ph.subsample(z)
+                    return ph
+                except Exception:
+                    return None
+
+            def pick_builtin(name):
+                if not self.apply_builtin_wallpaper(name):
+                    wall_tip.config(text=f"内置壁纸「{name}」设置失败", fg=Theme.BTN_DANGER)
+                    return
+                wall_tip.config(text=f"当前：{self.wallpaper_name()}", fg=Theme.BTN_SUCCESS)
+                mark_current()
+                try:
+                    self.toast(f"壁纸已换成内置图片：{name}", icon="🖼")
+                except Exception:
+                    pass
+
+            for idx, (bname, b64) in enumerate(BUILTIN_WALLPAPERS):
+                cell = tk.Frame(builtin_row, bg=Theme.BG_MAIN)
+                cell.grid(row=idx // 3, column=idx % 3, padx=5, pady=4)
+                pic = tk.Frame(cell, bg=Theme.BG_MAIN)
+                pic.pack()
+                thumb = make_thumb(b64)
+                if thumb is not None:
+                    self._builtin_thumb_refs.append(thumb)
+                    b = tk.Button(pic, image=thumb, bd=0, relief=tk.FLAT,
+                                  bg=Theme.BG_PANEL, activebackground=Theme.BG_MAIN,
+                                  cursor="hand2", highlightthickness=0,
+                                  command=lambda n=bname: pick_builtin(n))
+                else:
+                    b = tk.Button(pic, text="🖼 " + bname, width=22, height=5,
+                                  bd=0, relief=tk.FLAT, bg=Theme.BG_PANEL,
+                                  fg=Theme.TEXT, activebackground=Theme.BG_HOVER,
+                                  activeforeground=Theme.TEXT, cursor="hand2",
+                                  font=(UI_FONT, 9),
+                                  command=lambda n=bname: pick_builtin(n))
+                b.pack(padx=2, pady=2)
+                tk.Label(cell, text=bname, font=(UI_FONT, 8),
+                         bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(pady=(2, 0))
+                builtin_btns[bname] = pic
+            mark_current()
 
         def custom_color():
             c = colorchooser.askcolor(title="选择壁纸颜色", parent=win)[1]
@@ -4664,6 +4816,7 @@ def run(app):
                 return
             self.clear_wallpaper_image()
             wall_tip.config(text=f"当前：{self.wallpaper_name()}", fg=Theme.BTN_SUCCESS)
+            mark_current()
 
         HoverButton(bottom_row, "🖼 导入图片", do_import, Theme.BTN_SUCCESS,
                     width=12).pack(side=tk.LEFT, padx=(8, 0))
