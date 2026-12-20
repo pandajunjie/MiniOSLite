@@ -2133,6 +2133,7 @@ def run(app):
 
         # 强制刷新，防止界面卡住不渲染
         self.icons_container.update_idletasks()
+        self._apply_icon_backdrops()
 
 
     # ====================== Windows 风格图标网格 ======================
@@ -2452,8 +2453,17 @@ def run(app):
         """把一格的悬停状态画出来。prog 是动画进度：0=完全普通，1=完全悬停"""
         try:
             cv = cell["cv"]
-            base, hotc, _ = self._icon_palette()
-            if hot:
+            base, hotc, text = self._icon_palette()
+            if cell.get("bg_photo") is not None:
+                # 图片壁纸：平时完全透明（底图就是壁纸本身），悬停时才浮出一块毛玻璃卡片
+                glass = "#0b1220" if text == "#ffffff" else "#f8fafc"
+                if hot:
+                    fill = glass if prog > 0.12 else ""
+                    outline = Theme.ACCENT if prog > 0.35 else ""
+                else:
+                    fill = ""
+                    outline = Theme.ACCENT if 0.3 < prog < 0.97 else ""
+            elif hot:
                 fill = minios_ui.mix(base, hotc, prog)
                 outline = minios_ui.mix(fill, Theme.ACCENT, prog) if prog > 0.02 else ""
             else:
@@ -2464,6 +2474,8 @@ def run(app):
             cx = cell.get("cx") or (cell["cv"].winfo_width() // 2) or (ICON_CELL_W // 2)
             cv.coords(cell["glyph"], cx, cell["gy"] - lift)
             cv.coords(cell["cap"], cx, cell["cy"] - lift)
+            if cell.get("cap_shadow"):
+                cv.coords(cell["cap_shadow"], cx + 1, cell["cy"] - lift + 1)
         except Exception:
             pass
 
@@ -2482,11 +2494,13 @@ def run(app):
         try:
             cv.move("glyph", 0, 1)
             cv.move("cap", 0, 1)
+            cv.move("capsh", 0, 1)
 
             def back():
                 try:
                     cv.move("glyph", 0, -1)
                     cv.move("cap", 0, -1)
+                    cv.move("capsh", 0, -1)
                 except Exception:
                     pass
             cv.after(90, back)
@@ -2517,6 +2531,12 @@ def run(app):
             cv = cell["cv"]
             try:
                 cv.grid_forget()          # 从网格里摘出来，跟着鼠标走
+            except Exception:
+                pass
+            try:
+                cv.delete("bgimg")        # 拖动时别把壁纸碎片一起拖走
+                cell["bg_photo"] = None
+                self._paint_icon_cell(cell, True, 1.0)
             except Exception:
                 pass
             try:
@@ -2601,9 +2621,60 @@ def run(app):
                 if cell["glyph_kind"] == "text":
                     cell["cv"].itemconfigure(cell["glyph"], fill=text)
                 cell["cv"].itemconfigure(cell["cap"], fill=text)
+                if cell.get("cap_shadow"):
+                    cell["cv"].itemconfigure(
+                        cell["cap_shadow"],
+                        fill="#000000" if text == "#ffffff" else "#ffffff")
                 self._paint_icon_cell(cell, False, 1.0)
             except Exception:
                 pass
+        self._apply_icon_backdrops()
+
+    def _apply_icon_backdrops(self):
+        """图片壁纸下，给每个图标格子从壁纸里裁一块同位置的底图，
+        看起来就像图标直接浮在壁纸上（Tk 控件没法真透明，只能这样模拟）。"""
+        scaled = getattr(self, "_wallpaper_scaled", None)
+        Image, ImageTk = _pil_module()
+        cells = getattr(self, "_icon_cells", [])
+        if scaled is None or ImageTk is None or not cells:
+            for cell in cells:
+                try:
+                    cell["cv"].delete("bgimg")
+                    cell["bg_photo"] = None
+                    self._paint_icon_cell(cell, False, 1.0)
+                except Exception:
+                    pass
+            return
+        try:
+            bw, bh = self.bg.winfo_width(), self.bg.winfo_height()
+            bx, by = self.bg.winfo_rootx(), self.bg.winfo_rooty()
+        except Exception:
+            return
+        for cell in cells:
+            cv = cell["cv"]
+            try:
+                cv.delete("bgimg")
+                x = cv.winfo_rootx() - bx
+                y = cv.winfo_rooty() - by
+                cw2, ch2 = cv.winfo_width(), cv.winfo_height()
+                if cw2 <= 1 or ch2 <= 1:
+                    cw2, ch2 = int(cv.cget("width")), int(cv.cget("height"))
+                x0 = max(0, min(max(0, scaled.width - 1), x))
+                y0 = max(0, min(max(0, scaled.height - 1), y))
+                x1 = min(scaled.width, x0 + cw2)
+                y1 = min(scaled.height, y0 + ch2)
+                crop = scaled.crop((x0, y0, x1, y1))
+                if crop.size != (cw2, ch2):
+                    canvas = Image.new("RGB", (cw2, ch2), "#0e1016")
+                    canvas.paste(crop, (0, 0))
+                    crop = canvas
+                ph = ImageTk.PhotoImage(crop)
+                cv.create_image(0, 0, anchor="nw", image=ph, tags="bgimg")
+                cv.tag_lower("bgimg")
+                cell["bg_photo"] = ph
+                self._paint_icon_cell(cell, False, 1.0)
+            except Exception:
+                cell["bg_photo"] = None
 
     def ui_scale(self):
         """设置里的「字号」倍率（小 0.9 / 标准 1.0 / 大 1.15 / 特大 1.3）"""
@@ -2655,7 +2726,7 @@ def run(app):
             cell_cv.grid(row=row + 1, column=col + 1, padx=_pad, pady=_pad, sticky="nw")
 
             tile = minios_ui.draw_round_rect(
-                cell_cv, 1, 1, cw - 1, ch - 1, int(12 * z),
+                cell_cv, 4, 4, cw - 4, ch - 4, int(12 * z),
                 fill=base, outline="", tags="tile")
 
             img = self._icon_image(name)
@@ -2675,12 +2746,18 @@ def run(app):
                                             fill=text, tags="glyph")
                 kind = "text"
 
+            cap_sh = cell_cv.create_text(
+                cw // 2 + 1, int(62 * z) + 1, text=name,
+                font=(UI_FONT, -cap_px),
+                fill="#000000" if text == "#ffffff" else "#ffffff",
+                width=cw - 8, justify="center", anchor="n", tags="capsh")
             cap = cell_cv.create_text(cw // 2, int(62 * z), text=name,
                                       font=(UI_FONT, -cap_px), fill=text,
                                       width=cw - 8, justify="center",
                                       anchor="n", tags="cap")
 
             cell = {"cv": cell_cv, "tile": tile, "glyph": glyph, "cap": cap,
+                    "cap_shadow": cap_sh, "bg_photo": None,
                     "gy": gy, "cy": int(62 * z), "cx": cw // 2,
                     "glyph_kind": kind, "name": name, "idx": idx, "cmd": cmd}
             self._icon_cells.append(cell)
@@ -3930,7 +4007,9 @@ def run(app):
             pass
         if w <= 1 or h <= 1:      # 窗口还没完成布局，用默认尺寸
             w, h = 1100, 720
-        photo, lum = build_wallpaper_photo(path, w, h)
+        holder = {}
+        photo, lum = build_wallpaper_photo(path, w, h, holder=holder)
+        self._wallpaper_scaled = holder.get("scaled")   # 给图标格子做「透明」背景用
         if photo is None:
             return False
         self._wallpaper_photo = photo     # 保住引用，否则图片会被回收成空白
@@ -3958,6 +4037,7 @@ def run(app):
         self.prefs["wallpaper_image"] = ""
         self._wallpaper_photo = None
         self._wallpaper_lum = None
+        self._wallpaper_scaled = None
         try:
             self.bg_img.config(image="")
             self.bg_img.image = None
