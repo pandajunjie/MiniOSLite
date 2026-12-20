@@ -173,6 +173,24 @@ AI_GUN_DPS = 5.2             # 人机每级炮台的每秒伤害（比玩家的�
 AI_MAX_GUNS = 4              # 人机最多摆几台炮
 AI_BED_REGEN = 0.012         # 人机床每秒自回 1.2% 上限，别一晚上被打穿
 
+# ---------- 局域网联机：4 人合作守门模式 ----------
+# 4 个真人玩家同住一间屋、共守一扇公共门；每人有自己的金币 / 床 / 炮台 / 科研。
+COOP_COLORS = ("#7cf3ff", "#ff9f6e", "#ff8ad8", "#9be37a")
+# 四张床在屋里左边摆 2×2（中心点），把右边留给公共设施格子
+COOP_BED_POS = ((64.0, 105.0), (176.0, 105.0), (64.0, 300.0), (176.0, 300.0))
+COOP_BED_W, COOP_BED_H = 100, 130
+# 合作模式的公共建造格子：从床铺右边开始，排到公共门前的走道边
+# 故意对齐单机 SLOTS 的 x 列（320~540），这样可以直接借用单机的 draw_furn 画设施
+COOP_SLOT_XS = (320, 375, 430, 485, 540)
+COOP_SLOT_YS = tuple(range(72, 400, 50))
+COOP_SLOTS = [(x, y) for y in COOP_SLOT_YS for x in COOP_SLOT_XS]   # 5 列 × 7 行 = 35 格
+COOP_RANGE_BONUS = 80        # 4 人共用 21 个战斗位，射程统一加长一点才够得着走廊里的鬼
+
+def coop_slot_to_global(cidx):
+    """合作模式格子下标 → 单机 SLOTS 下标（两者网格对齐，仅用于复用 draw_furn）"""
+    row, col = divmod(int(cidx), 5)
+    return row * 7 + (2 + col)
+
 # 标准模式只有一只鬼：打死它才算彻底通关；没打死它会逃回巢穴回血，下一夜满血回来。
 WIN_NIGHT = 1
 
@@ -197,7 +215,25 @@ class DormGame:
 
     # ==================== 状态 ====================
     def reset(self):
+        self.mode = getattr(self, "mode", "standard")
+        self.slots = COOP_SLOTS if self.mode == "coop" else SLOTS
         self.tech.reset(3)             # 重开一局：科研回到 3 点
+        # ---- 4 人合作守门：每人独立经济 / 贡献统计 / 事件队列 ----
+        self.coop_active = [True, False, False, False]
+        self.coop_names = ["房主", AI_NAMES[0][0], AI_NAMES[1][0], AI_NAMES[2][0]]
+        self.coop_pick = ["gun", "gun", "gun", "gun"]
+        self.coop_door_contrib = [0, 0, 0, 0]   # 每人修/建/升公共门的次数
+        self.coop_door_paid = [0.0, 0.0, 0.0, 0.0]
+        self.coop_kills = [0, 0, 0, 0]
+        self.coop_coin_pool = [0.0, 0.0, 0.0, 0.0]
+        self.coop_coin_cd = [COIN_BURST_EVERY] * 4
+        self.coop_fx = []              # 发给客户端的横幅事件（带 seq，防重复）
+        self.coop_seq = 0
+        self.coop_scale = 1.0          # 鬼的血量倍率（按真人数放大）
+        self.coop_atk_scale = 1.0      # 鬼的攻击倍率
+        self.coop_night_kills = 0
+        self.coop_night_total = 0
+        self.coop_auto_cd = [2.0, 2.0, 2.0, 2.0]
         self.coins = float(START_COINS)
         self.lightning = 0.0           # 闪电：后期升级材料
         self.bed_lv = 1
@@ -259,6 +295,7 @@ class DormGame:
                 "hit": 0.0, "msg": "在铺床单",
                 "human": False,            # 局域网联机：这个房间被真人玩家接管了
                 "auto": False,             # 联机玩家开了「AI 托管」
+                "active": False,           # 合作守门：这个座位这局有没有真人（或托管玩家）
             })
 
     # ==================== 局域网联机（房主侧） ====================
@@ -631,6 +668,8 @@ class DormGame:
         动作格式：click:x:y（点格子摆或升）· rclick:x:y（拆）· pick:<种类> ·
         build:<种类> / upg:<种类> / sell:<种类>（自动找位/最低级那个，兼容老按钮）·
         bed / door / tech:<rate|gold|door> / auto"""
+        if self.mode == "coop":
+            return self.coop_action(seat, act)
         seat = int(seat)
         if not (1 <= seat <= len(self.ai)):
             return False, "座位不对"
@@ -713,6 +752,1079 @@ class DormGame:
             lo = min(cand, key=lambda b: b["lv"])
             return self._seat_remove(room, lo["slot"])
         return False, "不认识这个操作"
+
+    # ==================== 4 人合作守门模式（房主权威模拟） ====================
+    def coop_setup(self, players):
+        """开一局合作守门。players = [(seat, name), ...]，seat 0 是房主，1~3 是客人。
+        4 个真人同住一间屋、共守一扇公共门；每人独立金币 / 床 / 炮台 / 科研。"""
+        prev_seq = int(getattr(self, "coop_seq", 0))
+        self.mode = "coop"
+        self.slots = COOP_SLOTS
+        self.reset()
+        self.coop_seq = prev_seq          # 重开一局也保持递增，客户端不会把新事件当成看过的旧事件
+        self.mode = "coop"
+        self.slots = COOP_SLOTS
+        names = {}
+        for seat, nm in players:
+            try:
+                s = int(seat)
+            except Exception:
+                continue
+            if 0 <= s <= 3:
+                names[s] = (str(nm or "").strip() or f"玩家{s}")[:8]
+        names[0] = names.get(0, "房主")
+        self.coop_active = [s in names for s in range(4)]
+        self.coop_active[0] = True
+        self.coop_names = [names.get(s, f"玩家{s}") for s in range(4)]
+        # 房主自己的初始状态
+        self.coins = float(START_COINS)
+        self.lightning = 0.0
+        self.bed_lv = 1
+        self.bed_hp = float(BED_HP)
+        self.sleeping = False
+        self.furn = {}
+        self.tech.reset(3)
+        self.alive0 = True
+        self.coop_door_contrib = [0, 0, 0, 0]
+        self.coop_door_paid = [0.0, 0.0, 0.0, 0.0]
+        self.coop_kills = [0, 0, 0, 0]
+        self.coop_coin_pool = [0.0, 0.0, 0.0, 0.0]
+        self.coop_coin_cd = [COIN_BURST_EVERY] * 4
+        self.coop_pick = ["gun", "gun", "gun", "gun"]
+        self.coop_auto_cd = [2.0, 2.0, 2.0, 2.0]
+        # 客人玩家（1~3 号座位）：完整房状态，床/炮台都在公共屋里
+        for seat in range(1, 4):
+            room = self.ai[seat - 1]
+            if self.coop_active[seat]:
+                room["active"] = True
+                room["alive"] = True
+                room["human"] = True
+                room["auto"] = False
+                room["name"] = self.coop_names[seat]
+                room["color"] = COOP_COLORS[seat]
+                room["coins"] = float(START_COINS)
+                room["bed_lv"] = 1
+                room["bed_hp"] = float(BED_HP)
+                self._seat_to_full(room)      # 建 furn 字典 / 科研 / 闪电
+                room["coins"] = float(START_COINS)
+                room["bed_lv"] = 1
+                room["bed_hp"] = float(BED_HP)
+                room["sleeping"] = False
+                room["auto"] = False
+                room["furn"] = {}
+                room["lightning"] = 0.0
+                room["tech"].reset(3)
+                room["pick"] = "gun"
+                room["msg"] = "合作守门"
+                room["think"] = self.rng.uniform(1.5, 3.0)
+                room["fx"] = []
+                room["fx_cd"] = 0.0
+                room["hit"] = 0.0
+                room["box"] = None
+                room["box_cd"] = self.rng.uniform(BOX_SPAWN_MIN, BOX_SPAWN_MAX)
+                room["door_lv"] = 1
+                room["door_hp"] = float(DOOR_HP)
+                room["active"] = True
+                room["alive"] = True
+                room["human"] = True
+                self._seat_sync(room)
+            else:
+                room["active"] = False
+                room["alive"] = False
+                room["human"] = False
+                room["auto"] = False
+                room["msg"] = "空位"
+        self.door_lv = 1
+        self.door_hp = float(self.door_max)
+        n = max(1, sum(1 for a in self.coop_active if a))
+        self.coop_scale = 1.0 + 0.85 * (n - 1)      # 4 人：鬼血 ×3.55
+        self.coop_atk_scale = 1.0 + 0.30 * (n - 1)  # 4 人：鬼攻 ×1.90
+        self.phase = "prep"
+        self.night = 0
+        self.timer = float(PREP_TIME)
+        self.kills = 0
+        self.ghosts = []
+        self.spawn_left = 0
+        self.spawn_plan = []
+        self.spawn_cd = 0.0
+        self.bullets = []
+        self.zaps = []
+        self.blasts = []
+        self.sparks = []
+        self.flashes = []
+        self.box = None
+        self.box_cd = self.rng.uniform(18.0, 26.0)
+        self.uid = 1
+        self.events = []
+        self.msg = ("👥 4 人合作守门：共守一扇公共门，每人独立金币 / 自己的床 / 自己的炮台；"
+                    "鬼从走廊来砸门，门破进屋拆床——谁不修门，谁就是内鬼")
+        self._coop_announce("wave", "👥 4 人合作守门",
+                            "共守公共门，谁不修门谁是内鬼")
+
+    # ---------- 合作模式的读写小助手（seat 0 = 房主属性，1~3 = self.ai 里的玩家） ----------
+    def _coop_is_active(self, seat):
+        seat = int(seat)
+        if seat == 0:
+            return True
+        return 1 <= seat <= 3 and bool(self.ai[seat - 1].get("active", False))
+
+    def _coop_alive(self, seat):
+        seat = int(seat)
+        if seat == 0:
+            return bool(getattr(self, "alive0", True)) and self.bed_hp > 0
+        if not (1 <= seat <= 3):
+            return False
+        r = self.ai[seat - 1]
+        return (bool(r.get("active", False)) and bool(r.get("alive", False))
+                and r.get("bed_hp", 0) > 0)
+
+    def _coop_active_seats(self):
+        return [s for s in range(4) if self._coop_is_active(s)]
+
+    def _coop_alive_seats(self):
+        return [s for s in range(4) if self._coop_alive(s)]
+
+    def coop_name(self, seat):
+        seat = int(seat)
+        return self.coop_names[seat] if 0 <= seat < 4 else "?"
+
+    def coop_color(self, seat):
+        seat = int(seat)
+        return COOP_COLORS[seat] if 0 <= seat < 4 else "#ffffff"
+
+    def _coop_furn(self, seat):
+        if int(seat) == 0:
+            return self.furn
+        r = self.ai[int(seat) - 1]
+        if not isinstance(r.get("furn"), dict):
+            self._seat_to_full(r)
+        return r["furn"]
+
+    def _coop_tech(self, seat):
+        if int(seat) == 0:
+            return self.tech
+        r = self.ai[int(seat) - 1]
+        if r.get("tech") is None:
+            self._seat_to_full(r)
+        return r["tech"]
+
+    def _coop_coins(self, seat):
+        if int(seat) == 0:
+            return self.coins
+        return self.ai[int(seat) - 1].get("coins", 0.0)
+
+    def _coop_add_coins(self, seat, d):
+        if int(seat) == 0:
+            self.coins += d
+        else:
+            r = self.ai[int(seat) - 1]
+            r["coins"] = r.get("coins", 0.0) + d
+
+    def _coop_light(self, seat):
+        if int(seat) == 0:
+            return self.lightning
+        return self.ai[int(seat) - 1].get("lightning", 0.0)
+
+    def _coop_add_light(self, seat, d):
+        if int(seat) == 0:
+            self.lightning += d
+        else:
+            r = self.ai[int(seat) - 1]
+            r["lightning"] = r.get("lightning", 0.0) + d
+
+    def _coop_bed_lv(self, seat):
+        if int(seat) == 0:
+            return self.bed_lv
+        return self.ai[int(seat) - 1].get("bed_lv", 1)
+
+    def _coop_bed_hp(self, seat):
+        if int(seat) == 0:
+            return self.bed_hp
+        return self.ai[int(seat) - 1].get("bed_hp", 0.0)
+
+    @staticmethod
+    def _coop_bed_max_lv(lv):
+        return BED_HP * (1 + BED_HP_STEP * (max(1, int(lv)) - 1))
+
+    def _coop_bed_max(self, seat):
+        return self._coop_bed_max_lv(self._coop_bed_lv(seat))
+
+    def _coop_sleeping(self, seat):
+        if int(seat) == 0:
+            return bool(self.sleeping)
+        return bool(self.ai[int(seat) - 1].get("sleeping", True))
+
+    def _coop_set_sleeping(self, seat, val):
+        if int(seat) == 0:
+            self.sleeping = bool(val)
+        else:
+            self.ai[int(seat) - 1]["sleeping"] = bool(val)
+
+    def _coop_income(self, seat):
+        lv = self._coop_bed_lv(seat)
+        base = BED_INCOME * (1 + BED_INCOME_STEP * (lv - 1))
+        t = self._coop_tech(seat)
+        mul = (SLEEP_MULT if self._coop_sleeping(seat) else 1.0)
+        return base * mul * (t.gold_mul if t is not None else 1.0)
+
+    def _coop_bolt_rate(self, seat):
+        if int(seat) == 0:
+            return self.bolt_rate
+        return self.seat_bolt_rate(self.ai[int(seat) - 1])
+
+    def _coop_note(self, seat, text):
+        """把一条短消息记在玩家自己那一侧（房主侧界面直接看 msg_var，客人靠 toast）"""
+        if int(seat) == 0:
+            return
+        r = self.ai[int(seat) - 1]
+        r["msg"] = str(text)[:12]
+
+    def _coop_announce(self, kind, title, sub=""):
+        """给客户端广播的一条横幅事件（带递增 seq，客户端只显示没看过的）"""
+        self.coop_seq += 1
+        self.coop_fx.append({"seq": self.coop_seq, "kind": kind,
+                             "title": title, "sub": sub})
+        if len(self.coop_fx) > 24:
+            self.coop_fx = self.coop_fx[-24:]
+
+    def _coop_slot_owner(self, idx):
+        if idx is None:
+            return None
+        for s in self._coop_active_seats():
+            if idx in self._coop_furn(s):
+                return s
+        return None
+
+    def coop_nearest_slot(self, x, y, limit=64):
+        best, bd = None, limit
+        for i, (sx, sy) in enumerate(COOP_SLOTS):
+            d = math.hypot(sx - x, sy - y)
+            if d <= bd:
+                best, bd = i, d
+        return best
+
+    def _coop_bed_at(self, x, y):
+        for s in self._coop_active_seats():
+            bx, by = COOP_BED_POS[s]
+            if abs(x - bx) <= COOP_BED_W / 2 + 6 and abs(y - by) <= COOP_BED_H / 2 + 6:
+                return s
+        return None
+
+    def _coop_free_slot(self):
+        empty = [i for i in range(len(COOP_SLOTS))
+                 if self._coop_slot_owner(i) is None]
+        if not empty:
+            return None
+        empty.sort(key=lambda i: (COOP_SLOTS[i][0] - DOOR_X) ** 2
+                   + (COOP_SLOTS[i][1] - DOOR_Y) ** 2)
+        return empty[0]
+
+    def coop_dropout(self, seat):
+        """客人中途掉线：床和炮台都留着，交给 AI 托管（不拆掉队友的家当）"""
+        seat = int(seat)
+        if not (1 <= seat <= 3):
+            return
+        room = self.ai[seat - 1]
+        if not room.get("active", False):
+            return
+        room["human"] = False
+        room["auto"] = True
+        room["msg"] = "掉线托管"
+        room["think"] = 0.5
+
+    # ---------- 玩家操作（房主 seat 0 和客人 1~3 走同一套） ----------
+    def coop_action(self, seat, act):
+        try:
+            seat = int(seat)
+        except Exception:
+            return False, "座位不对"
+        if not (0 <= seat <= 3) or not self._coop_is_active(seat):
+            return False, "这个位置现在没有玩家"
+        if self.phase == "over":
+            return False, "这一局已经结束了，等房主重开"
+        act = str(act or "")
+        if act.startswith("pick:"):
+            k = act.split(":", 1)[1]
+            if k not in FURN:
+                return False, "没有这种设施"
+            self.coop_pick[seat] = k
+            return True, f"当前要摆：{BUILD_ICON.get(k, '')} {FURN[k]['name']}"
+        if act == "auto":
+            if seat == 0:
+                return False, "房主自己操作，不能 AI 托管"
+            room = self.ai[seat - 1]
+            room["auto"] = not room.get("auto", False)
+            room["msg"] = "托管中" if room["auto"] else "手动操作"
+            room["think"] = 0.4
+            return True, ("🤖 AI 托管已开，房主帮你点" if room["auto"]
+                          else "🎮 已收回手动操作")
+        if not self._coop_alive(seat):
+            return False, "你的床已经被拆了，正在观战"
+        if act == "sleep":
+            cur = self._coop_sleeping(seat)
+            self._coop_set_sleeping(seat, not cur)
+            return True, ("😴 躺下了：产金 ×%.0f" % SLEEP_MULT if not cur
+                          else "😴 起床了")
+        if act == "bed":
+            return self.coop_bed_up(seat)
+        if act == "door":
+            return self.coop_door(seat)
+        if act.startswith("tech:"):
+            return self.coop_tech(seat, act.split(":", 1)[1])
+        if act.startswith("click:") or act.startswith("rclick:"):
+            right = act.startswith("r")
+            try:
+                _op, xs, ys = act.split(":", 2)
+                x, y = float(xs), float(ys)
+            except Exception:
+                return False, "位置不对"
+            return self.coop_click(seat, x, y, right)
+        if act.startswith("build:") or act in ("gun", "mine"):
+            k = act.split(":", 1)[1] if ":" in act else act
+            if k not in FURN:
+                return False, "没有这种设施"
+            idx = self._coop_free_slot()
+            if idx is None:
+                return False, "屋里摆满了"
+            return self.coop_build(seat, idx, k)
+        if act.startswith("upg:") or act == "gun_up":
+            k = act.split(":", 1)[1] if ":" in act else "gun"
+            if k not in FURN:
+                return False, "没有这种设施"
+            cand = [b for b in self._coop_furn(seat).values() if b["kind"] == k]
+            if not cand:
+                return False, f"还没有{FURN[k]['name']}，先造一个"
+            lo = min(cand, key=lambda b: b["lv"])
+            return self.coop_upgrade(seat, lo["slot"])
+        if act.startswith("sell:"):
+            k = act.split(":", 1)[1]
+            cand = [b for b in self._coop_furn(seat).values() if b["kind"] == k]
+            if not cand:
+                return False, "没有可拆的"
+            lo = min(cand, key=lambda b: b["lv"])
+            return self.coop_remove(seat, lo["slot"])
+        return False, "不认识这个操作"
+
+    def coop_click(self, seat, x, y, right=False):
+        if not self._coop_alive(seat):
+            return False, "你的床已经被拆了，正在观战"
+        if not right and self.box is not None and math.hypot(
+                self.box["x"] - x, self.box["y"] - y) <= 30:
+            return self._coop_open_box(seat)
+        idx = self.coop_nearest_slot(x, y)
+        if right:
+            if idx is None:
+                return False, "这里没有设施可拆"
+            owner = self._coop_slot_owner(idx)
+            if owner is None:
+                return False, "这里没有设施可拆"
+            if owner != seat:
+                return False, f"这是 {self.coop_name(owner)} 的设施，不能拆"
+            return self.coop_remove(seat, idx)
+        if idx is not None:
+            owner = self._coop_slot_owner(idx)
+            if owner is not None:
+                if owner == seat:
+                    return self.coop_upgrade(seat, idx)
+                return False, f"这是 {self.coop_name(owner)} 的设施，让 TA 自己升"
+            kind = self.coop_pick[seat] if 0 <= seat < 4 else "gun"
+            return self.coop_build(seat, idx, kind)
+        bs = self._coop_bed_at(x, y)
+        if bs is not None:
+            if bs == seat:
+                return self.coop_bed_up(seat)
+            return False, f"这是 {self.coop_name(bs)} 的床，不能动"
+        return False, "点公共房间的空格子摆设施，点自己的床升床"
+
+    def coop_build(self, seat, idx, kind):
+        if not (0 <= idx < len(COOP_SLOTS)):
+            return False, "位子不对"
+        owner = self._coop_slot_owner(idx)
+        if owner is not None:
+            return False, f"这个格子已经有 {self.coop_name(owner)} 的设施了"
+        spec = FURN.get(kind)
+        if spec is None:
+            return False, "没有这种设施"
+        have = self._coop_coins(seat)
+        if have < spec["cost"]:
+            return False, f"金币不够（{spec['name']}要 {spec['cost']}）"
+        bolt = spec.get("bolt", 0)
+        if bolt and self._coop_light(seat) + 1e-9 < bolt:
+            return False, f"闪电不够（要 ⚡{bolt}，先造游戏机）"
+        self._coop_add_coins(seat, -spec["cost"])
+        if bolt:
+            self._coop_add_light(seat, -bolt)
+        self._coop_furn(seat)[idx] = {
+            "kind": kind, "lv": 1, "hp": float(spec["hp"]),
+            "max": float(spec["hp"]), "cd": 0.0, "slot": idx,
+            "gslot": coop_slot_to_global(idx), "hit": 0.0, "owner": seat}
+        self._coop_note(seat, f"放好了{spec['name']}")
+        return True, (f"{BUILD_ICON.get(kind, '')} 放好了{spec['name']}"
+                      + (f"（耗⚡{bolt}）" if bolt else f"（{spec['cost']} 金币）")
+                      + f" · 余 {int(self._coop_coins(seat))}")
+
+    def coop_upgrade(self, seat, idx):
+        furn = self._coop_furn(seat)
+        b = furn.get(idx)
+        if not b:
+            return False, "这里什么都没有"
+        if b.get("owner", seat) != seat:
+            return False, "这不是你的设施"
+        spec = FURN[b["kind"]]
+        if spec.get("mine"):
+            if b["lv"] >= MINE_MAX_LV:
+                return False, f"矿场已经满级（Lv{MINE_MAX_LV}）"
+            bolts = self.mine_up_bolt(b["lv"])
+            if self._coop_light(seat) + 1e-9 < bolts:
+                return False, f"闪电不够（要 ⚡{bolts}，矿场只能靠闪电升级）"
+            self._coop_add_light(seat, -bolts)
+            b["lv"] += 1
+            b["max"] += 25
+            b["hp"] = b["max"]
+            tier = MINE_TIERS[b["lv"] - 1][0]
+            self._coop_note(seat, f"矿场升级成{tier}")
+            return True, (f"⛏ 矿场升级成{tier}（耗⚡{bolts}）："
+                          f"{self.mine_income(b['lv']):.1f}/秒")
+        cost = int(spec["cost"] * 0.7) * b["lv"]
+        if self._coop_coins(seat) < cost:
+            return False, f"金币不够（升级{spec['name']}要 {cost}）"
+        self._coop_add_coins(seat, -cost)
+        b["lv"] += 1
+        b["max"] += 30
+        b["hp"] = b["max"]
+        self._coop_note(seat, f"{spec['name']}升到 {b['lv']} 级")
+        return True, f"{BUILD_ICON.get(b['kind'], '')} {spec['name']}升到 Lv{b['lv']}（花 {cost}）"
+
+    def coop_remove(self, seat, idx):
+        furn = self._coop_furn(seat)
+        b = furn.get(idx)
+        if not b:
+            return False, "这里什么都没有"
+        if b.get("owner", seat) != seat:
+            return False, "这不是你的设施"
+        furn.pop(idx, None)
+        spec = FURN[b["kind"]]
+        if spec.get("mine"):
+            self._coop_add_light(seat, 1)
+            self._coop_note(seat, "拆掉矿场")
+            return True, "⛏ 拆掉矿场，返还 ⚡1"
+        back = spec["cost"] // 2
+        self._coop_add_coins(seat, back)
+        self._coop_note(seat, f"拆掉{spec['name']}")
+        return True, f"拆掉{spec['name']}，返还 {back}"
+
+    def coop_bed_up(self, seat):
+        lv = self._coop_bed_lv(seat)
+        if lv >= MAX_BED_LV:
+            return False, f"床已经满级（Lv{MAX_BED_LV}）"
+        cost = int(BED_UP_COST * BED_UP_COST_MULT ** (lv - 1))
+        bolts = BED_LV_COST.get(lv, 0)
+        if self._coop_coins(seat) < cost:
+            return False, f"金币不够（升床要 {cost}）"
+        if bolts and self._coop_light(seat) + 1e-9 < bolts:
+            return False, f"闪电不够（要 ⚡{bolts}，去造游戏机）"
+        old = self._coop_bed_max(seat)
+        self._coop_add_coins(seat, -cost)
+        if bolts:
+            self._coop_add_light(seat, -bolts)
+        if int(seat) == 0:
+            self.bed_lv += 1
+            self.bed_hp = min(self.bed_max, self.bed_hp + (self.bed_max - old))
+        else:
+            r = self.ai[int(seat) - 1]
+            r["bed_lv"] = int(r.get("bed_lv", 1)) + 1
+            r["bed_hp"] = min(self._coop_bed_max(seat),
+                              r.get("bed_hp", 0.0) + (self._coop_bed_max(seat) - old))
+        self._coop_note(seat, f"床升到 {lv + 1} 级")
+        return True, (f"🛏 {self.coop_name(seat)} 的床升到 Lv{lv + 1}：产金 "
+                      f"{self._coop_income(seat):.1f}/秒，耐久 {int(self._coop_bed_max(seat))}")
+
+    def coop_door(self, seat):
+        """公共门：破烂了重建 / 掉血修 32% / 满血升下一级 —— 全花操作者自己的金币"""
+        if self.door_hp <= 0:
+            cost = DOOR_REBUILD_COST
+            if self._coop_coins(seat) < cost:
+                return False, f"金币不够（重建公共门要 {cost}）"
+            self._coop_add_coins(seat, -cost)
+            self.door_hp = float(self.door_max)
+            verb = "重建了公共门"
+            sub = f"公共门重新装上了（{int(self.door_hp)} 耐久）"
+        elif self.door_hp < self.door_max - 0.5:
+            cost = int(DOOR_REPAIR_COST * self.door_lv)
+            if self._coop_coins(seat) < cost:
+                return False, f"金币不够（修公共门要 {cost}）"
+            heal = min(self.door_max - self.door_hp, self.door_max * DOOR_REPAIR_RATE)
+            self._coop_add_coins(seat, -cost)
+            self.door_hp = min(self.door_max, self.door_hp + heal)
+            verb = "修了公共门"
+            sub = f"修门 +{int(heal)} 耐久（{int(self.door_hp)}/{int(self.door_max)}）"
+        else:
+            if self.door_lv >= MAX_DOOR_LV:
+                return False, f"公共门已经满级（Lv{MAX_DOOR_LV}）"
+            cost = int(DOOR_UP_COST * DOOR_UP_COST_MULT ** (self.door_lv - 1))
+            bolts = DOOR_LV_COST.get(self.door_lv, 0)
+            if self._coop_coins(seat) < cost:
+                return False, f"金币不够（升公共门要 {cost}）"
+            if bolts and self._coop_light(seat) + 1e-9 < bolts:
+                return False, f"闪电不够（要 ⚡{bolts}，去造游戏机）"
+            self._coop_add_coins(seat, -cost)
+            if bolts:
+                self._coop_add_light(seat, -bolts)
+            self.door_lv += 1
+            self.door_hp = float(self.door_max)
+            verb = f"升门 → Lv{self.door_lv}"
+            sub = f"花了 {cost} 金币，公共门 {int(self.door_hp)}/{int(self.door_max)}"
+        self.coop_door_contrib[seat] += 1
+        self.coop_door_paid[seat] += cost
+        nm = self.coop_name(seat)
+        self.events.append({"type": "coop_door", "name": nm, "verb": verb, "sub": sub})
+        self._coop_announce("wave", f"🔑 {nm} {verb}", sub + " · 修门榜 +1")
+        self._coop_note(seat, f"{verb}")
+        return True, f"🔑 {nm} {verb}：{sub}（花 {cost} 金币）"
+
+    def coop_tech(self, seat, key):
+        t = self._coop_tech(seat)
+        ok, info = t.upgrade(key)
+        if ok:
+            if key == "door" and self.door_hp > 0:
+                self.door_hp = min(self.door_max, self.door_hp + DOOR_HP * 0.10)
+            self._coop_note(seat, info[:12])
+            self.events.append({"type": "coop_tech", "seat": seat, "text": info})
+        return ok, info
+
+    def _coop_open_box(self, seat):
+        bx, by = self.box["x"], self.box["y"]
+        self.box = None
+        roll = self.rng.choices(
+            ["coins", "coins", "lightning", "door", "bed", "repair", "gun"],
+            weights=[26, 22, 14, 12, 12, 7, 7], k=1)[0]
+        if roll == "coins":
+            n = self.rng.randint(150, 420)
+            self._coop_add_coins(seat, n)
+            text = f"💰 金币大礼包 +{n}"
+        elif roll == "lightning":
+            n = self.rng.randint(3, 8)
+            self._coop_add_light(seat, n)
+            text = f"⚡ 一袋闪电 +{n}"
+        elif roll == "door" and self.door_lv < MAX_DOOR_LV:
+            self.door_lv += 1
+            self.door_hp = float(self.door_max)
+            self.coop_door_contrib[seat] += 1
+            text = f"🔑 公共门白嫖一级 → Lv{self.door_lv}"
+        elif roll == "bed" and self._coop_bed_lv(seat) < MAX_BED_LV:
+            old = self._coop_bed_max(seat)
+            if int(seat) == 0:
+                self.bed_lv += 1
+                self.bed_hp = min(self.bed_max, self.bed_hp + (self.bed_max - old))
+            else:
+                r = self.ai[int(seat) - 1]
+                r["bed_lv"] = int(r.get("bed_lv", 1)) + 1
+                r["bed_hp"] = min(self._coop_bed_max(seat),
+                                  r.get("bed_hp", 0.0) + (self._coop_bed_max(seat) - old))
+            text = f"🛏 床白嫖一级 → Lv{self._coop_bed_lv(seat)}"
+        elif roll == "repair":
+            self.door_hp = float(self.door_max)
+            self.coop_door_contrib[seat] += 1
+            text = "🔧 公共门被免费修满"
+        else:
+            idx = self._coop_free_slot()
+            if idx is not None:
+                spec = FURN["gun"]
+                self._coop_furn(seat)[idx] = {
+                    "kind": "gun", "lv": 2, "hp": float(spec["hp"]),
+                    "max": float(spec["hp"]), "cd": 0.0, "slot": idx,
+                    "gslot": coop_slot_to_global(idx), "hit": 0.0, "owner": seat}
+                text = "🔫 白送一台 2 级炮台"
+            else:
+                self._coop_add_coins(seat, 120)
+                text = "屋里摆满了，折算 💰+120"
+        self.events.append({"type": "box", "x": bx, "y": by, "text": text})
+        self._coop_announce("wave", "🎁 好运盲盒", f"{self.coop_name(seat)}：{text}")
+        return True, f"🎁 好运盲盒：{text}"
+
+    # ---------- 合作模式：AI 托管（掉线 / 主动托管都靠它） ----------
+    def _coop_auto_act(self, seat):
+        if not self._coop_alive(seat):
+            return
+        coins = self._coop_coins(seat)
+        light = self._coop_light(seat)
+        furn = self._coop_furn(seat)
+        # 1) 公共门救命：破了先重建，残血修
+        if self.door_hp <= 0 and coins >= DOOR_REBUILD_COST:
+            self.coop_door(seat)
+            return
+        dmax = self.door_max
+        if 0 < self.door_hp < dmax * 0.55:
+            cost = int(DOOR_REPAIR_COST * self.door_lv)
+            if coins >= cost + 20:
+                self.coop_door(seat)
+                return
+        # 2) 先把炮台补到 2~4 台
+        guns = [b for b in furn.values() if b["kind"] == "gun"]
+        want = min(4, 2 + self.night // 2)
+        if len(guns) < want and coins >= FURN["gun"]["cost"]:
+            idx = self._coop_free_slot()
+            if idx is not None and self.coop_build(seat, idx, "gun")[0]:
+                return
+        # 3) 经济：游戏机 → 矿场 → 升矿
+        arcs = [b for b in furn.values() if FURN[b["kind"]].get("gen")]
+        mines = [b for b in furn.values() if FURN[b["kind"]].get("mine")]
+        if not arcs and coins >= FURN["game"]["cost"] + 80:
+            idx = self._coop_free_slot()
+            if idx is not None and self.coop_build(seat, idx, "game")[0]:
+                return
+        if arcs and len(mines) < 3 and light >= MINE_BOLT_COST:
+            idx = self._coop_free_slot()
+            if idx is not None and self.coop_build(seat, idx, "mine")[0]:
+                return
+        lo_m = [b for b in mines if b["lv"] < MINE_MAX_LV]
+        if lo_m and light >= self.mine_up_bolt(min(b["lv"] for b in lo_m)):
+            lo_slot = min(lo_m, key=lambda b: b["lv"])["slot"]
+            if self.coop_upgrade(seat, lo_slot)[0]:
+                return
+        # 4) 升炮台
+        if guns:
+            lo = min(guns, key=lambda b: b["lv"])
+            cost = int(FURN["gun"]["cost"] * 0.7) * lo["lv"]
+            if coins >= cost + 30 and self.coop_upgrade(seat, lo["slot"])[0]:
+                return
+        # 5) 科研
+        t = self._coop_tech(seat)
+        if t.points > 0:
+            for key in ("gold", "door", "rate"):
+                c = t.cost(key)
+                if c is not None and t.points >= c and self.coop_tech(seat, key)[0]:
+                    return
+        # 6) 床 / 公共门升级
+        lv = self._coop_bed_lv(seat)
+        if lv < MAX_BED_LV:
+            cost = int(BED_UP_COST * BED_UP_COST_MULT ** (lv - 1))
+            bolts = BED_LV_COST.get(lv, 0)
+            if coins >= cost + 40 and light + 1e-9 >= bolts and self.coop_bed_up(seat)[0]:
+                return
+        if self.door_hp >= self.door_max - 0.5 and self.door_lv < MAX_DOOR_LV:
+            cost = int(DOOR_UP_COST * DOOR_UP_COST_MULT ** (self.door_lv - 1))
+            bolts = DOOR_LV_COST.get(self.door_lv, 0)
+            if coins >= cost + 80 and light + 1e-9 >= bolts and self.coop_door(seat)[0]:
+                return
+        r = self.ai[int(seat) - 1] if int(seat) > 0 else None
+        if r is not None:
+            r["msg"] = "托管中"
+
+    # ---------- 合作模式：一步模拟 ----------
+    def _coop_spawn_box(self):
+        for _ in range(50):
+            x = self.rng.uniform(240, 288)
+            y = self.rng.uniform(60, 370)
+            if any(math.hypot(x - bx, y - by) < 70 for bx, by in COOP_BED_POS):
+                continue
+            if x > DOOR_X - 60 and abs(y - DOOR_Y) < 80:
+                continue
+            return {"x": x, "y": y, "life": BOX_LIFE}
+        return None
+
+    def _coop_start_night(self):
+        if self.phase == "over":
+            return
+        self.phase = "fight"
+        self.night += 1
+        self.night_t = 0.0
+        self.night_killed = False
+        self.night_escaped = False
+        self.coop_night_kills = 0
+        base = self.night_kind(self.night)
+        cnt = 1 + min(2, (self.night - 1) // 3)     # 第 4 夜起 2 只，第 7 夜起 3 只
+        plan = [base]
+        extras = ("small", "fast")
+        for i in range(cnt - 1):
+            plan.append(extras[i % 2])
+        self.spawn_plan = plan
+        self.spawn_left = len(plan)
+        self.spawn_cd = 0.5
+        self.coop_night_total = len(plan)
+        names = "、".join(GHOSTS[k]["name"] for k in plan)
+        self.events.append({"type": "wave", "n": self.night, "lv": self.night,
+                            "kind": base, "count": cnt, "target": 0,
+                            "healed": bool(self.escaped), "names": names})
+        self.msg = f"第 {self.night} 夜：{names} 来了，守住公共门！"
+        self._coop_announce("wave", f"第 {self.night} 夜",
+                            f"{cnt} 只鬼（{names}）从走廊来砸公共门了！")
+
+    def _coop_spawn(self):
+        kind = self.spawn_plan.pop(0) if self.spawn_plan else "small"
+        spec = GHOSTS[kind]
+        n = max(1, self.night)
+        hp = (GHOST_HP * (GHOST_HP_MULT ** (n - 1)) * spec["hp"]
+              * getattr(self, "coop_scale", 1.0))
+        atk = (GHOST_DPS * (GHOST_DPS_MULT ** (n - 1)) * spec["atk"]
+               * getattr(self, "coop_atk_scale", 1.0))
+        rr = spec["r"] + min(7, n * 0.35)
+        self.ghosts.append({
+            "kind": kind, "lv": n, "uid": self.uid, "room": 0,
+            "x": float(ROOM_W) + self.rng.uniform(30, 110),
+            "y": DOOR_Y + self.rng.uniform(-DOOR_HALF + 30, DOOR_HALF - 30),
+            "stopx": self.ghost_stop(rr) + self.rng.uniform(2, 12),
+            "hp": hp, "max": hp, "atk": atk,
+            "spd": (GHOST_SPD + GHOST_SPD_PER_NIGHT * n) * spec["spd"],
+            "r": rr, "reward": int((8 + 4 * n) * spec["reward"]),
+            "hit": 0.0, "stun": 0.0,
+            "fleeing": False, "escape_x": float(GHOST_ESCAPE_X),
+            "last_hit": None, "target_seat": None,
+        })
+        self.spawn_left -= 1
+        self.uid += 1
+
+    def _coop_slow_factor(self, gh):
+        for s in self._coop_active_seats():
+            if not self._coop_alive(s):
+                continue
+            for b in self._coop_furn(s).values():
+                if b["kind"] != "spike":
+                    continue
+                sx, sy = COOP_SLOTS[b["slot"]]
+                if math.hypot(gh["x"] - sx, gh["y"] - sy) <= FURN["spike"]["range"] + 40:
+                    return FURN["spike"]["slow"]
+        return 1.0
+
+    def _coop_pick_bed(self, gh):
+        alive = self._coop_alive_seats()
+        if not alive:
+            return None
+        cur = gh.get("target_seat")
+        if cur in alive:
+            return cur
+        idx = (self.night + int(gh.get("uid", 0))) % len(alive)
+        gh["target_seat"] = alive[idx]
+        return gh["target_seat"]
+
+    def _coop_damage_bed(self, seat, dmg):
+        if not self._coop_alive(seat):
+            return
+        if int(seat) == 0:
+            self.bed_hp -= dmg
+            if self.bed_hp <= 0:
+                self.bed_hp = 0.0
+                self.sleeping = False
+                was = bool(getattr(self, "alive0", True))
+                self.alive0 = False
+                if was:
+                    self.msg = "你的床被拆了！继续观战，队友还在守"
+                    self.events.append({"type": "host_down"})
+                    self._coop_announce("door_break",
+                                        f"{self.coop_names[0]} 的床被拆了",
+                                        "TA 出局了，队友继续守")
+            return
+        r = self.ai[int(seat) - 1]
+        r["bed_hp"] = r.get("bed_hp", 0.0) - dmg
+        if r["bed_hp"] <= 0:
+            r["bed_hp"] = 0.0
+            r["alive"] = False
+            r["sleeping"] = False
+            r["msg"] = "床被拆了"
+            nm = self.coop_names[int(seat)]
+            self.events.append({"type": "ai_dead", "idx": int(seat) - 1, "name": nm})
+            self._coop_announce("door_break", f"{nm} 的床被拆了", "TA 出局了，队友继续守")
+
+    def _coop_update_flee(self, gh, dt):
+        gh["y"] += (DOOR_Y - gh["y"]) * min(1.0, dt * 2.2)
+        gh["x"] += gh["spd"] * GHOST_FLEE_SPD * dt
+        if gh["x"] < gh.get("escape_x", GHOST_ESCAPE_X):
+            return
+        gh["escaped"] = True
+        self.night_escaped = True
+        self.escaped += 1
+        self.events.append({"type": "escape", "x": gh["x"], "y": gh["y"]})
+        self._coop_announce("door_break", "鬼 逃 了", "它回巢回血了，下一夜满血回来")
+
+    def _coop_update_ghosts(self, dt):
+        rage = self.rage_mult()
+        for gh in self.ghosts:
+            if gh.get("escaped"):
+                continue
+            if gh.get("hit", 0.0) > 0:
+                gh["hit"] = max(0.0, gh["hit"] - dt)
+            if gh.get("stun", 0.0) > 0:
+                gh["stun"] = max(0.0, gh["stun"] - dt)
+                continue
+            if gh.get("fleeing"):
+                self._coop_update_flee(gh, dt)
+                continue
+            if gh.get("hp", 0) > 0 and gh["hp"] <= gh["max"] * GHOST_FLEE_AT:
+                gh["fleeing"] = True
+                self.msg = "鬼要跑了！补刀，别让它逃出走廊！"
+                self.events.append({"type": "flee", "x": gh["x"], "y": gh["y"]})
+                self._coop_announce("door_break", "鬼 要 跑 了",
+                                    "它只剩一口气，补刀！别让它逃出走廊")
+                self._coop_update_flee(gh, dt)
+                continue
+            spd = gh["spd"] * self._coop_slow_factor(gh)
+            # 1) 在门外走廊：门还活着就砸公共门
+            if gh["x"] > DOOR_X + 24:
+                if self.door_hp > 0:
+                    if gh["x"] > gh["stopx"]:
+                        gh["x"] = max(gh["stopx"], gh["x"] - spd * dt)
+                    else:
+                        self.door_hp -= gh["atk"] * rage * dt
+                        self.flash = 0.10
+                        if self.door_hp <= 0:
+                            self.door_hp = 0.0
+                            self.msg = "公共门被砸开了！鬼进屋拆床了，快修门 / 重建！"
+                            self.events.append({"type": "door_break"})
+                            self._coop_announce("door_break", "公 共 门 破 了",
+                                                "鬼进屋拆床了！有钱的快修门 / 重建")
+                    continue
+                # 门已破：先对齐门洞，再往屋里走
+                dy = DOOR_Y - gh["y"]
+                if abs(dy) > 4:
+                    gh["y"] += max(-spd * dt, min(spd * dt, dy))
+                gh["x"] -= spd * dt
+                continue
+            # 2) 已经进屋：追着某位玩家的床砸（床拆光就全队输）
+            seat = self._coop_pick_bed(gh)
+            if seat is None:
+                continue
+            bx, by = COOP_BED_POS[seat]
+            dx, dy = bx - gh["x"], by - gh["y"]
+            d = math.hypot(dx, dy) or 1.0
+            reach = COOP_BED_W / 2 + gh["r"] + 4
+            # 留 0.6px 容差：贴着床沿时浮点误差会导致 d 永远差一点点、卡在床边不咬床
+            if d > reach + 0.6:
+                step = min(spd * dt, d - reach)
+                gh["x"] += dx / d * step
+                gh["y"] += dy / d * step
+            else:
+                self._coop_damage_bed(seat, gh["atk"] * rage * dt)
+                self.flash = 0.12
+
+    def _coop_update_furn(self, dt):
+        """四位玩家的所有炮台 / 电磁塔 / 陷阱一起打鬼"""
+        for s in self._coop_active_seats():
+            if not self._coop_alive(s):
+                continue
+            t = self._coop_tech(s)
+            cd_mul = t.cd_mul if t is not None else 1.0
+            furn = self._coop_furn(s)
+            for b in list(furn.values()):
+                spec = FURN[b["kind"]]
+                if b.get("hit", 0.0) > 0:
+                    b["hit"] = max(0.0, b["hit"] - dt)
+                if spec.get("gen") or spec.get("mine"):
+                    continue
+                b["cd"] = max(0.0, b.get("cd", 0.0) - dt)
+                if b["cd"] > 0:
+                    continue
+                sx, sy = COOP_SLOTS[b["slot"]]
+                rng = spec["range"] + (40 if b["kind"] == "spike" else COOP_RANGE_BONUS)
+                ht = [gh for gh in self.ghosts
+                      if not gh.get("escaped") and gh.get("hp", 0) > 0
+                      and math.hypot(gh["x"] - sx, gh["y"] - sy) <= rng]
+                if not ht:
+                    continue
+                dmg = spec["dmg"] * b["lv"]
+                if b["kind"] == "spike":
+                    nearest = min(ht, key=lambda g: math.hypot(g["x"] - sx, g["y"] - sy))
+                    nearest["hp"] -= dmg
+                    nearest["hit"] = 0.12
+                    nearest["last_hit"] = s
+                elif b["kind"] == "bolt":
+                    nearest = min(ht, key=lambda g: math.hypot(g["x"] - sx, g["y"] - sy))
+                    nearest["hp"] -= dmg
+                    nearest["hit"] = 0.12
+                    nearest["stun"] = max(nearest.get("stun", 0.0), spec["stun"])
+                    nearest["last_hit"] = s
+                    self.zaps.append({"x0": sx, "y0": sy - 4, "x1": nearest["x"],
+                                      "y1": nearest["y"], "life": 0.16, "lv": b["lv"]})
+                else:
+                    nearest = min(ht, key=lambda g: math.hypot(g["x"] - sx, g["y"] - sy))
+                    ux, uy = nearest["x"] - sx, nearest["y"] - sy
+                    ud = math.hypot(ux, uy) or 1.0
+                    self.flashes.append({"x": sx + ux / ud * 20, "y": sy + uy / ud * 20,
+                                         "life": 0.09, "color": spec["color"],
+                                         "lv": b["lv"]})
+                    self.bullets.append({
+                        "x": sx + ux / ud * 18, "y": sy + uy / ud * 18,
+                        "dx": ux / ud, "dy": uy / ud,
+                        "tx": nearest["x"], "ty": nearest["y"],
+                        "spd": 430.0, "dmg": dmg, "uid": nearest["uid"],
+                        "lv": b["lv"], "owner": s,
+                        "aoe": bool(spec["aoe"]), "radius": 42.0,
+                        "color": ("#ffe066" if spec["aoe"]
+                                  else GUN_TIER_COLORS[gun_tier(b["lv"])]),
+                    })
+                b["cd"] = spec["cd"] * cd_mul
+
+    def _step_coop(self, dt):
+        if self.phase == "over":
+            return
+        dt = max(0.0, min(0.2, dt))
+        self.t += dt
+        # 每位玩家独立经济：床产金（攒一阵冒一次） + 矿场 + 游戏机产闪电 + AI 托管
+        for s in self._coop_active_seats():
+            if not self._coop_alive(s):
+                continue
+            self.coop_coin_pool[s] += self._coop_income(s) * dt
+            self.coop_coin_cd[s] -= dt
+            if self.coop_coin_cd[s] <= 0:
+                n = int(self.coop_coin_pool[s])
+                if n >= COIN_BURST_MIN:
+                    self.coop_coin_pool[s] -= n
+                    self._coop_add_coins(s, n)
+                    self.events.append({"type": "coop_coin", "seat": s, "value": n})
+                else:
+                    self.coop_coin_pool[s] = max(0.0, self.coop_coin_pool[s])
+                self.coop_coin_cd[s] = COIN_BURST_EVERY
+            self._coop_add_light(s, self._coop_bolt_rate(s) * dt)
+            t = self._coop_tech(s)
+            gmul = t.gold_mul if t is not None else 1.0
+            for b in list(self._coop_furn(s).values()):
+                if not FURN[b["kind"]].get("mine"):
+                    continue
+                b["acc"] = b.get("acc", 0.0) + self.mine_income(b["lv"]) * gmul * dt
+                b["mcd"] = b.get("mcd", MINE_BURST_EVERY * 0.5) - dt
+                if b["mcd"] <= 0:
+                    m = int(b["acc"])
+                    if m >= 1:
+                        b["acc"] -= m
+                        self._coop_add_coins(s, m)
+                        self.events.append({"type": "coop_mine", "seat": s,
+                                            "slot": b["slot"], "value": m})
+                    b["mcd"] = MINE_BURST_EVERY
+            if s > 0:
+                r = self.ai[s - 1]
+                if r.get("auto") or not r.get("human"):
+                    r["think"] = r.get("think", 0.0) - dt
+                    if r["think"] <= 0:
+                        r["think"] = self.rng.uniform(1.8, 3.0)
+                        self._coop_auto_act(s)
+        # 共享好运盲盒
+        self.box_cd -= dt
+        if self.box_cd <= 0:
+            if self.box is None:
+                self.box = self._coop_spawn_box()
+            self.box_cd = self.rng.uniform(BOX_SPAWN_MIN, BOX_SPAWN_MAX)
+        if self.box is not None:
+            self.box["life"] -= dt
+            if self.box["life"] <= 0:
+                self.box = None
+        if self.flash > 0:
+            self.flash = max(0.0, self.flash - dt)
+        if self.phase == "prep":
+            self.timer -= dt
+            if self.timer <= 0:
+                self._coop_start_night()
+            return
+        self.night_t += dt
+        if self.spawn_left > 0:
+            self.spawn_cd -= dt
+            if self.spawn_cd <= 0:
+                self._coop_spawn()
+                base = max(0.55, 1.5 - 0.08 * self.night)
+                self.spawn_cd = base * self.rng.uniform(0.9, 1.3)
+        self._coop_update_ghosts(dt)
+        self._coop_update_furn(dt)
+        self._update_bullets(dt)
+        # 结算被打死的鬼：击杀奖励记给最后一击的玩家
+        rest = []
+        for gh in self.ghosts:
+            if gh.get("escaped"):
+                continue
+            if gh.get("hp", 0) <= 0:
+                self.kills += 1
+                self.coop_night_kills += 1
+                owner = gh.get("last_hit")
+                reward = int(gh.get("reward", 10))
+                if owner is not None and 0 <= int(owner) < 4 \
+                        and self._coop_is_active(int(owner)):
+                    owner = int(owner)
+                    self._coop_add_coins(owner, reward)
+                    self.coop_kills[owner] += 1
+                    if gh.get("kind") == "big":
+                        self._coop_tech(owner).add(1)
+                        self.events.append({"type": "coop_tech", "seat": owner,
+                                            "text": "大鬼科研 +1"})
+                else:
+                    owner = 0
+                    if self._coop_alive(0):
+                        self._coop_add_coins(0, reward)
+                self.night_killed = True
+                self.events.append({"type": "kill", "x": gh["x"], "y": gh["y"],
+                                    "value": reward, "seat": int(owner)})
+            else:
+                rest.append(gh)
+        self.ghosts = rest
+        if not self._coop_alive_seats():
+            self.phase = "over"
+            self.lose_reason = "bed"
+            self.msg = f"全队的床都被拆了……守到第 {self.night} 夜，共击杀 {self.kills} 只"
+            self.events.append({"type": "over"})
+            self._coop_announce("door_break", "全 队 沦 陷",
+                                f"守到第 {self.night} 夜 · 共击杀 {self.kills} 只")
+            return
+        if self.spawn_left == 0 and not self.ghosts:
+            self.phase = "prep"
+            self.timer = float(PREP_TIME)
+            nkill = self.coop_night_kills
+            ntot = max(1, self.coop_night_total)
+            if nkill > 0:
+                bonus = CLEAR_BONUS + 3 * self.night
+                for s in self._coop_alive_seats():
+                    self._coop_add_coins(s, bonus)
+                    self._coop_tech(s).add(1)
+                self.events.append({"type": "coop_clear", "night": self.night,
+                                    "killed": nkill, "total": ntot, "bonus": bonus})
+                title = ("本 夜 守 住 了" if nkill >= ntot
+                         else f"击 退 鬼 群（{nkill}/{ntot}）")
+                sub = f"每人 +{bonus} 金币、+1 科技点；下一波 {int(self.timer)} 秒后"
+                self._coop_announce("wave", title, sub)
+                self.msg = (f"第 {self.night} 夜守住：打死 {nkill}/{ntot} 只，"
+                            f"每人 +{bonus} 金币、科研 +1")
+            else:
+                self.events.append({"type": "coop_clear", "night": self.night,
+                                    "killed": 0, "total": ntot, "bonus": 0})
+                self.msg = "鬼全逃回巢穴回血了，下一夜满血回来"
+
+    def coop_players(self):
+        """给绘制和快照统一用的 4 人状态表（长度固定 4，seat 对上下标）"""
+        out = []
+        for s in range(4):
+            active = self._coop_is_active(s)
+            if s == 0:
+                furn = self.furn
+                out.append({
+                    "seat": 0, "name": self.coop_names[0], "color": COOP_COLORS[0],
+                    "active": True, "alive": self._coop_alive(0),
+                    "coins": self.coins, "lightning": self.lightning,
+                    "bed_lv": self.bed_lv, "bed_hp": self.bed_hp,
+                    "bed_max": self.bed_max, "income": self._coop_income(0),
+                    "bolt_rate": self.bolt_rate, "sleeping": bool(self.sleeping),
+                    "tech_points": self.tech.points,
+                    "tech_levels": dict(self.tech.levels),
+                    "furn": furn, "pick": self.coop_pick[0], "auto": False,
+                    "contrib": self.coop_door_contrib[0],
+                    "paid": self.coop_door_paid[0], "kills": self.coop_kills[0],
+                })
+            else:
+                r = self.ai[s - 1]
+                furn = self._coop_furn(s) if active else {}
+                t = r.get("tech")
+                out.append({
+                    "seat": s, "name": self.coop_names[s], "color": COOP_COLORS[s],
+                    "active": active, "alive": self._coop_alive(s),
+                    "coins": r.get("coins", 0.0), "lightning": r.get("lightning", 0.0),
+                    "bed_lv": r.get("bed_lv", 1), "bed_hp": r.get("bed_hp", 0.0),
+                    "bed_max": self._coop_bed_max_lv(r.get("bed_lv", 1)),
+                    "income": self._coop_income(s) if active else 0.0,
+                    "bolt_rate": self._coop_bolt_rate(s) if active else 0.0,
+                    "sleeping": bool(r.get("sleeping", False)),
+                    "tech_points": int(t.points) if t is not None else 0,
+                    "tech_levels": dict(t.levels) if t is not None else {},
+                    "furn": furn, "pick": r.get("pick", "gun"),
+                    "auto": bool(r.get("auto", False)),
+                    "contrib": int(self.coop_door_contrib[s]),
+                    "paid": self.coop_door_paid[s],
+                    "kills": int(self.coop_kills[s]),
+                })
+        return out
 
     # ==================== 联机：互相帮忙 ====================
     def _help_owner(self, seat):
@@ -875,8 +1987,24 @@ class DormGame:
 
     @property
     def door_max(self):
-        return (DOOR_HP * (DOOR_HP_MULT ** (self.door_lv - 1))
-                * self.tech.door_mul)
+        base = DOOR_HP * (DOOR_HP_MULT ** (self.door_lv - 1))
+        if getattr(self, "mode", "") == "coop":
+            # 合作守门：公共门吃全队「门血」科研的总加成（每人每级 +6%）
+            return base * (1.0 + 0.06 * self.coop_team_door_levels())
+        return base * self.tech.door_mul
+
+    def coop_team_door_levels(self):
+        lv = 0
+        t = getattr(self, "tech", None)
+        if t is not None:
+            lv += int(t.levels.get("door", 0))
+        for i, room in enumerate(getattr(self, "ai", []) or []):
+            if not room.get("active", False):
+                continue
+            rt = room.get("tech")
+            if rt is not None:
+                lv += int(rt.levels.get("door", 0))
+        return lv
 
     @property
     def door_alive(self):
@@ -936,9 +2064,14 @@ class DormGame:
         return int(BED_UP_COST * (BED_UP_COST_MULT ** (room["bed_lv"] - 1)))
 
     def alive_rooms(self):
-        """[0] 是自己（联机出局后不再算），1~3 是活着的邻居"""
-        out = [0] if getattr(self, "alive0", True) else []
+        """[0] 是自己（联机出局后不再算），1~3 是活着的邻居 / 合作模式里的队友"""
+        out = [0] if getattr(self, "alive0", True) and (
+            getattr(self, "bed_hp", 1) > 0 or self.mode != "coop") else []
         for i, room in enumerate(self.ai):
+            if self.mode == "coop" and not room.get("active", False):
+                continue
+            if self.mode == "coop" and room.get("bed_hp", 1) <= 0:
+                continue
             if room["alive"]:
                 out.append(i + 1)
         return out
@@ -1297,6 +2430,10 @@ class DormGame:
         return ("small", "small", "fast", "small", "big")[(n - 1) % 5]
 
     def start_night(self):
+        if self.mode == "coop":
+            if self.phase == "prep":
+                self._coop_start_night()
+            return
         if self.phase in ("over", "win"):
             return
         self.phase = "fight"
@@ -1388,6 +2525,9 @@ class DormGame:
 
     # ==================== 一步 ====================
     def step(self, dt):
+        if self.mode == "coop":
+            self._step_coop(dt)
+            return
         if self.phase in ("over", "win"):
             return
         dt = max(0.0, min(0.2, dt))
@@ -1851,11 +2991,15 @@ class DormGame:
                         if math.hypot(gh["x"] - bl["tx"], gh["y"] - bl["ty"]) <= bl["radius"]:
                             gh["hp"] -= bl["dmg"]
                             gh["hit"] = 0.12
+                            if "owner" in bl:
+                                gh["last_hit"] = bl["owner"]
                     self.blasts.append({"x": bl["tx"], "y": bl["ty"], "life": 0.22,
                                         "color": bl["color"]})
                 elif tgt is not None:
                     tgt["hp"] -= bl["dmg"]
                     tgt["hit"] = 0.10
+                    if "owner" in bl:
+                        tgt["last_hit"] = bl["owner"]
                 self.sparks.append({"x": bl["tx"], "y": bl["ty"], "life": 0.13})
                 continue
 
@@ -1879,8 +3023,57 @@ class DormGame:
 
 
 # ==================== 局域网联机：快照 + 房主会话 ====================
+def coop_snapshot(game, host_name="房主"):
+    """4 人合作守门模式的快照：公共门 + 4 位玩家各自的钱/床/炮台/科研 + 鬼群 + 横幅事件"""
+    seats = []
+    for p in game.coop_players():
+        seats.append({
+            "seat": p["seat"], "name": p["name"], "color": p["color"],
+            "active": bool(p["active"]), "alive": bool(p["alive"]),
+            "coins": int(p["coins"]), "lightning": round(p["lightning"], 1),
+            "bed_lv": int(p["bed_lv"]), "bed_hp": round(p["bed_hp"], 1),
+            "bed_max": round(max(1.0, p["bed_max"]), 1),
+            "income": round(p["income"], 2), "bolt_rate": round(p["bolt_rate"], 2),
+            "sleeping": bool(p["sleeping"]),
+            "tech": {"points": int(p["tech_points"]),
+                     "levels": dict(p["tech_levels"])},
+            "furn": [[int(b["slot"]), b["kind"], int(b["lv"]),
+                      round(b.get("hp", 0)), round(b.get("max", 0)),
+                      int(b.get("owner", p["seat"]))]
+                     for b in p["furn"].values()],
+            "pick": p["pick"], "auto": bool(p["auto"]),
+            "contrib": int(p["contrib"]), "paid": round(p["paid"], 1),
+            "kills": int(p["kills"]),
+        })
+    return {
+        "t": round(game.t, 2),
+        "mode": "coop",
+        "phase": game.phase,
+        "night": game.night,
+        "timer": round(game.timer, 1),
+        "msg": game.msg,
+        "kills": game.kills,
+        "door": {"lv": game.door_lv, "hp": round(game.door_hp, 1),
+                 "max": round(max(1.0, game.door_max), 1),
+                 "alive": game.door_hp > 0},
+        "seats": seats,
+        "box": ([round(game.box["x"]), round(game.box["y"])]
+                if game.box is not None else None),
+        "ghosts": [{
+            "kind": g["kind"], "lv": g["lv"], "room": 0,
+            "x": round(g["x"], 1), "y": round(g["y"], 1),
+            "hp": round(g["hp"], 1), "max": round(max(1.0, g["max"]), 1),
+            "r": g["r"], "stopx": round(g.get("stopx", GHOST_STOP_X), 1),
+            "fleeing": bool(g.get("fleeing")),
+        } for g in game.ghosts],
+        "fx": list(game.coop_fx[-12:]),
+    }
+
+
 def dorm_snapshot(game, host_name="房主"):
     """把房主这一帧的状态压成一份可以 JSON 化的快照，发给联机客户端"""
+    if getattr(game, "mode", "") == "coop":
+        return coop_snapshot(game, host_name)
     return {
         "t": round(game.t, 2),
         "phase": game.phase,
@@ -1939,10 +3132,15 @@ class DormLanHost:
     纯逻辑，不碰 tkinter；界面每帧调 poll() 拿提示、调 tick() 广播快照。
     """
 
-    def __init__(self, game, host_name, link):
+    def __init__(self, game, host_name, link, coop=True):
         self.game = game
         self.host_name = (str(host_name or "").strip() or "房主")[:8]
         self.link = link
+        self.coop = bool(coop)         # 默认「4 人合作守门」；False 才是旧版各守一间
+        self._init_common()
+
+    def _init_common(self):
+        game = self.game
         game.lan_host_name = self.host_name
         self.started = False
         self.seat_of = {}      # cid -> seat(1~3)
@@ -1989,12 +3187,23 @@ class DormLanHost:
                 nm = self.name_of.pop(cid, "")
                 if seat:
                     self.link.seat_count = len(self.seat_of)
-                    self.game.unseat_human(seat)
-                    self.link.broadcast({"op": "lobby", "players": self.players(),
-                                         "started": self.started})
-                    toasts.append(f"「{nm or ('座位' + str(seat))}」掉线了，"
-                                  f"{seat} 号房交给 AI 托管")
-                    self.broadcast_state(force=True)
+                    if self.coop:
+                        if self.started and self.game.mode == "coop":
+                            self.game.coop_dropout(seat)
+                            what = "TA 的床和炮台进入 AI 托管"
+                        else:
+                            what = "TA 离开了大厅"
+                        self.link.broadcast({"op": "lobby", "players": self.players(),
+                                             "started": self.started})
+                        toasts.append(f"「{nm or ('玩家' + str(seat))}」掉线了，{what}")
+                        self.broadcast_state(force=True)
+                    else:
+                        self.game.unseat_human(seat)
+                        self.link.broadcast({"op": "lobby", "players": self.players(),
+                                             "started": self.started})
+                        toasts.append(f"「{nm or ('座位' + str(seat))}」掉线了，"
+                                      f"{seat} 号房交给 AI 托管")
+                        self.broadcast_state(force=True)
                 continue
             if item.get("type") != "line":
                 continue
@@ -2017,22 +3226,34 @@ class DormLanHost:
                 self.name_of[cid] = name
                 self.link.seat_count = len(self.seat_of)
                 self.game.seat_human(seat, name)
-                self.link.send(cid, {"op": "welcome", "seat": seat, "host": self.host_name})
+                self.link.send(cid, {"op": "welcome", "seat": seat, "host": self.host_name,
+                                     "coop": bool(self.coop)})
                 self.link.broadcast({"op": "lobby", "players": self.players(),
                                      "started": False})
-                toasts.append(f"{name} 加入了，坐 {seat} 号房")
+                toasts.append(f"{name} 加入了，" + (f"坐 {seat} 号位" if self.coop
+                                                   else f"坐 {seat} 号房"))
             elif op == "act":
                 seat = self.seat_of.get(cid)
                 if seat is None:
                     continue
-                _ok, info = self.game.room_action(seat, str(obj.get("act") or ""))
+                act = str(obj.get("act") or "")
+                if self.coop:
+                    _ok, info = self.game.coop_action(seat, act)
+                else:
+                    _ok, info = self.game.room_action(seat, act)
                 self.link.send(cid, {"op": "toast", "text": info})
+                if _ok and info:
+                    toasts.append(info)
                 if self.started:
                     self.broadcast_state(force=True)
             elif op == "help":
                 # 客人帮另一位玩家（别人或房主）：用客人自己的金币 / 闪电
                 seat = self.seat_of.get(cid)
                 if seat is None:
+                    continue
+                if self.coop:
+                    self.link.send(cid, {"op": "toast",
+                                         "text": "合作守门：大家同守一扇公共门，直接修门 / 升自己的床和炮台就行"})
                     continue
                 try:
                     target = int(obj.get("target"))
@@ -2063,6 +3284,19 @@ class DormLanHost:
     def start(self):
         """房主点开始：重开一局联机模式，把在座的客人放进座位，广播开局"""
         g = self.game
+        if self.coop:
+            players = [(0, self.host_name)]
+            for cid, seat in sorted(self.seat_of.items(), key=lambda kv: kv[1]):
+                players.append((seat, self.name_of.get(cid, f"玩家{seat}")))
+            g.coop_setup(players)
+            g.lan_host_name = self.host_name
+            g.msg = ("👥 4 人合作守门：大家同守一扇公共门，每人独立金币、自己的床和炮台；"
+                     "鬼从走廊来砸门，门破进屋拆床——谁不修门，谁就是内鬼")
+            self.link.seat_count = len(self.seat_of)
+            self.started = True
+            self.link.broadcast({"op": "start", "coop": True})
+            self.broadcast_state(force=True)
+            return
         g.mode = "lan"
         g.reset()
         g.mode = "lan"
@@ -2072,7 +3306,7 @@ class DormLanHost:
                  "床被拆就出局，全队守得越久越好")
         self._resync()
         self.started = True
-        self.link.broadcast({"op": "start"})
+        self.link.broadcast({"op": "start", "coop": False})
         self.broadcast_state(force=True)
 
     def restart(self):
@@ -2933,8 +4167,357 @@ def draw_pickups(cv, game):
                        fill="#ffd24a")
 
 
+def _coop_players_of(g):
+    if hasattr(g, "coop_players"):
+        return g.coop_players()
+    return []
+
+
+def _draw_coop_room(cv, g, players):
+    for gy in range(0, ROOM_H, 60):
+        for gx in range(0, ROOM_W, 60):
+            fill = C["floor_a"] if (gx // 60 + gy // 60) % 2 == 0 else C["floor_b"]
+            cv.create_rectangle(gx, gy, gx + 60, gy + 60, fill=fill, width=0)
+    cv.create_rectangle(0, 0, ROOM_W, 14, fill=C["wall"], width=0)
+    cv.create_rectangle(0, ROOM_H - 12, ROOM_W, ROOM_H, fill=C["wall"], width=0)
+    cv.create_rectangle(0, 0, 10, ROOM_H, fill=C["wall"], width=0)
+    # 公共宿舍后墙的窗
+    cv.create_rectangle(430, 0, 560, 13, fill="#0a0f1e", width=0)
+    cv.create_line(495, 0, 495, 13, fill="#3a4460")
+    cv.create_line(430, 6, 560, 6, fill="#3a4460")
+    cv.create_text(540, 7, text="🌙", font=("Segoe UI Emoji", 7), fill="#7b88b0")
+    # 地板上画条“床位区 / 公共建造区”分隔线
+    cv.create_line(252, 20, 252, ROOM_H - 16, fill="#2a3350", dash=(4, 6))
+    # 门外走廊
+    cv.create_rectangle(CORRIDOR_X, 0, ROOM_W, ROOM_H, fill="#080b14", width=0)
+    cv.create_rectangle(CORRIDOR_X, 0, CORRIDOR_X + 3, ROOM_H, fill="#1a1f30", width=0)
+    for gy in range(18, ROOM_H, 30):
+        cv.create_line(CORRIDOR_X + 4, gy, ROOM_W, gy - 8, fill="#121728")
+    for gx in range(CORRIDOR_X + 16, ROOM_W, 18):
+        cv.create_line(gx, 14, ROOM_W - 6, ROOM_H - 12, fill="#0d1220")
+    cv.create_oval(ROOM_W - 52, 6, ROOM_W - 24, 20, fill="#20283c", width=0)
+    cv.create_text(ROOM_W - 38, 13, text="💡", font=("Segoe UI Emoji", 7), fill="#ffe9a8")
+    # 公共建造格空位小点（被任何玩家占了的格子不画）
+    taken = set()
+    for p in players:
+        if p.get("active"):
+            taken.update(p.get("furn", {}).keys())
+    for i, (sx, sy) in enumerate(COOP_SLOTS):
+        if i in taken:
+            continue
+        cv.create_oval(sx - 3, sy - 3, sx + 3, sy + 3, fill="#2c3348", width=0)
+
+
+def _draw_coop_bed(cv, g, p, seat, night_num):
+    bx, by = COOP_BED_POS[seat]
+    w, h = COOP_BED_W, COOP_BED_H
+    x0, y0, x1, y1 = bx - w / 2, by - h / 2, bx + w / 2, by + h / 2
+    col = p["color"]
+    name = p["name"]
+    if not p.get("active"):
+        cv.create_rectangle(x0, y0, x1, y1, outline="#2c3350", dash=(4, 5), width=1)
+        cv.create_text(bx, by - 6, text="空 位", font=(UI_FONT, 10, "bold"),
+                       fill="#3d4868")
+        cv.create_text(bx, by + 12, text="等朋友加入", font=(UI_FONT, 7),
+                       fill="#35405c")
+        return
+    alive = bool(p.get("alive"))
+    lv = int(p.get("bed_lv", 1))
+    if not alive:
+        cv.create_rectangle(x0 - 4, y0 - 4, x1 + 4, y1 + 4, fill="#1a1420",
+                            outline="#4a2530", width=2)
+        cv.create_rectangle(x0, y0, x1, y1, fill="#241a26", width=0)
+        cv.create_text(bx, by - 10, text="💀", font=("Segoe UI Emoji", 22))
+        cv.create_text(bx, by + 26, text="床被拆了", font=(UI_FONT, 9, "bold"),
+                       fill="#b0566a")
+        cv.create_text(bx, y1 + 22, text=f"{name} · 出局观战",
+                       font=(UI_FONT, 8, "bold"), fill="#8a6a78")
+        return
+    tier = min(5, (lv + 1) // 2)
+    frame = ("#4a2f1c", "#3f2a18", "#4a3418", "#2f2a4a", "#8a6a1e")[tier - 1]
+    sheet = ("#e8e2d4", "#eee8da", "#f2ecdf", "#e9e4f6", "#fff6de")[tier - 1]
+    blanket = ("#2e6fb8", "#3a7fd0", "#2f8f6b", "#7a3f9e", "#b8860b")[tier - 1]
+    trim = ("#4a8fd8", "#5a9ee6", "#49b184", "#a05fc4", "#ffd97a")[tier - 1]
+    bump = ("#3f86d4", "#4f96e4", "#3fa87e", "#9450b8", "#d4a017")[tier - 1]
+    # 床架：用玩家归属色描边，一眼分清四张床是谁的
+    cv.create_rectangle(x0 - 5, y0 - 5, x1 + 5, y1 + 5,
+                        fill=frame, outline=col, width=2)
+    cv.create_rectangle(x0, y0, x1, y1, fill=sheet, width=0)
+    if tier >= 3:
+        cv.create_rectangle(x0 - 3, y0 - 11, x1 + 3, y0 - 2,
+                            fill=frame, outline="#ffd97a" if tier >= 4 else col)
+    if tier >= 4:
+        for px in (x0 - 6, x1 + 6):
+            cv.create_oval(px - 4, y0 - 13, px + 4, y0 - 5, fill="#c8a24a", width=0)
+    # 枕头
+    cv.create_rectangle(x0 + 12, y0 + 8, x1 - 12, y0 + 38,
+                        fill="#ffffff", outline="#c9c2b2")
+    # 被子
+    vy = y0 + 50
+    cv.create_rectangle(x0 + 4, vy, x1 - 4, y1 - 4, fill=blanket, width=0)
+    cv.create_rectangle(x0 + 4, vy, x1 - 4, vy + 8, fill=trim, width=0)
+    cv.create_oval(bx - 38, vy + 8, bx + 38, vy + 36, fill=bump, width=0)
+    if tier >= 4:
+        cv.create_rectangle(x0 + 4, vy, x1 - 4, y1 - 4, outline="#ffd97a", width=2)
+    # 躺着的人（睡着才冒 zZ）
+    hx, hy = bx, y0 + 24
+    cv.create_oval(hx - 13, hy - 13, hx + 13, hy + 7, fill="#3a2a1e", width=0)
+    cv.create_oval(hx - 10, hy - 8, hx + 10, hy + 10, fill="#f0c9a0",
+                   outline="#c99a6d")
+    if p.get("sleeping"):
+        cv.create_line(hx - 6, hy + 1, hx - 2, hy + 1, fill="#3a2a1e", width=2)
+        cv.create_line(hx + 2, hy + 1, hx + 6, hy + 1, fill="#3a2a1e", width=2)
+        for k, z in enumerate(("z", "Z")):
+            cv.create_text(hx + 26 + k * 12, hy - 10 - k * 12, text=z,
+                           font=("Consolas", 8 + k * 3, "bold"), fill="#7fd6a0")
+    elif p.get("auto"):
+        cv.create_text(hx, hy - 1, text="🤖", font=("Segoe UI Emoji", 8))
+    # 床血条 + 名字 / 等级 / 修门次数 / 内鬼标记
+    _bar(cv, x0, y1 + 8, x1, y1 + 14,
+         p.get("bed_hp", 0) / max(1.0, p.get("bed_max", 1.0)), "#2ecc71")
+    cv.create_text(bx, y1 + 23, text=f"{name}  Lv{lv}",
+                   font=(UI_FONT, 8, "bold"), fill=col)
+    if night_num >= 1 and int(p.get("contrib", 0)) == 0:
+        cv.create_text(bx, y1 + 34, text="🕵 内鬼嫌疑",
+                       font=(UI_FONT, 7, "bold"), fill="#ff6b81")
+    else:
+        extra = f"💰{int(p.get('coins', 0))}  🔑修门×{int(p.get('contrib', 0))}"
+        cv.create_text(bx, y1 + 34, text=extra, font=(UI_FONT, 7), fill="#9fb0cc")
+
+
+class _CoopFurnProxy:
+    """给 draw_furn 用的代理：把四位玩家的设施合成一份、并把格子下标换成单机 SLOTS 下标"""
+    mine_income = staticmethod(DormGame.mine_income)
+
+    def __init__(self, g, players):
+        self.t = getattr(g, "t", 0.0)
+        self.furn = {}
+        for p in players:
+            if not p.get("active"):
+                continue
+            for b in p.get("furn", {}).values():
+                slot = int(b.get("slot", 0))
+                gslot = b.get("gslot", coop_slot_to_global(slot))
+                b2 = dict(b)
+                b2["slot"] = int(gslot)
+                self.furn[slot] = b2
+
+
+def _draw_coop_furn(cv, g, players):
+    proxy = _CoopFurnProxy(g, players)
+    draw_furn(cv, proxy)
+    # 每个设施左上角再补一个归属色小圆点，方便看出是谁的炮台
+    for p in players:
+        if not p.get("active"):
+            continue
+        col = p["color"]
+        for b in p.get("furn", {}).values():
+            slot = int(b.get("slot", 0))
+            if 0 <= slot < len(COOP_SLOTS):
+                sx, sy = COOP_SLOTS[slot]
+                r = 17 + min(6, int(b.get("lv", 1)) * 2)
+                cv.create_oval(sx - r - 5, sy - r - 5, sx - r + 5, sy - r + 5,
+                               fill=col, outline="#0a0f18", width=1)
+
+
+def _draw_coop_boss(cv, g):
+    ghosts = [gh for gh in g.ghosts if not gh.get("escaped") and gh.get("room", 0) == 0]
+    if not ghosts:
+        return
+    x0, y0, x1, y1 = 268, 16, 528, 44
+    cv.create_rectangle(x0, y0, x1, y1, fill="#101624", outline="#33405e", width=1)
+    gh = ghosts[0]
+    nm = GHOSTS[gh["kind"]]["name"]
+    fleeing = any(x.get("fleeing") for x in ghosts)
+    title = (f"👻×{len(ghosts)} " if len(ghosts) > 1 else "👻 ") + nm
+    cv.create_text(x0 + 8, y0 + 9, anchor="w", text=title,
+                   font=(UI_FONT, 8, "bold"),
+                   fill="#ff6b81" if fleeing else "#c9d4ee")
+    if fleeing:
+        cv.create_text(x1 - 8, y0 + 9, anchor="e", text="🏃 要跑了",
+                       font=(UI_FONT, 8, "bold"), fill="#ffd24a")
+    _bar(cv, x0 + 8, y0 + 17, x1 - 8, y0 + 25,
+         gh.get("hp", 0) / max(1.0, gh.get("max", 1.0)),
+         "#ff4d6d" if not fleeing else "#ffd24a")
+    if len(ghosts) > 1:
+        bx = x0 + 8
+        bw = (x1 - x0 - 16) / len(ghosts)
+        for i, g2 in enumerate(ghosts):
+            _bar(cv, bx + i * bw, y0 + 26, bx + (i + 1) * bw - 2, y0 + 28,
+                 g2.get("hp", 0) / max(1.0, g2.get("max", 1.0)), "#e94560")
+
+
+def _draw_coop_preview(cv, g, ui, my_seat=0, players=None):
+    if getattr(g, "phase", "") == "over" or not ui.get("mx", -999) > 0:
+        return
+    players = players if players is not None else _coop_players_of(g)
+    me = next((p for p in players if p.get("seat") == my_seat), None)
+    if me is not None and me.get("active") and not me.get("alive"):
+        return
+    mx, my = ui.get("mx", -999), ui.get("my", -999)
+    if mx <= 0 and my <= 0:
+        return
+    # 悬停盲盒
+    box = getattr(g, "box", None)
+    if box is not None and math.hypot(box["x"] - mx, box["y"] - my) <= 30:
+        cv.create_oval(box["x"] - 30, box["y"] - 30, box["x"] + 30, box["y"] + 30,
+                       outline="#fff2b0", width=2)
+        return
+    best, bd = None, 64.0
+    for i, (sx, sy) in enumerate(COOP_SLOTS):
+        d = math.hypot(sx - mx, sy - my)
+        if d <= bd:
+            best, bd = i, d
+    if best is None:
+        return
+    owner = None
+    for p in players:
+        if p.get("active") and best in p.get("furn", {}):
+            owner = p
+            break
+    if owner is not None:
+        col = owner["color"] if (me is None or owner.get("seat") == my_seat) else "#7c8aa8"
+        cv.create_oval(COOP_SLOTS[best][0] - 26, COOP_SLOTS[best][1] - 26,
+                       COOP_SLOTS[best][0] + 26, COOP_SLOTS[best][1] + 26,
+                       outline=col, width=2)
+        return
+    kind = ui.get("kind", "gun")
+    spec = FURN.get(kind)
+    if spec is None:
+        return
+    sx, sy = COOP_SLOTS[best]
+    rr = spec["range"] + (40 if kind == "spike" else COOP_RANGE_BONUS)
+    cv.create_oval(sx - rr, sy - rr, sx + rr, sy + rr,
+                   outline=spec["color"], dash=(3, 5), width=1)
+    cv.create_oval(sx - 18, sy - 18, sx + 18, sy + 18,
+                   outline=spec["color"], width=2)
+
+
+def _draw_coop_over(cv, g, is_client=False):
+    if getattr(g, "phase", "") != "over":
+        return
+    cv.create_rectangle(0, 0, ROOM_W, ROOM_H, fill="#000000",
+                        stipple="gray50", width=0)
+    cv.create_text(ROOM_W // 2, ROOM_H // 2 - 42, text="全 队 沦 陷",
+                   font=(UI_FONT, 27, "bold"), fill=C["ghost"])
+    cv.create_text(ROOM_W // 2, ROOM_H // 2 + 4,
+                   text=f"守到第 {g.night} 夜 · 击杀 {g.kills} 只",
+                   font=(UI_FONT, 13), fill=C["text"])
+    cv.create_text(ROOM_W // 2, ROOM_H // 2 + 38,
+                   text=("等房主点「↻ 重开」再来一局" if is_client
+                         else "点右侧「↻ 重开」让全队再来一局"),
+                   font=(UI_FONT, 10), fill=C["dim"])
+
+
+def _draw_coop_scene(cv, g, ui, dt, host_panel=None):
+    cv.delete("all")
+    players = _coop_players_of(g)
+    night_num = int(getattr(g, "night", 0))
+    _draw_coop_room(cv, g, players)
+    for p in players:
+        _draw_coop_bed(cv, g, p, int(p["seat"]), night_num)
+    draw_door(cv, g)
+    _draw_coop_furn(cv, g, players)
+    draw_pickups(cv, g)
+    draw_ghosts(cv, g)
+    draw_bullets(cv, g)
+    _draw_coop_boss(cv, g)
+    _draw_coop_preview(cv, g, ui, ui.get("my_seat", 0), players)
+    draw_floats(cv, ui, dt)
+    draw_banner(cv, ui)
+    _draw_coop_over(cv, g, is_client=(host_panel is None))
+    if host_panel is not None and getattr(g, "phase", "") not in ("over", "win"):
+        host_panel.draw()
+
+
+def draw_coop_cards(cv, g, width, my_seat=0):
+    """合作守门顶部四张玩家卡片：独立金币 / 床血 / 产金 / 修门次数 / 内鬼标记"""
+    cv.delete("all")
+    players = _coop_players_of(g)
+    n = 4
+    gap = 8
+    cw = (width - gap * (n - 1) - 8) / n
+    night_num = int(getattr(g, "night", 0))
+    for p in players:
+        seat = int(p["seat"])
+        x0 = 4 + seat * (cw + gap)
+        y0, y1 = 2, 82
+        active, alive = bool(p.get("active")), bool(p.get("alive"))
+        if not active:
+            bg, edge = "#0e1320", "#242c46"
+        elif not alive:
+            bg, edge = "#16101c", "#4a2530"
+        else:
+            bg, edge = "#131a2c", "#34405e"
+        if seat == my_seat and active:
+            edge = "#e8b74a"
+        cv.create_rectangle(x0, y0, x0 + cw, y1, fill=bg, outline=edge,
+                            width=2 if seat == my_seat and active else 1)
+        if not active:
+            cv.create_text(x0 + cw / 2, y0 + 28, text=f"{seat} 号位",
+                           font=(UI_FONT, 10, "bold"), fill="#44507a")
+            cv.create_text(x0 + cw / 2, y0 + 50, text="空位 · 等朋友加入",
+                           font=(UI_FONT, 8), fill="#35405c")
+            continue
+        col = p["color"]
+        name = p["name"] + ("（你）" if seat == my_seat else "")
+        lx = x0 + 10
+        cv.create_oval(lx, y0 + 9, lx + 11, y0 + 20, fill=col,
+                       outline="#0a0f18", width=1)
+        tag = ""
+        if p.get("sleeping") and alive:
+            tag += " 😴"
+        if p.get("auto"):
+            tag += " 🤖"
+        cv.create_text(lx + 17, y0 + 14, anchor="w", text=name + tag,
+                       font=(UI_FONT, 10, "bold"), fill=col if alive else "#8a6a78")
+        cv.create_text(x0 + cw - 10, y0 + 14, anchor="e",
+                       text=f"💰{int(p.get('coins', 0))}",
+                       font=(UI_FONT, 10, "bold"),
+                       fill="#ffd24a" if alive else "#6b5a35")
+        # 床血条
+        hp, hmax = p.get("bed_hp", 0.0), max(1.0, p.get("bed_max", 1.0))
+        _bar(cv, x0 + 10, y0 + 27, x0 + cw - 10, y0 + 35,
+             hp / hmax, "#2ecc71" if alive else "#5a3a44")
+        cv.create_text(x0 + 10, y0 + 35, anchor="nw",
+                       text=f"🛏Lv{p.get('bed_lv', 1)} {int(hp)}/{int(hmax)}",
+                       font=(UI_FONT, 7), fill="#c9d4ee")
+        contrib = int(p.get("contrib", 0))
+        cv.create_text(x0 + cw - 10, y0 + 35, anchor="ne",
+                       text=f"🔑修门×{contrib}",
+                       font=(UI_FONT, 8, "bold"),
+                       fill="#7fd6a0" if contrib > 0 else "#c46a7a")
+        if not alive:
+            line = "💀 床被拆了 · 观战中"
+            lcol = "#b0566a"
+        elif night_num >= 1 and contrib == 0:
+            line = "🕵 内鬼嫌疑：一次门都没修！"
+            lcol = "#ff6b81"
+        else:
+            line = (f"⚡{p.get('lightning', 0):.1f}({p.get('bolt_rate', 0):.2f}/s)"
+                    f" · 产金{p.get('income', 0):.1f}/s · 杀{int(p.get('kills', 0))}")
+            lcol = "#9fb0cc"
+        cv.create_text(x0 + 10, y0 + 47, anchor="nw", text=line,
+                       font=(UI_FONT, 8, "bold" if lcol == "#ff6b81" else "normal"),
+                       fill=lcol)
+        # 第四行：状态 / 科技点
+        if alive:
+            extra = (f"科研 {int(p.get('tech_points', 0))} 点"
+                     f" · 设施{len(p.get('furn', {}))}台")
+            if p.get("auto"):
+                extra += " · AI 托管"
+            cv.create_text(x0 + 10, y0 + 63, anchor="nw", text=extra,
+                           font=(UI_FONT, 7), fill="#7c8aa8")
+    cv.create_text(width - 6, 88, anchor="e",
+                   text="门是大家的：修门/重建/升门都花自己的金币，一次不修就挂「🕵内鬼」",
+                   font=(UI_FONT, 7), fill="#5a6788")
+
+
 def draw_scene(cv, game, ui, dt):
     cv.delete("all")
+    if getattr(game, "mode", "") == "coop":
+        _draw_coop_scene(cv, game, ui, dt, host_panel=ui.get("tech_panel"))
+        return
     if getattr(game, "view", 0):
         draw_ai_room(cv, game, game.view)
         draw_banner(cv, ui)
@@ -2976,6 +4559,9 @@ def neighbor_help_rects(x0, cw):
 
 def draw_neighbors(cv, game, width):
     """邻居面板：三张小卡片，谁家门被砸了一眼能看出来；联机时客人卡片下面多一排 🤝 帮忙按钮"""
+    if getattr(game, "mode", "") == "coop":
+        draw_coop_cards(cv, game, width, 0)
+        return
     cv.delete("all")
     n = max(1, len(game.ai))
     gap = 8
@@ -3120,6 +4706,147 @@ class LanClientGame:
         self.ai = ai
         self.phase = snap.get("phase", "prep")
         self.night = snap.get("night", 0)
+
+
+class CoopClientGame:
+    """4 人合作守门：客人本地的镜像。只保存房主快照，绘制时当 DormGame 用。"""
+    mine_income = staticmethod(DormGame.mine_income)
+
+    def __init__(self):
+        self.snap = None
+        self.t = 0.0
+        self.mode = "coop"
+        self.phase = "prep"
+        self.night = 0
+        self.timer = 0.0
+        self.msg = ""
+        self.kills = 0
+        self.my_seat = 0
+        self.players = []
+        self.ghosts = []
+        self.box = None
+        self.door_lv = 1
+        self.door_hp = 0.0
+        self.door_max = 1.0
+        self.door_alive = False
+        self.bullets = []
+        self.zaps = []
+        self.blasts = []
+        self.sparks = []
+        self.flashes = []
+        self.pending_fx = []
+        self.last_fx_seq = 0
+
+    @staticmethod
+    def _blank_seat(seat):
+        return {"seat": seat, "name": f"玩家{seat}", "color": COOP_COLORS[seat],
+                "active": False, "alive": False, "coins": 0, "lightning": 0.0,
+                "bed_lv": 1, "bed_hp": 0.0, "bed_max": 1.0, "income": 0.0,
+                "bolt_rate": 0.0, "sleeping": False,
+                "tech_points": 0, "tech_levels": {}, "furn": {},
+                "pick": "gun", "auto": False, "contrib": 0, "paid": 0.0,
+                "kills": 0}
+
+    def player(self, seat):
+        try:
+            seat = int(seat)
+        except Exception:
+            return None
+        if 0 <= seat < len(self.players):
+            return self.players[seat]
+        return None
+
+    def coop_players(self):
+        return self.players
+
+    def feed(self, snap):
+        first = self.snap is None
+        self.snap = snap
+        self.phase = snap.get("phase", "prep")
+        self.night = int(snap.get("night", 0))
+        self.timer = float(snap.get("timer", 0.0))
+        self.msg = snap.get("msg", "")
+        self.kills = int(snap.get("kills", 0))
+        door = snap.get("door") or {}
+        self.door_lv = int(door.get("lv", 1))
+        self.door_hp = float(door.get("hp", 0.0))
+        self.door_max = max(1.0, float(door.get("max", 1.0)))
+        self.door_alive = bool(door.get("alive", self.door_hp > 0))
+        # 4 名玩家（没在座的座位补空位）
+        players = [self._blank_seat(i) for i in range(4)]
+        for s in snap.get("seats", []):
+            try:
+                seat = int(s.get("seat", 0))
+            except Exception:
+                continue
+            if not (0 <= seat <= 3):
+                continue
+            p = self._blank_seat(seat)
+            p.update({
+                "name": s.get("name", p["name"]),
+                "color": s.get("color", p["color"]),
+                "active": bool(s.get("active", False)),
+                "alive": bool(s.get("alive", False)),
+                "coins": s.get("coins", 0),
+                "lightning": float(s.get("lightning", 0.0)),
+                "bed_lv": int(s.get("bed_lv", 1)),
+                "bed_hp": float(s.get("bed_hp", 0.0)),
+                "bed_max": max(1.0, float(s.get("bed_max", 1.0))),
+                "income": float(s.get("income", 0.0)),
+                "bolt_rate": float(s.get("bolt_rate", 0.0)),
+                "sleeping": bool(s.get("sleeping", False)),
+                "pick": s.get("pick", "gun"),
+                "auto": bool(s.get("auto", False)),
+                "contrib": int(s.get("contrib", 0)),
+                "paid": float(s.get("paid", 0.0)),
+                "kills": int(s.get("kills", 0)),
+            })
+            tech = s.get("tech") or {}
+            p["tech_points"] = int(tech.get("points", 0))
+            p["tech_levels"] = dict(tech.get("levels") or {})
+            fr = {}
+            for it in (s.get("furn") or []):
+                try:
+                    slot, kind, lv, hp, mx = it[:5]
+                    slot = int(slot)
+                    fr[slot] = {"slot": slot, "gslot": coop_slot_to_global(slot),
+                                "kind": kind, "lv": int(lv),
+                                "hp": float(hp), "max": float(mx or 1),
+                                "hit": 0.0, "cd": 0.0, "owner": seat}
+                except Exception:
+                    pass
+            p["furn"] = fr
+            players[seat] = p
+        self.players = players
+        # 鬼
+        ghosts = []
+        for g in snap.get("ghosts", []):
+            d = dict(g)
+            d.setdefault("hit", 0.0)
+            d.setdefault("stun", 0.0)
+            d.setdefault("fleeing", False)
+            d.setdefault("room", 0)
+            d.setdefault("stopx", GHOST_STOP_X)
+            d.setdefault("max", max(1.0, float(d.get("hp", 1.0))))
+            ghosts.append(d)
+        self.ghosts = ghosts
+        bx = snap.get("box")
+        self.box = ({"x": float(bx[0]), "y": float(bx[1])}
+                    if isinstance(bx, (list, tuple)) and len(bx) >= 2 else None)
+        # 新横幅事件（第一次收快照只记游标，不把旧横幅全弹一遍）
+        fx = snap.get("fx") or []
+        max_seq = self.last_fx_seq
+        for it in fx:
+            try:
+                sq = int(it.get("seq", 0))
+            except Exception:
+                continue
+            if first:
+                max_seq = max(max_seq, sq)
+            elif sq > self.last_fx_seq:
+                self.pending_fx.append(it)
+                max_seq = max(max_seq, sq)
+        self.last_fx_seq = max_seq
 
 
 def _furn_line(room):
@@ -3393,7 +5120,8 @@ def draw_start(cv, ui, t):
                                     "♾  无尽模式", "鬼一波接一波，杀到床被拆",
                                     "#3a2440", "#7c4a86", "endless")
     ui["lan_btn"] = mode_button(bx, by + 130, bw, 50,
-                                "🌐  局域网联机", "同一 Wi-Fi / 热点开房间，最多 4 人各守一间",
+                                "🌐  局域网联机 · 4 人合作守门",
+                                "4 人同守一扇公共门 · 独立金币 · 谁不修门谁是内鬼",
                                 "#12405a", "#3fa9d9", "lan")
 
     cv.create_text(w / 2, h - 22, text="MiniOS · 猛鬼宿舍",
@@ -3431,8 +5159,9 @@ def open_dorm(main_app):
     head.pack_propagate(False)
     tk.Label(head, text="🏚", font=("Segoe UI Emoji", 15), bg=C["panel"],
              fg=C["ghost"]).pack(side=tk.LEFT, padx=(14, 6))
-    tk.Label(head, text=APP_TITLE, font=(UI_FONT, 14, "bold"),
-             bg=C["panel"], fg=C["text"]).pack(side=tk.LEFT)
+    title_lbl = tk.Label(head, text=APP_TITLE, font=(UI_FONT, 14, "bold"),
+                         bg=C["panel"], fg=C["text"])
+    title_lbl.pack(side=tk.LEFT)
     hud = tk.StringVar()
     tk.Label(head, textvariable=hud, font=("Consolas", 10, "bold"),
              bg=C["panel"], fg=C["gold"]).pack(side=tk.RIGHT, padx=12)
@@ -3442,8 +5171,9 @@ def open_dorm(main_app):
     foot = tk.Frame(win, bg=C["panel"], height=24)
     foot.pack(fill=tk.X, side=tk.BOTTOM)
     foot.pack_propagate(False)
-    tk.Label(foot, text="左键摆/升级 · 右键拆 · ⛏矿场用⚡建、躺着产金 · 🎁盲盒白送 · 👥鬼也会砸邻居的门 · ⚡闪电靠游戏机",
-             font=(UI_FONT, 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
+    foot_lbl = tk.Label(foot, text="左键摆/升级 · 右键拆 · ⛏矿场用⚡建、躺着产金 · 🎁盲盒白送 · 👥鬼也会砸邻居的门 · ⚡闪电靠游戏机",
+                        font=(UI_FONT, 8), bg=C["panel"], fg=C["dim"])
+    foot_lbl.pack(side=tk.LEFT, padx=12)
 
     # ---------- 邻居条：三张小卡，谁家挨打了直接看得见 ----------
     nbor = tk.Frame(win, bg=C["bg"])
@@ -3467,7 +5197,12 @@ def open_dorm(main_app):
     # ---------- 科研中心（Canvas 右下角，独立模块） ----------
     def _tech_done(key, msg):
         # 门上限刚涨：把涨的这部分也补进当前门血，不然升完反而显示"不满"
-        if key == "door" and game.door_alive:
+        if game.mode == "coop":
+            if key == "door" and game.door_hp > 0:
+                game.door_hp = min(game.door_max, game.door_hp + DOOR_HP * 0.10)
+            game.events.append({"type": "coop_tech", "seat": 0, "text": msg})
+            game._coop_announce("wave", f"🧪 {game.coop_names[0]} 升级了科研", msg)
+        elif key == "door" and game.door_alive:
             game.door_hp = min(game.door_max, game.door_hp + DOOR_HP * 0.15)
         msg_var.set(msg)
 
@@ -3493,6 +5228,8 @@ def open_dorm(main_app):
                      "game": "当前要摆：🎮 游戏机（140，产闪电）",
                      "mine": f"当前要摆：⛏ 矿场（⚡{MINE_BOLT_COST} 闪电，"
                              f"躺着产金 {MINE_INCOME:.1f}/秒）"}[k])
+        if game.mode == "coop" and getattr(game, "coop_pick", None) is not None:
+            game.coop_pick[0] = k
 
     def make_build(k):
         _spec = FURN[k]
@@ -3515,6 +5252,11 @@ def open_dorm(main_app):
 
     def do_sleep():
         if in_neighbor():
+            return
+        if game.mode == "coop":
+            ok, info = game.coop_action(0, "sleep")
+            msg_var.set(info)
+            refresh()
             return
         ok, info = game.toggle_sleep()
         msg_var.set(info)
@@ -3548,6 +5290,11 @@ def open_dorm(main_app):
     def do_door():
         if in_neighbor():
             return
+        if game.mode == "coop":
+            ok, info = game.coop_action(0, "door")
+            msg_var.set(info)
+            refresh()
+            return
         ok, info = game.repair_door()
         if not ok:
             ok, info = game.upgrade_door()
@@ -3558,6 +5305,11 @@ def open_dorm(main_app):
 
     def do_bed():
         if in_neighbor():
+            return
+        if game.mode == "coop":
+            ok, info = game.coop_action(0, "bed")
+            msg_var.set(info)
+            refresh()
             return
         ok, info = game.upgrade_bed()
         msg_var.set(info)
@@ -3574,6 +5326,7 @@ def open_dorm(main_app):
             lh.restart()
             ui["floats"].clear()
             ui["banner"] = None
+            pick("gun")
             msg_var.set(game.msg)
             refresh()
             return
@@ -3586,10 +5339,14 @@ def open_dorm(main_app):
 
     def go_home():
         game.view = 0
-        msg_var.set("回到自己房间了")
+        msg_var.set("合作守门：大家都在这同一间屋，不用切房间" if game.mode == "coop"
+                    else "回到自己房间了")
         refresh()
 
     def do_continue():
+        if game.mode == "coop":
+            msg_var.set("合作守门没有无尽和通关，活到最后、不被拆光床就是胜利")
+            return
         if game.mode == "lan":
             msg_var.set("联机模式没有无尽，守到全队床被拆为止")
             return
@@ -3657,6 +5414,13 @@ def open_dorm(main_app):
                     msg_var.set(info)
                 refresh()
                 return
+        if game.mode == "coop":
+            act = ("rclick:" if right else "click:") + f"{int(event.x)}:{int(event.y)}"
+            ok, info = game.coop_action(0, act)
+            if info:
+                msg_var.set(info)
+            refresh()
+            return
         # 先看有没有点到盲盒
         if not right:
             ok, info = game.open_box(event.x, event.y)
@@ -3682,6 +5446,8 @@ def open_dorm(main_app):
         refresh()
 
     def on_nbor_click(e):
+        if game.mode == "coop":
+            return
         if game.phase in ("over", "win"):
             return
         w = max(1, ncv.winfo_width())
@@ -3716,6 +5482,44 @@ def open_dorm(main_app):
 
     # ---------- 状态刷新 ----------
     def refresh():
+        if game.mode == "coop":
+            alive_n = sum(1 for s in range(4) if game._coop_alive(s))
+            act_n = sum(1 for s in game.coop_active if s)
+            left = game.spawn_left + len(game.ghosts)
+            door_txt = (f"门Lv{game.door_lv} {int(game.door_hp)}/{int(game.door_max)}"
+                        if game.door_alive else "门已破")
+            hud.set(f"金{int(game.coins)}  电{int(game.lightning)}"
+                    f"({game.bolt_rate:.2f}/s)  技{game.tech.points}  夜{game.night}  鬼{left}  "
+                    f"活{alive_n}/{act_n}  击杀{game.kills}  {door_txt}  "
+                    f"床Lv{game.bed_lv} {game.income:.1f}/s")
+            if not game._coop_alive(0):
+                sleep_var.set("💀 你的床被拆了（观战）")
+            else:
+                sleep_var.set("😴 起床（产金恢复）" if game.sleeping
+                              else f"😴 躺下睡觉 ×{SLEEP_MULT:.0f}")
+            if not game.door_alive:
+                door_btn_text.set(f"🔑 重建公共门  {DOOR_REBUILD_COST}")
+            elif game.door_hp < game.door_max - 0.5:
+                door_btn_text.set(f"🔑 修公共门 +32%  "
+                                  f"{int(DOOR_REPAIR_COST * game.door_lv)}")
+            elif game.door_lv >= MAX_DOOR_LV:
+                door_btn_text.set(f"🔑 公共门已满级 Lv{MAX_DOOR_LV}")
+            else:
+                db = DOOR_LV_COST.get(game.door_lv, 0)
+                bolt_txt = f" +⚡{db}" if db else ""
+                door_btn_text.set(
+                    f"🔑 升公共门 →Lv{game.door_lv + 1}  "
+                    f"{int(DOOR_UP_COST * DOOR_UP_COST_MULT ** (game.door_lv - 1))}{bolt_txt}")
+            next_income = (BED_INCOME * (1 + BED_INCOME_STEP * game.bed_lv)
+                           * (SLEEP_MULT if game.sleeping else 1.0) * game.tech.gold_mul)
+            if game.bed_lv >= MAX_BED_LV:
+                bed_btn_text.set(f"🛏 我的床已满级 Lv{MAX_BED_LV}")
+            else:
+                bb = game.bed_bolt_cost()
+                bolt_txt = f" +⚡{bb}" if bb else ""
+                bed_btn_text.set(f"🛏 升我的床 →Lv{game.bed_lv + 1}  "
+                                 f"{game.bed_up_cost()}{bolt_txt}  ({next_income:.1f}/s)")
+            return
         if game.view:
             room = game.ai[game.view - 1]
             hud.set(f"看：{room['name']} 家  金币{int(room['coins'])}  "
@@ -3759,6 +5563,87 @@ def open_dorm(main_app):
                              f"  ({next_income:.1f}/s)")
 
     def drain_events():
+        if game.mode == "coop":
+            for ev in game.events:
+                t = ev["type"]
+                if t == "kill":
+                    s = int(ev.get("seat", 0))
+                    s = s if 0 <= s < 4 else 0
+                    ui["floats"].append({"x": ev["x"], "y": ev["y"] - 10,
+                                         "text": f"+{ev['value']}",
+                                         "color": COOP_COLORS[s], "life": 0.9})
+                elif t == "coop_coin":
+                    s = int(ev["seat"])
+                    bx, by = COOP_BED_POS[s]
+                    ui["floats"].append({"x": bx + 26, "y": by - 52,
+                                         "text": f"金币+{ev['value']}",
+                                         "color": COOP_COLORS[s], "life": 1.1})
+                elif t == "coop_mine":
+                    s = int(ev["seat"])
+                    slot = int(ev["slot"])
+                    mx, my = COOP_SLOTS[slot] if 0 <= slot < len(COOP_SLOTS) else (0, 0)
+                    ui["floats"].append({"x": mx + 4, "y": my - 26,
+                                         "text": f"金币+{ev['value']}",
+                                         "color": COOP_COLORS[s], "life": 1.1})
+                elif t == "box":
+                    ui["floats"].append({"x": ev["x"], "y": ev["y"] - 20,
+                                         "text": ev["text"], "color": "#ffe066",
+                                         "life": 1.6})
+                    ui["banner"] = {"title": "🎁 好运盲盒", "sub": ev["text"],
+                                    "kind": "wave", "life": 1.5}
+                elif t == "coop_tech":
+                    s = int(ev.get("seat", 0))
+                    s = s if 0 <= s < 4 else 0
+                    bx, by = COOP_BED_POS[s]
+                    ui["floats"].append({"x": bx, "y": by - 48,
+                                         "text": ev.get("text", "科研+"),
+                                         "color": COOP_COLORS[s], "life": 1.4})
+                elif t == "coop_door":
+                    ui["banner"] = {"title": f"🔑 {ev['name']} {ev['verb']}",
+                                    "sub": ev.get("sub", ""),
+                                    "kind": "wave", "life": 1.8}
+                elif t == "flee":
+                    ui["banner"] = {"title": "鬼 要 跑 了",
+                                    "sub": "它只剩一口气，补刀！别让它逃出走廊",
+                                    "kind": "door_break", "life": 1.8}
+                    ui["floats"].append({"x": ev.get("x", ROOM_W - 80),
+                                         "y": ev.get("y", 240),
+                                         "text": "逃!", "color": "#ffd24a", "life": 1.1})
+                elif t == "escape":
+                    ui["banner"] = {"title": "鬼 逃 了",
+                                    "sub": "它回巢回血了，下一夜满血回来",
+                                    "kind": "door_break", "life": 2.2}
+                elif t == "wave":
+                    names = ev.get("names") or GHOSTS[ev["kind"]]["name"]
+                    cnt = int(ev.get("count", 1))
+                    ui["banner"] = {"title": f"第 {ev['n']} 夜",
+                                    "sub": f"{cnt} 只鬼（{names}）来砸公共门了，守住！",
+                                    "kind": "wave", "life": 1.8}
+                elif t == "door_break":
+                    ui["banner"] = {"title": "公 共 门 破 了",
+                                    "sub": "鬼进屋拆床了！有钱的快修门 / 重建",
+                                    "kind": "door_break", "life": 2.0}
+                elif t == "host_down":
+                    ui["banner"] = {"title": "你 的 床 被 拆 了",
+                                    "sub": "继续观战，队友还在守",
+                                    "kind": "door_break", "life": 2.4}
+                elif t == "ai_dead":
+                    ui["banner"] = {"title": f"{ev['name']} 的床被拆了",
+                                    "sub": "TA 出局了，队友继续守",
+                                    "kind": "door_break", "life": 2.0}
+                elif t == "coop_clear":
+                    if int(ev.get("killed", 0)) > 0:
+                        ui["banner"] = {
+                            "title": "本 夜 守 住 了",
+                            "sub": (f"打死 {ev['killed']}/{ev['total']} 只 · "
+                                    f"每人 +{ev['bonus']} 金币、科研 +1"),
+                            "kind": "wave", "life": 2.0}
+                    else:
+                        ui["banner"] = {"title": "鬼 全 逃 了",
+                                        "sub": "回巢回血了，下一夜满血回来",
+                                        "kind": "door_break", "life": 2.0}
+            game.events.clear()
+            return
         for ev in game.events:
             t = ev["type"]
             if t == "kill":
@@ -3888,14 +5773,17 @@ def open_dorm(main_app):
         except Exception:
             pass
 
-    def switch_to_client(link, host_name, seat, my_name):
+    def switch_to_client(link, host_name, seat, my_name, coop=False):
         """客人这边房主开局了：把标题窗口关掉，换成联机客户端窗口"""
         on_close()
         try:
             win.destroy()
         except Exception:
             pass
-        open_dorm_client(main_app, link, host_name, seat, my_name)
+        if coop:
+            open_coop_client(main_app, link, host_name, seat, my_name)
+        else:
+            open_dorm_client(main_app, link, host_name, seat, my_name)
 
     # ---------- 标题界面（盖住整个窗口，开始后销毁） ----------
     def show_start():
@@ -3933,7 +5821,7 @@ def open_dorm(main_app):
             refresh()
 
         def begin_lan(lh):
-            # 房主已经在 DormLanHost.start() 里 reset 成联机模式了，这里只负责把开始画面收掉
+            # 房主已经在 DormLanHost.start() 里 reset 好了，这里只负责把开始画面收掉
             ui["lan"] = lh
             ui["started"] = True
             try:
@@ -3942,13 +5830,29 @@ def open_dorm(main_app):
                 pass
             start_frame[0] = None
             start_cv[0] = None
-            # 联机：邻居卡片下面多一排 🤝 帮忙按钮，画布加高、窗口跟着长高
-            try:
-                ncv.configure(height=HELP_BAR_Y + HELP_BAR_H + 4)
-                win.update_idletasks()
-                win.geometry(f"{ROOM_W + 262}x{win.winfo_reqheight() + 4}")
-            except Exception:
-                pass
+            if game.mode == "coop":
+                # 合作守门：顶部四张玩家卡（84 高），不需要旧版帮忙按钮那一条
+                try:
+                    title_lbl.configure(text=f"{APP_TITLE} · 4 人合作守门")
+                    foot_lbl.configure(
+                        text="合作守门：左键在公共房间摆/升自己的设施 · 右键拆 · 点自己床升床 · 公共门大家一起守，修门花自己的金币 · 一次不修就挂🕵内鬼")
+                    ncv.configure(height=84)
+                    win.update_idletasks()
+                    win.geometry(f"{ROOM_W + 262}x{win.winfo_reqheight() + 4}")
+                except Exception:
+                    pass
+                ui["kind"] = "gun"
+                game.coop_pick[0] = "gun"
+                ui["floats"].clear()
+                ui["banner"] = None
+            else:
+                # 旧版联机：邻居卡片下面多一排 🤝 帮忙按钮，画布加高、窗口跟着长高
+                try:
+                    ncv.configure(height=HELP_BAR_Y + HELP_BAR_H + 4)
+                    win.update_idletasks()
+                    win.geometry(f"{ROOM_W + 262}x{win.winfo_reqheight() + 4}")
+                except Exception:
+                    pass
             msg_var.set(game.msg)
             refresh()
 
@@ -4079,7 +5983,7 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
         state["view"] = "home"
         clear()
         lab(wrap, "🌐 局域网联机", 16, "#eaffff").pack(anchor="w")
-        lab(wrap, "同一 Wi-Fi / 手机热点下才能连上，最多 4 人各守一间宿舍", 9,
+        lab(wrap, "同一 Wi-Fi / 手机热点下才能连上，最多 4 个真人合作守同一扇公共门", 9,
             C["dim"]).pack(anchor="w", pady=(2, 12))
         row = tk.Frame(wrap, bg=C["panel"])
         row.pack(fill=tk.X, pady=(0, 12))
@@ -4092,8 +5996,10 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
         if msg:
             lab(wrap, msg, 9, "#ff8a9c", wraplength=440,
                 justify="left").pack(anchor="w", pady=(8, 0))
-        lab(wrap, "· 房主照常玩自己的房间；朋友接管 1~3 号邻居房，鬼每夜轮流砸各家\n"
-                  "· 联机房间里能升床 / 门 / 炮台 / 矿场，也可以开「AI 托管」\n"
+        lab(wrap, "· 👥 4 人合作守门：4 个真人同住一间屋、共守一扇公共门\n"
+                  "· 每人独立金币 / 自己的床 / 自己的炮台，修门和升门也花自己的金币\n"
+                  "· 鬼从走廊来砸公共门；门破进屋拆床，全队 4 张床都被拆光才算输\n"
+                  "· 谁一次门都不修，头顶卡片就挂「🕵 内鬼嫌疑」；掉线队友自动 AI 托管\n"
                   "· 第一次当房主如果弹出 Windows 防火墙提示，点「允许访问」",
             8, "#8fa3c0", justify="left").pack(anchor="w", pady=(14, 0))
 
@@ -4113,7 +6019,7 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
         clear()
         lh = state["host"]
         link = lh.link
-        lab(wrap, "🏠 房间已开，等朋友进来", 14, "#eaffff").pack(anchor="w")
+        lab(wrap, "🏠 房间已开 · 4 人合作守公共门", 14, "#eaffff").pack(anchor="w")
         ips = dorm_lan.local_ips() or ["127.0.0.1"]
         addrs = [f"{ip}:{link.port}" for ip in ips[:2]]
         lab(wrap, "把这个地址告诉同一 Wi-Fi 下的朋友（地址框里能选中 / Ctrl+C 复制）：", 9,
@@ -4185,7 +6091,7 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
             ps = lh.players()
             plist.delete(0, tk.END)
             for p in ps:
-                tag = "房主" if p["seat"] == 0 else f"{p['seat']} 号房"
+                tag = "房主" if p["seat"] == 0 else f"{p['seat']} 号位"
                 plist.insert(tk.END, f"  🏠 {p['name']}   ·   {tag}")
             if len(ps) >= 2:
                 start_btn.configure(state=tk.NORMAL,
@@ -4351,10 +6257,11 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
 
     def enter_client_lobby(link, welcome):
         state["view"] = "client_lobby"
+        state["coop"] = bool(welcome.get("coop", True))
         clear()
         lab(wrap, f"已加入「{welcome.get('host', '房主')}」的房间", 14, "#eaffff").pack(anchor="w")
-        lab(wrap, f"你是 {welcome.get('seat', 1)} 号房 —— 等房主点「开始游戏」…", 10,
-            C["dim"]).pack(anchor="w", pady=(6, 8))
+        lab(wrap, f"你是 {welcome.get('seat', 1)} 号位 · 4 人合作守同一扇公共门 —— 等房主点「开始游戏」…",
+            10, C["dim"]).pack(anchor="w", pady=(6, 8))
         plist = listbox(wrap, 6)
         plist.pack(fill=tk.X)
         st = tk.StringVar(value="等待房主开始…")
@@ -4375,7 +6282,7 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
                 if op == "lobby":
                     plist.delete(0, tk.END)
                     for p in msg.get("players", []):
-                        tag = "房主" if p.get("seat") == 0 else f"{p.get('seat')} 号房"
+                        tag = "房主" if p.get("seat") == 0 else f"{p.get('seat')} 号位"
                         plist.insert(tk.END, f"  🏠 {p.get('name', '?')}   ·   {tag}")
                 elif op == "start":
                     state["view"] = "done"
@@ -4386,7 +6293,8 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
                     except Exception:
                         pass
                     on_joined_cb(link, welcome.get("host", "房主"),
-                                 int(welcome.get("seat", 1)), state["me"])
+                                 int(welcome.get("seat", 1)), state["me"],
+                                 bool(msg.get("coop", state.get("coop", False))))
                     return
                 elif op == "deny":
                     st.set(str(msg.get("msg", "被房主拒绝了")))
@@ -4400,6 +6308,294 @@ def open_lan_dialog(win, ui, game, refresh_cb, begin_cb, on_joined_cb):
 
     show_home()
     return dlg
+
+
+def open_coop_client(main_app, link, host_name, my_seat, my_name):
+    """4 人合作守门 · 客人窗口：只显示房主快照、只发自己的操作（金币/床/炮台/科研都是自己的）"""
+    parent = getattr(main_app, "root", None)
+    if parent is None:
+        return None
+    top = tk.Toplevel(parent)
+    win = main_app.register_window(top) if hasattr(main_app, "register_window") else top
+    win.title(f"🏚 {APP_TITLE} · 4 人合作守门 · {my_name}")
+    win.configure(bg=C["bg"])
+    win.resizable(False, False)
+    win.geometry(f"{ROOM_W + 262}x{ROOM_H + 262}")
+
+    cg = CoopClientGame()
+    cg.my_seat = my_seat
+    ui = {"running": True, "job": None, "banner": None, "floats": [],
+          "mx": -999, "my": -999, "kind": "gun", "my_seat": my_seat,
+          "is_client": True, "started": True}
+
+    # ---------- 顶栏 ----------
+    head = tk.Frame(win, bg=C["panel"], height=50)
+    head.pack(fill=tk.X)
+    head.pack_propagate(False)
+    tk.Label(head, text="👥", font=("Segoe UI Emoji", 15), bg=C["panel"],
+             fg="#7cf3ff").pack(side=tk.LEFT, padx=(14, 6))
+    tk.Label(head, text=f"{APP_TITLE} · 4 人合作守门", font=(UI_FONT, 14, "bold"),
+             bg=C["panel"], fg=C["text"]).pack(side=tk.LEFT)
+    hud = tk.StringVar()
+    tk.Label(head, textvariable=hud, font=("Consolas", 10, "bold"), bg=C["panel"],
+             fg=C["gold"]).pack(side=tk.RIGHT, padx=12)
+
+    foot = tk.Frame(win, bg=C["panel"], height=24)
+    foot.pack(fill=tk.X, side=tk.BOTTOM)
+    foot.pack_propagate(False)
+    tk.Label(foot, text="合作守门：左键在公共房间摆/升自己的设施 · 右键拆 · 点自己床升床 · 公共门大家一起守，修门花自己的金币 · 一次不修就挂🕵内鬼",
+             font=(UI_FONT, 8), bg=C["panel"], fg=C["dim"]).pack(side=tk.LEFT, padx=12)
+
+    body = tk.Frame(win, bg=C["bg"])
+    body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 2))
+    nbor = tk.Frame(win, bg=C["bg"])
+    nbor.pack(fill=tk.X, padx=10, pady=(6, 0), before=body)
+    ncv = tk.Canvas(nbor, height=84, bg=C["bg"], highlightthickness=0)
+    ncv.pack(fill=tk.X)
+
+    cv = tk.Canvas(body, width=ROOM_W, height=ROOM_H, bg=C["wall_dark"],
+                   highlightthickness=0)
+    cv.pack(side=tk.LEFT)
+
+    side = tk.Frame(body, bg=C["panel"], width=230)
+    side.pack(side=tk.LEFT, fill=tk.Y, padx=(10, 0))
+    side.pack_propagate(False)
+
+    msg_var = tk.StringVar(value="连上房主了，等房间画面…")
+    tk.Label(side, textvariable=msg_var, font=(UI_FONT, 8), bg=C["panel"], fg="#9fb0cc",
+             wraplength=208, justify="left", height=3).pack(anchor="w", padx=12, pady=(4, 2))
+    me_var = tk.StringVar()
+    tk.Label(side, textvariable=me_var, font=(UI_FONT, 8), bg=C["panel"], fg=C["text"],
+             wraplength=208, justify="left").pack(anchor="w", padx=12, pady=(0, 4))
+
+    btn_vars = {}
+    btn_widgets = []
+    kind_btns = {}
+
+    def do_act(name):
+        link.send({"op": "act", "act": name})
+
+    def do_pick(k):
+        ui["kind"] = k
+        do_act(f"pick:{k}")
+        _spec = FURN[k]
+        _bolt = _spec.get("bolt", 0)
+        msg_var.set(f"当前要摆：{BUILD_ICON[k]} {_spec['name']}"
+                    + (f"（耗⚡{_bolt}）" if _bolt else f"（{_spec['cost']} 金）")
+                    + " —— 点公共房间的空格子")
+
+    pal = tk.Frame(side, bg=C["panel"])
+    pal.pack(fill=tk.X, padx=12, pady=(0, 1))
+    pal.columnconfigure(0, weight=1)
+    pal.columnconfigure(1, weight=1)
+    for i, k in enumerate(("gun", "bomb", "spike", "bolt", "game", "mine")):
+        _spec = FURN[k]
+        _bolt = _spec.get("bolt", 0)
+        _txt = (f"{BUILD_ICON[k]} {_spec['name']} "
+                + (f"{_spec['cost']}" if _spec["cost"] else "")
+                + (f" ⚡{_bolt}" if _bolt else "")).strip()
+        kb = tk.Button(pal, text=_txt, command=lambda kk=k: do_pick(kk),
+                       bg=C["card"], fg=C["text"], activebackground=C["hover"],
+                       activeforeground=C["text"], relief="flat", bd=0,
+                       font=(UI_FONT, 8), cursor="hand2",
+                       padx=4, pady=2, disabledforeground="#5a6478")
+        kb.grid(row=i // 2, column=i % 2, sticky="ew",
+                padx=(0, 1) if i % 2 == 0 else (1, 0), pady=1)
+        kind_btns[k] = kb
+        btn_widgets.append(kb)
+
+    for key, bg in (("sleep", "#1b6b46"), ("door", C["card"]), ("bed", C["card"]),
+                    ("auto", "#3a2440")):
+        v = tk.StringVar(value=" ")
+        btn_vars[key] = v
+        b = tk.Button(side, textvariable=v, command=lambda kk=key: do_act(kk),
+                      bg=bg, fg=C["text"], activebackground=C["hover"],
+                      activeforeground=C["text"], relief="flat", bd=0,
+                      font=(UI_FONT, 9), cursor="hand2", anchor="w",
+                      padx=10, pady=2, disabledforeground="#5a6478")
+        b.pack(fill=tk.X, padx=12, pady=1)
+        btn_widgets.append(b)
+
+    trow = tk.Frame(side, bg=C["panel"])
+    trow.pack(fill=tk.X, padx=12, pady=(3, 0))
+    tech_vars = {}
+    for key in ("rate", "gold", "door"):
+        tv = tk.StringVar(value=" ")
+        tech_vars[key] = tv
+        tb = tk.Button(trow, textvariable=tv, command=lambda kk=key: do_act(f"tech:{kk}"),
+                       bg="#123a4a", fg=C["text"], activebackground=C["hover"],
+                       activeforeground=C["text"], relief="flat", bd=0,
+                       font=(UI_FONT, 8), cursor="hand2",
+                       disabledforeground="#5a6478")
+        tb.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=1)
+        btn_widgets.append(tb)
+
+    tk.Label(side, text="ℹ️ 公共门是 4 个人共用的：谁的钱谁做主，\n修门/重建/升门都记在修门榜上。\n床被拆光就全队输；掉线自动 AI 托管。",
+             font=(UI_FONT, 7), bg=C["panel"], fg="#6f7f9e",
+             justify="left", wraplength=208).pack(anchor="w", padx=12, pady=(6, 0))
+
+    def on_cv_click(e, right=False):
+        if cg.snap is None:
+            return
+        own = cg.player(my_seat)
+        if own is None or not own.get("active") or not own.get("alive"):
+            return
+        if cg.phase == "over":
+            return
+        link.send({"op": "act",
+                   "act": ("rclick:" if right else "click:") + f"{int(e.x)}:{int(e.y)}"})
+
+    def on_move(e):
+        ui["mx"], ui["my"] = e.x, e.y
+
+    def on_leave(e):
+        ui["mx"] = ui["my"] = -999
+
+    cv.bind("<Button-1>", lambda e: on_cv_click(e))
+    cv.bind("<Button-3>", lambda e: on_cv_click(e, True))
+    cv.bind("<Motion>", on_move)
+    cv.bind("<Leave>", on_leave)
+    cv.configure(cursor="hand2")
+
+    # ---------- 状态刷新 ----------
+    def refresh():
+        snap = cg.snap
+        if not snap:
+            return
+        own = cg.player(my_seat)
+        if own is None or not own.get("active"):
+            return
+        ph = snap.get("phase", "prep")
+        if ph == "prep":
+            phase_txt = f"准备{int(snap.get('timer', 0))}s"
+        elif ph == "fight":
+            phase_txt = "鬼来了"
+        else:
+            phase_txt = "已结束"
+        alive_n = sum(1 for p in cg.players if p.get("active") and p.get("alive"))
+        act_n = sum(1 for p in cg.players if p.get("active"))
+        left = len(cg.ghosts)
+        door_txt = (f"门Lv{cg.door_lv} {int(cg.door_hp)}/{int(cg.door_max)}"
+                    if cg.door_alive else "门已破")
+        hud.set(f"第{cg.night}夜 {phase_txt} · 鬼{left} · 活{alive_n}/{act_n} · "
+                f"金{int(own['coins'])} · 电{own.get('lightning', 0.0):.0f} · "
+                f"技{own.get('tech_points', 0)} · 公共{door_txt}")
+        line4 = (f"你：{my_name}（{my_seat} 号位）· 修门×{int(own.get('contrib', 0))}"
+                 + (" · 🤖托管" if own.get("auto") else "")
+                 + (" · 🕵内鬼嫌疑" if cg.night >= 1 and int(own.get("contrib", 0)) == 0
+                    and own.get("alive") else ""))
+        me_var.set(
+            f"{line4}\n"
+            f"💰{int(own['coins'])} · 产金{own.get('income', 0):.1f}/s · "
+            f"⚡{own.get('lightning', 0):.1f}(+{own.get('bolt_rate', 0):.2f}/s)\n"
+            f"🛏 Lv{own['bed_lv']} {int(own['bed_hp'])}/{int(own.get('bed_max', 1))} · "
+            f"🔑 公共门 {int(cg.door_hp)}/{int(cg.door_max)} · 杀{int(own.get('kills', 0))}")
+        # 按钮文案
+        btn_vars["sleep"].set("💀 你的床被拆了（观战）" if not own.get("alive") else
+                              ("😴 起床（产金恢复）" if own.get("sleeping")
+                               else f"😴 躺下睡觉 ×{SLEEP_MULT:.0f}"))
+        if not cg.door_alive:
+            btn_vars["door"].set(f"🔑 重建公共门  {DOOR_REBUILD_COST}")
+        elif cg.door_hp < cg.door_max - 0.5:
+            btn_vars["door"].set(f"🔑 修公共门 +32%  {int(DOOR_REPAIR_COST * cg.door_lv)}")
+        elif cg.door_lv >= MAX_DOOR_LV:
+            btn_vars["door"].set(f"🔑 公共门已满级 Lv{MAX_DOOR_LV}")
+        else:
+            db = DOOR_LV_COST.get(cg.door_lv, 0)
+            btn_vars["door"].set(
+                f"🔑 升公共门 →Lv{cg.door_lv + 1}  "
+                f"{int(DOOR_UP_COST * DOOR_UP_COST_MULT ** (cg.door_lv - 1))}"
+                + (f" +⚡{db}" if db else ""))
+        lv = int(own["bed_lv"])
+        if lv >= MAX_BED_LV:
+            btn_vars["bed"].set(f"🛏 我的床已满级 Lv{MAX_BED_LV}")
+        else:
+            bb = BED_LV_COST.get(lv, 0)
+            btn_vars["bed"].set(f"🛏 升我的床 →Lv{lv + 1}  "
+                                f"{int(BED_UP_COST * BED_UP_COST_MULT ** (lv - 1))}"
+                                + (f" +⚡{bb}" if bb else ""))
+        btn_vars["auto"].set("🤖 AI 托管：" + ("开" if own.get("auto") else "关"))
+        tl = own.get("tech_levels") or {}
+        tech_vars["rate"].set(f"攻速+{int(round(10 * tl.get('rate', 0)))}%")
+        tech_vars["gold"].set(f"金币+{int(round(12 * tl.get('gold', 0)))}%")
+        tech_vars["door"].set(f"门血+{int(round(6 * tl.get('door', 0)))}%")
+        for k, kb in kind_btns.items():
+            want_bg = "#1e4d8c" if k == ui.get("kind") else C["card"]
+            if str(kb.cget("bg")) != want_bg:
+                kb.configure(bg=want_bg)
+        can = bool(own.get("alive")) and ph != "over"
+        want = tk.NORMAL if can else tk.DISABLED
+        for b in btn_widgets:
+            if str(b.cget("state")) != want:
+                b.configure(state=want)
+
+    # ---------- 帧循环 ----------
+    DT = 0.033
+
+    def tick():
+        if not ui["running"]:
+            return
+        try:
+            if not win.winfo_exists():
+                ui["running"] = False
+                return
+        except Exception:
+            ui["running"] = False
+            return
+        cg.t += DT
+        for msg in link.poll():
+            op = msg.get("op")
+            if op == "state":
+                first = cg.snap is None
+                cg.feed(msg.get("s") or {})
+                if first:
+                    msg_var.set("已连上房主：点右侧选设施 → 点房间空格摆/升级；点自己床升级；公共门大家一起修")
+                    ui["banner"] = {
+                        "title": "👥 4 人合作守门",
+                        "sub": f"{my_name} 是 {my_seat} 号位 · 共守公共门，谁不修门谁是内鬼",
+                        "kind": "wave", "life": 2.4}
+                for it in cg.pending_fx:
+                    ui["banner"] = {"title": it.get("title", ""),
+                                    "sub": it.get("sub", ""),
+                                    "kind": it.get("kind", "wave"),
+                                    "life": 2.0}
+                    msg_var.set(f"{it.get('title', '')} · {it.get('sub', '')}")
+                cg.pending_fx.clear()
+            elif op == "toast":
+                msg_var.set(msg.get("text", ""))
+            elif op == "deny":
+                msg_var.set(msg.get("msg") or "被房主拒绝了")
+            elif op == "__closed__":
+                msg_var.set("和房主的连接断了（房主可能关了窗口）")
+        if ui["banner"]:
+            ui["banner"]["life"] -= DT
+        _draw_coop_scene(cv, cg, ui, DT, host_panel=None)
+        draw_coop_cards(ncv, cg, ncv.winfo_width() or ROOM_W, my_seat)
+        refresh()
+        ui["job"] = win.after(33, tick)
+
+    def on_close():
+        ui["running"] = False
+        try:
+            if ui["job"]:
+                win.after_cancel(ui["job"])
+        except Exception:
+            pass
+        try:
+            link.close()
+        except Exception:
+            pass
+
+    win.bind("<Destroy>", lambda e: on_close() if e.widget is win else None)
+
+    try:
+        win.update_idletasks()
+        win.geometry(f"{ROOM_W + 262}x{win.winfo_reqheight() + 4}")
+    except Exception:
+        pass
+
+    tick()
+    return win
 
 
 def open_dorm_client(main_app, link, host_name, my_seat, my_name):
