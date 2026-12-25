@@ -35,6 +35,7 @@ PUBLISH_FILES = [
     "apps_nightwatch.py", # 《守夜人协议》规则怪谈解谜游戏
     "apps_outsider.py",   # 《门外人》山村敲门怪谈
     "apps_stalker.py",    # 《凝视者》夜班疗养院潜行恐怖
+    "apps_xiaoguo.py",    # 《小国寡民》20×20 建国经营（2.5D 等距沙盘）
     "updater.py",
     "CHANGELOG.md",       # 更新日志也下发，装完就有本地日志可看
 ]

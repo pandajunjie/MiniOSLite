@@ -1527,6 +1527,14 @@ class AppMixin:
         except Exception as e:
             messagebox.showerror("启动失败", f"凝视者启动失败：\n{e}")
 
+    def game_xiaoguo(self):
+        """20×20 格子建国经营：小国寡民（2.5D 等距沙盘）。"""
+        try:
+            from apps_xiaoguo import open_xiaoguo
+            return open_xiaoguo(self)
+        except Exception as e:
+            messagebox.showerror("启动失败", f"小国寡民启动失败：\n{e}")
+
     def game_guess(self):
         win = self.register_window(tk.Toplevel())
         win.title("猜数字")
@@ -3101,6 +3109,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 被保护的系统文件：用户脚本不该去覆盖它们
 PROTECTED = ("main_os.py", "updater.py", "app_store.py",
              "apps_core.py", "apps_games.py", "apps_stalker.py",
+             "apps_xiaoguo.py",
              "dorm_lan.py",
              "minios_ui.py", "icons_data.py", "icons_data_legacy.py",
              "settings_icons.py", "CHANGELOG.md")
