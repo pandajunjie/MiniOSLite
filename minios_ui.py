@@ -5,8 +5,8 @@
 合并成这一个；里面的东西一样，调用方式也没变。
 
     HoverButton 是"工厂"：按开关返回两种按钮之一
-        round_ui 关（默认）→ 系统原生 tk.Button，稳
-        round_ui 开        → Canvas 自绘圆角按钮（实验性）
+        round_ui 开（默认，正式功能）→ Canvas 自绘圆角按钮
+        round_ui 关                 → 系统原生 tk.Button（兼容回退）
     开关在设置中心里改，改完对新开的窗口生效。
 
     动画：fade_in / fade_out / pop_in / menu_in / toast_in
@@ -65,6 +65,19 @@ def shade(color, delta):
         return color
 
 
+def button_text_color(color):
+    """按钮文字颜色：亮底（青/绿/橙等）用深色字，暗底用白字，保证看得清。"""
+    try:
+        c = str(color).lstrip("#")
+        if len(c) == 3:
+            c = "".join(ch * 2 for ch in c)
+        r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        return "#0b1020" if lum > 132 else "#ffffff"
+    except Exception:
+        return "#ffffff"
+
+
 class RoundButton(tk.Canvas):
     """圆角按钮：Canvas 画底 + 居中文字，接口尽量对齐 tk.Button
 
@@ -82,7 +95,9 @@ class RoundButton(tk.Canvas):
                          cursor=kwargs.get("cursor", "hand2"))
         self._text = str(text)
         self._bg = color
-        self._fg = kwargs.get("fg", "#ffffff")
+        self._auto_fg = ("fg" not in kwargs and "foreground" not in kwargs)
+        self._fg = (button_text_color(color) if self._auto_fg
+                    else kwargs.get("fg", "#ffffff"))
         self._hover = hover_color or shade(color, 34)
         self._radius = radius
         self._shadow = shadow
@@ -90,8 +105,8 @@ class RoundButton(tk.Canvas):
         self._font = tkfont.Font(font=font)
         self._command = command
         self._state = kwargs.get("state", tk.NORMAL)
-        self._padx = int(kwargs.get("padx", 10) or 10)
-        self._pady = int(kwargs.get("pady", 6) or 6)
+        self._padx = int(kwargs.get("padx", 12) or 12)
+        self._pady = int(kwargs.get("pady", 10) or 10)
         self._w_chars = width if isinstance(width, (int, float)) else None
         self._h_chars = height if isinstance(height, (int, float)) else None
         self._pressed = False
@@ -228,8 +243,11 @@ class RoundButton(tk.Canvas):
         for key in ("bg", "background"):
             if key in kw:
                 self._bg = kw.pop(key)
+                if self._auto_fg:
+                    self._fg = button_text_color(self._bg)
         if "fg" in kw or "foreground" in kw:
             self._fg = kw.pop("fg", kw.pop("foreground", self._fg))
+            self._auto_fg = False
         if "hover_color" in kw:
             self._hover = kw.pop("hover_color")
         if "state" in kw:
@@ -288,14 +306,14 @@ class RoundButton(tk.Canvas):
 # ======================================================================
 # 二、配色与按钮
 # ======================================================================
-_ROUND_ON = False
+_ROUND_ON = True
 # 悬停是否放大按钮。字体 +1pt、内边距 +2px 放在一整排按钮里会把邻居挤动，
 # 观感不如只变色，默认关；以后想试回弹效果把它改 True 即可。
 HOVER_ZOOM = False
 
 
 def set_round(on):
-    """运行时切换圆角按钮：只影响之后新建的控件"""
+    """运行时切换圆角按钮：只影响之后新建的控件（默认开启，关掉回退系统原生按钮）"""
     global _ROUND_ON
     _ROUND_ON = bool(on)
 
@@ -564,7 +582,7 @@ class _FlatButton(tk.Button):
 
 
 class _RoundButton(RoundButton):
-    """Canvas 自绘的圆角按钮（实验性）"""
+    """Canvas 自绘的圆角按钮（正式默认样式）"""
 
     def __init__(self, master, text, command=None, color=Theme.BTN_DEFAULT,
                  hover_color=None, width=None, height=None, **kwargs):

@@ -215,7 +215,8 @@ DEFAULT_SETTINGS = {
     "animations": True,
     "pet_kind": "cat",
     "pet_still": True,       # 待在原地（默认安静待着，需要时右键放开）
-    "round_ui": False,       # 圆角按钮（实验性，默认关）
+    "round_ui": True,        # 圆角按钮（正式功能，默认开启；关掉回退系统原生按钮）
+    "round_ui_promoted": True,  # 内部标记：旧版默认关的配置已一次性迁到新默认开
     "boot_anim": True,       # 开机动画（启动画面 + 进度条，嫌慢可以关）
     "widgets": {},           # 桌面小组件的开关与位置
     "desktop_order": [],     # 桌面图标顺序（拖动后记住应用名）
@@ -4075,6 +4076,7 @@ def run(app):
             Theme.apply(theme_name)
         except Exception:
             Theme.apply(DEFAULT_SETTINGS["theme"])
+        migrated_round = False
         if os.path.exists(SETTINGS_PATH):
             try:
                 with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
@@ -4085,13 +4087,26 @@ def run(app):
                         if isinstance(default, bool) and not isinstance(val, bool):
                             val = default        # 类型不对就用默认值
                         self.prefs[key] = val
+                    # 圆角按钮从「实验性默认关」升为「正式默认开」：
+                    # 老配置里没有这个标记且 round_ui=False 的，一次性改成开；
+                    # 之后用户在设置里手动关掉会连同标记一起保存，不会再被强行打开。
+                    if ("round_ui_promoted" not in data
+                            and data.get("round_ui", True) is False):
+                        self.prefs["round_ui"] = True
+                        self.prefs["round_ui_promoted"] = True
+                        migrated_round = True
             except Exception:
                 pass
         w = self._normalize_color(self.prefs.get("wallpaper"))
         self.current_wallpaper = w or DEFAULT_SETTINGS["wallpaper"]
         self.prefs["wallpaper"] = self.current_wallpaper
         # 圆角按钮开关跟着设置走（只影响之后新建的窗口）
-        minios_ui.set_round(self.prefs.get("round_ui", False))
+        minios_ui.set_round(self.prefs.get("round_ui", True))
+        if migrated_round:
+            try:
+                self.save_settings()
+            except Exception:
+                pass
         return self.prefs
 
     def save_settings(self):
@@ -4105,6 +4120,7 @@ def run(app):
 
     def reset_settings(self):
         self.prefs = dict(DEFAULT_SETTINGS)
+        minios_ui.set_round(self.prefs.get("round_ui", True))
         self.save_settings()
 
     @staticmethod
@@ -5246,23 +5262,25 @@ def run(app):
         make_check(row3, "宠物待在原地", var_still, "pet_still").pack(
             side=tk.LEFT, padx=(22, 0))
 
-        # ---- 圆角按钮开关（实验性，单独一行并挂警告） ----
+        # ---- 圆角按钮开关（正式功能，默认开启） ----
         row3b = tk.Frame(g3, bg=Theme.BG_MAIN)
         row3b.pack(anchor="w", padx=12, pady=(0, 8))
-        var_round = tk.BooleanVar(value=self.prefs.get("round_ui", False))
+        round_on_now = bool(self.prefs.get("round_ui", True))
+        var_round = tk.BooleanVar(value=round_on_now)
 
         def toggle_round():
             on = bool(var_round.get())
             self.prefs["round_ui"] = on
+            self.prefs["round_ui_promoted"] = True
             self.save_settings()
             minios_ui.set_round(on)
             round_tip.config(
-                fg=Theme.BTN_SUCCESS if on else Theme.BTN_WARNING,
-                text=("圆角按钮已打开：新开的窗口才会变成圆角，"
-                      "老窗口关掉重开即可" if on else
-                      "圆角按钮已关闭，回到系统原生按钮"))
-            self.toast("圆角按钮已启用（测试版）" if on else "圆角按钮已关闭",
-                       icon="🧪")
+                fg=Theme.BTN_SUCCESS if on else Theme.TEXT_DIM,
+                text=("圆角按钮已开启（默认）：新开的窗口使用圆角按钮"
+                      if on else
+                      "圆角按钮已关闭：新开的窗口回到系统原生直角按钮"))
+            self.toast("圆角按钮已开启" if on else "圆角按钮已关闭",
+                       icon="🔘")
 
         tk.Checkbutton(row3b, text="圆角按钮", variable=var_round,
                        bg=Theme.BG_MAIN, fg=Theme.TEXT,
@@ -5270,14 +5288,15 @@ def run(app):
                        selectcolor=Theme.BG_PANEL, bd=0, font=(UI_FONT, 10),
                        cursor="hand2", command=toggle_round).pack(side=tk.LEFT)
 
-        tk.Label(row3b, text="🧪", font=(UI_FONT, 10),
-                 bg=Theme.BG_MAIN, fg=Theme.GOLD).pack(side=tk.LEFT, padx=(16, 0))
         round_tip = tk.Label(
-            row3b, text="测试性功能，有很多 bug：窗口可能拉不大、个别按钮会被撑变形；"
-                        "勾选后新开的窗口生效",
-            font=(UI_FONT, 9), bg=Theme.BG_MAIN, fg=Theme.BTN_WARNING,
+            row3b,
+            text=("圆角按钮已开启（默认）：新开的窗口使用圆角按钮"
+                  if round_on_now else
+                  "圆角按钮已关闭：新开的窗口使用系统原生直角按钮"),
+            font=(UI_FONT, 9), bg=Theme.BG_MAIN,
+            fg=Theme.BTN_SUCCESS if round_on_now else Theme.TEXT_DIM,
             justify="left")
-        round_tip.pack(side=tk.LEFT, padx=(4, 0))
+        round_tip.pack(side=tk.LEFT, padx=(12, 0))
 
         # ---- 开机动画开关 ----
         row3c = tk.Frame(g3, bg=Theme.BG_MAIN)

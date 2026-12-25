@@ -104,7 +104,6 @@ class AppMixin:
                                           insertbackground=Theme.ACCENT,
                                           relief=tk.FLAT, bd=0,
                                           padx=10, pady=10)
-        text.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 5))
 
         def on_modify(event=None): win._modified = True
         text.bind("<<Modified>>", on_modify)
@@ -148,10 +147,12 @@ class AppMixin:
                     messagebox.showerror("错误", str(e), parent=win)
 
         bar = tk.Frame(win, bg=Theme.BG_MAIN)
-        bar.pack(fill=tk.X, padx=10, pady=(0, 10))
+        # 先占住底栏，再把文本框铺满剩余空间；否则文本框请求尺寸太大时会把底栏挤没
+        bar.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 10))
         HoverButton(bar, "📂 打开", open_doc, Theme.BTN_PRIMARY).pack(side=tk.LEFT, padx=3)
         HoverButton(bar, "💾 保存", save, Theme.BTN_SUCCESS).pack(side=tk.LEFT, padx=3)
         tk.Label(bar, textvariable=title_var, bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, font=(UI_FONT, 9)).pack(side=tk.RIGHT, padx=10)
+        text.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 5))
 
         def on_close():
             if win._modified:
@@ -906,8 +907,8 @@ class AppMixin:
         listbox.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
         right = tk.Frame(main, bg=Theme.BG_MAIN, width=120)
-        right.pack(side=tk.RIGHT, padx=(10, 0))
-        right.pack_propagate(False)
+        # 不再关掉几何传播：右侧栏没有显式高度，关掉后会塌成 1px，按钮全看不见
+        right.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
 
         def refresh():
             if not listbox.winfo_exists(): return
