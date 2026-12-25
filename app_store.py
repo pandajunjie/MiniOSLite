@@ -3,7 +3,8 @@ import os
 import json
 import random
 import tkinter as tk
-from minios_ui import UI_FONT
+from minios_ui import (UI_FONT, Theme, HoverButton, draw_round_rect,
+                       shade, mix)
 from tkinter import messagebox
 
 # 积木编程并进了 apps_core，缺失时商店里仍然能看到卡片，只是点了会提示
@@ -167,8 +168,8 @@ APP_REGISTRY = {
     },
     "game_snake": {
         "icon": "🐍", "name": "贪吃蛇",
-        "desc": "经典怀旧游戏，使用方向键控制，吃食物变长。",
-        "author": "游戏开发部", "version": "v1.5",
+        "desc": "经典贪吃蛇重制：方向键 / WASD 控制，撞墙或穿墙两种模式，三档速度、等级加速、限时金色奖励食物，最高分会自动保存。",
+        "author": "游戏开发部", "version": "v2.0",
         "launcher": lambda main_app: main_app.game_snake()
     },
     "paint_tool": {
@@ -229,6 +230,21 @@ APP_REGISTRY = {
         "remote": "apps_games.py"        # 本地缺失时从 GitHub 下载
     },
 }
+
+def _app_category(app_id, info=None):
+    """商店分类：游戏 / 工具 / 高危 / 其他。"""
+    info = info or {}
+    cat = info.get("category")
+    if cat:
+        return cat
+    if app_id == "virus":
+        return "高危"
+    if app_id.startswith("game_") or app_id.startswith("play_"):
+        return "游戏"
+    if app_id.startswith(("tool_", "paint_")):
+        return "工具"
+    return "其他"
+
 
 class AppStore:
     def __init__(self, parent, main_app_instance):
@@ -330,76 +346,355 @@ class AppStore:
             return
 
         self.window = self.main_app.register_window(tk.Toplevel(self.parent))
-        self.window.title("🛍️ MiniOS App Store")
-        self.window.geometry("760x560")
-        self.window.minsize(640, 480)
+        self.window.title("🛍️ MiniOS 应用商店")
+        self.window.geometry("860x640")
+        self.window.minsize(720, 540)
         self.window.configure(bg=Theme.BG_MAIN)
         self.window.resizable(True, True)
 
-        header = tk.Frame(self.window, bg=Theme.BG_CARD, height=60)
-        header.pack(fill=tk.X)
-        header.pack_propagate(False)
-        tk.Label(header, text="🛍️ App Store", font=(UI_FONT, 18, "bold"),
-                 bg=Theme.BG_CARD, fg=Theme.BTN_PRIMARY).pack(side=tk.LEFT, padx=20, pady=15)
-        tk.Label(header, text="发现并安装好用的应用", font=(UI_FONT, 10),
-                 bg=Theme.BG_CARD, fg=Theme.TEXT_DIM).pack(side=tk.LEFT, pady=15)
+        self._search_var = tk.StringVar(value="")
+        self._category = "全部"
+        self._filter_pills = {}
+        self._desc_labels = []
+        self._reset_scroll = True
+        self._scroll_frac = (0.0, 1.0)
+        self._vbar_dragging = False
+        self._hero_w, self._hero_h = 860, 108
 
-        # ================= 改造核心：加入滚动条 =================
+        # ---------- 顶部渐变 Hero ----------
+        self._hero = tk.Canvas(self.window, height=108, bg=Theme.BG_PANEL,
+                               highlightthickness=0)
+        self._hero.pack(fill=tk.X)
+        self._hero.bind("<Configure>", self._on_hero_configure)
+
+        # ---------- 搜索 + 分类筛选 ----------
+        bar = tk.Frame(self.window, bg=Theme.BG_MAIN)
+        bar.pack(fill=tk.X, padx=16, pady=(10, 4))
+
+        self._search_box = tk.Frame(bar, bg=Theme.BG_PANEL, highlightthickness=1,
+                                    highlightbackground=Theme.BORDER, highlightcolor=Theme.ACCENT)
+        self._search_box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
+        tk.Label(self._search_box, text="🔍", font=(UI_FONT, 11), bg=Theme.BG_PANEL,
+                 fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=(10, 4))
+        self._search_entry = tk.Entry(self._search_box, textvariable=self._search_var,
+                                      font=(UI_FONT, 10), bg=Theme.BG_PANEL, fg=Theme.TEXT,
+                                      insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
+        self._search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=7, padx=(0, 8))
+        self._search_hint = tk.Label(self._search_box, text="搜索应用名称、描述或作者…",
+                                     font=(UI_FONT, 10), bg=Theme.BG_PANEL,
+                                     fg=Theme.TEXT_DIM, cursor="xterm")
+        self._search_hint.bind("<Button-1>", lambda e: self._search_entry.focus_set())
+
+        def on_search_key(event=None):
+            self._sync_search_hint()
+            self._reset_scroll = True
+            self.render_list()
+
+        def on_search_focus_in(event=None):
+            try:
+                self._search_box.config(highlightbackground=Theme.ACCENT)
+            except Exception:
+                pass
+            self._sync_search_hint()
+
+        def on_search_focus_out(event=None):
+            try:
+                self._search_box.config(highlightbackground=Theme.BORDER)
+            except Exception:
+                pass
+            self._sync_search_hint()
+
+        def on_search_escape(event=None):
+            self._clear_filters()
+            return "break"
+
+        self._search_entry.bind("<KeyRelease>", on_search_key)
+        self._search_entry.bind("<FocusIn>", on_search_focus_in)
+        self._search_entry.bind("<FocusOut>", on_search_focus_out)
+        self._search_entry.bind("<Escape>", on_search_escape)
+
+        for cat_name in ("✅ 已安装", "🧰 工具", "🎮 游戏", "全部"):
+            short = {"🎮 游戏": "游戏", "🧰 工具": "工具", "✅ 已安装": "已安装"}.get(cat_name, cat_name)
+            b = HoverButton(bar, cat_name, lambda c=short: self._set_category(c),
+                            Theme.BTN_DEFAULT, font=(UI_FONT, 9, "bold"),
+                            padx=11, pady=7, shadow=False)
+            b.pack(side=tk.RIGHT, padx=(4, 0))
+            self._filter_pills[short] = b
+
+        # ---------- 卡片列表 + 自绘细滚动条 ----------
         main_container = tk.Frame(self.window, bg=Theme.BG_MAIN)
-        main_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        main_container.pack(fill=tk.BOTH, expand=True, padx=(16, 8), pady=(2, 10))
 
-        # 创建 Canvas 和 Scrollbar
         self.canvas = tk.Canvas(main_container, bg=Theme.BG_MAIN, highlightthickness=0)
-        scrollbar = tk.Scrollbar(main_container, orient="vertical", command=self.canvas.yview)
+        self._vbar = tk.Canvas(main_container, width=10, bg=Theme.BG_MAIN,
+                               highlightthickness=0, cursor="hand2")
+        self._vbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        # 这个 Frame 才是真正装卡片的容器
         self.list_frame = tk.Frame(self.canvas, bg=Theme.BG_MAIN)
+        self.list_frame.bind("<Configure>", lambda e: self._refresh_scroll())
 
-        # 当 list_frame 大小改变时，更新 Canvas 的滚动区域
-        self.list_frame.bind(
-            "<Configure>",
-            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        )
-
-        # 将 list_frame 放入 Canvas
-        self.canvas_window = self.canvas.create_window((0, 0), window=self.list_frame, anchor="nw", width=700)
-        self.canvas.configure(yscrollcommand=scrollbar.set)
-
-        self.canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-
-        # 让卡片宽度跟着 Canvas 走，窗口缩放时按钮不会被挤出右侧
+        self.canvas_window = self.canvas.create_window((0, 0), window=self.list_frame,
+                                                       anchor="nw", width=700)
+        self.canvas.configure(yscrollcommand=self._on_yscroll)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
-        # 绑定鼠标滚轮事件
+        self._vbar.bind("<Configure>", lambda e: self._draw_vbar())
+        self._vbar.bind("<Button-1>", self._vbar_press)
+        self._vbar.bind("<B1-Motion>", self._vbar_drag)
+        self._vbar.bind("<ButtonRelease-1>", lambda e: setattr(self, "_vbar_dragging", False))
         self.window.bind_all("<MouseWheel>", self._on_mousewheel)
-        # ========================================================
 
+        self._sync_search_hint()
+        self._refresh_hero_stats()
         self.render_list()
 
+    # ---------------- Hero 与筛选 ----------------
+    def _on_hero_configure(self, event=None):
+        if event is not None:
+            self._hero_w, self._hero_h = int(event.width), int(event.height)
+        self._refresh_hero_stats()
+
+    def _refresh_hero_stats(self):
+        cv = getattr(self, "_hero", None)
+        if not cv or not cv.winfo_exists():
+            return
+        w = cv.winfo_width()
+        h = cv.winfo_height()
+        if w <= 1:
+            w = getattr(self, "_hero_w", 860)
+        if h <= 1:
+            h = getattr(self, "_hero_h", 108)
+        self._draw_hero(w, h)
+
+    def _draw_hero(self, w, h):
+        cv = self._hero
+        try:
+            cv.delete("all")
+        except Exception:
+            return
+        c1 = mix(Theme.BG_PANEL, Theme.BTN_PRIMARY, 0.14)
+        c2 = mix(Theme.BG_PANEL, Theme.BG_MAIN, 0.55)
+        c3 = mix(Theme.BG_MAIN, Theme.ACCENT2, 0.16)
+        step = 5
+        for x in range(0, w, step):
+            t = x / max(1, w - 1)
+            if t < 0.66:
+                col = mix(c1, c2, t / 0.66)
+            else:
+                col = mix(c2, c3, (t - 0.66) / 0.34)
+            cv.create_rectangle(x, 0, x + step, h, fill=col, outline="")
+        ring_col = mix(c3, "#ffffff", 0.16)
+        for r in (70, 112, 154):
+            cv.create_oval(w - 120 - r, 18 - r, w - 120 + r, 18 + r,
+                           outline=ring_col, width=1)
+            r2 = r // 2
+            cv.create_oval(w - 120 - r2, 18 - r2, w - 120 + r2, 18 + r2,
+                           outline=ring_col, width=1)
+        cv.create_text(26, h // 2 - 15, anchor="w", text="🛍️ MiniOS 应用商店",
+                       font=(UI_FONT, 20, "bold"), fill=Theme.TEXT)
+        cv.create_text(28, h // 2 + 17, anchor="w",
+                       text="发现并安装好用的应用 · 下载后可选放到桌面或仅存磁盘",
+                       font=(UI_FONT, 9), fill=Theme.TEXT_DIM)
+        if w > 560:
+            installed = sum(1 for a in APP_REGISTRY if a in self.installed_apps)
+            total = len(APP_REGISTRY)
+            shown = getattr(self, "_shown_count", total)
+            x1, x2 = w - 244, w - 22
+            draw_round_rect(cv, x1, 22, x2, h - 22, r=16,
+                            fill=mix(c2, Theme.BG_MAIN, 0.35),
+                            outline=mix(Theme.BORDER, Theme.ACCENT, 0.35))
+            cv.create_text((x1 + x2) // 2, h // 2 - 9,
+                           text=f"已安装 {installed} / {total}",
+                           font=(UI_FONT, 12, "bold"), fill=Theme.ACCENT)
+            cv.create_text((x1 + x2) // 2, h // 2 + 13,
+                           text=f"当前显示 {shown} 款应用",
+                           font=(UI_FONT, 8), fill=Theme.TEXT_DIM)
+
+    def _sync_search_hint(self):
+        hint = getattr(self, "_search_hint", None)
+        entry = getattr(self, "_search_entry", None)
+        if not hint or not entry:
+            return
+        try:
+            if not hint.winfo_exists() or not entry.winfo_exists():
+                return
+            has_text = bool(self._search_var.get())
+            focused = False
+            try:
+                focused = self.window.focus_get() is entry
+            except Exception:
+                focused = False
+            if has_text or focused:
+                hint.place_forget()
+            else:
+                hint.place(in_=entry, x=2, rely=0.5, anchor="w")
+        except Exception:
+            pass
+
+    def _set_category(self, cat):
+        self._category = cat
+        self._reset_scroll = True
+        self.render_list()
+
+    def _update_filter_pills(self):
+        for name, btn in getattr(self, "_filter_pills", {}).items():
+            try:
+                if btn.winfo_exists():
+                    col = (Theme.BTN_PRIMARY if name == self._category
+                           else Theme.BTN_DEFAULT)
+                    btn.config(bg=col)
+                    try:
+                        btn._color = col
+                        btn._hover = shade(col, 34)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+    def _clear_filters(self):
+        try:
+            self._search_var.set("")
+        except Exception:
+            pass
+        self._category = "全部"
+        self._reset_scroll = True
+        self._sync_search_hint()
+        self.render_list()
+
+    # ---------------- 滚动 ----------------
     def _on_mousewheel(self, event):
         """处理鼠标滚轮滚动"""
-        # 如果 App Store 窗口还在，就允许滚动
         if self.window and self.window.winfo_exists():
-            self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            try:
+                self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            except Exception:
+                pass
 
+    def _on_yscroll(self, first, last):
+        try:
+            self._scroll_frac = (float(first), float(last))
+        except Exception:
+            self._scroll_frac = (0.0, 1.0)
+        self._draw_vbar()
+
+    def _refresh_scroll(self):
+        try:
+            bbox = self.canvas.bbox("all")
+            self.canvas.configure(scrollregion=bbox or (0, 0, 0, 0))
+            first, last = self.canvas.yview()
+            self._on_yscroll(first, last)
+        except Exception:
+            pass
+
+    def _draw_vbar(self):
+        cv = getattr(self, "_vbar", None)
+        if not cv:
+            return
+        try:
+            if not cv.winfo_exists():
+                return
+            cv.delete("all")
+            h = cv.winfo_height()
+            w = cv.winfo_width()
+            if h <= 1:
+                return
+            draw_round_rect(cv, 2, 2, w - 2, h - 2, r=4,
+                            fill=shade(Theme.BG_MAIN, -16), outline="")
+            first, last = getattr(self, "_scroll_frac", (0.0, 1.0))
+            if last - first >= 0.999 or last <= first:
+                return
+            top, bottom = 2, h - 2
+            y1 = top + int((bottom - top) * first)
+            y2 = top + int((bottom - top) * last)
+            if y2 - y1 < 28:
+                y2 = min(bottom, y1 + 28)
+            draw_round_rect(cv, 2, y1, w - 2, y2, r=4, fill=Theme.ACCENT, outline="")
+        except Exception:
+            pass
+
+    def _vbar_jump(self, event):
+        try:
+            h = max(1, self._vbar.winfo_height())
+            first, last = getattr(self, "_scroll_frac", (0.0, 1.0))
+            span = max(0.001, last - first)
+            top = max(0.0, min(1.0, event.y / h - span / 2))
+            self.canvas.yview_moveto(top)
+        except Exception:
+            pass
+
+    def _vbar_press(self, event):
+        self._vbar_dragging = True
+        self._vbar_jump(event)
+
+    def _vbar_drag(self, event):
+        if getattr(self, "_vbar_dragging", False):
+            self._vbar_jump(event)
+
+    # ---------------- 列表 ----------------
     def render_list(self):
         # 商店窗口没打开时没有必要（也没法）重绘
         frame = getattr(self, "list_frame", None)
         if not frame or not frame.winfo_exists():
             return
 
+        first_before = None
+        try:
+            first_before = self.canvas.yview()[0]
+        except Exception:
+            pass
+
         # 清空旧列表
         self._desc_labels = []
         for widget in self.list_frame.winfo_children():
             widget.destroy()
 
-        for app_id, info in APP_REGISTRY.items():
+        try:
+            query = self._search_var.get().strip().lower()
+        except Exception:
+            query = ""
+        category = getattr(self, "_category", "全部")
+
+        def match(app_id, info):
+            cat = _app_category(app_id, info)
+            if category == "已安装":
+                if app_id not in self.installed_apps:
+                    return False
+            elif category in ("游戏", "工具", "高危"):
+                if cat != category:
+                    return False
+            if not query:
+                return True
+            hay = " ".join([
+                str(info.get("name", "")), str(info.get("desc", "")),
+                str(info.get("author", "")), str(info.get("version", "")),
+                app_id, cat,
+            ]).lower()
+            return all(part in hay for part in query.split())
+
+        shown = [(aid, info) for aid, info in APP_REGISTRY.items() if match(aid, info)]
+        for app_id, info in shown:
             self._create_app_card(app_id, info)
+        if not shown:
+            self._create_empty_state(query, category)
+        self._shown_count = len(shown)
+
+        self._refresh_hero_stats()
+        self._update_filter_pills()
 
         # 强制刷新一下，确保滚动区域计算正确
         self.list_frame.update_idletasks()
         self._on_canvas_configure()
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self._refresh_scroll()
+        try:
+            if getattr(self, "_reset_scroll", False):
+                self.canvas.yview_moveto(0)
+                self._reset_scroll = False
+            elif first_before is not None:
+                self.canvas.yview_moveto(first_before)
+            first, last = self.canvas.yview()
+            self._on_yscroll(first, last)
+        except Exception:
+            pass
 
     def _on_canvas_configure(self, event=None):
         """让 Canvas 内的列表宽度始终等于可见宽度，避免右侧按钮被裁掉。"""
@@ -417,13 +712,13 @@ class AppStore:
         self._sync_desc_wrap(width)
 
     def _sync_desc_wrap(self, width=None):
-        """根据剩余宽度调整描述换行，左侧标题和右侧按钮永远留出空间。"""
+        """根据剩余宽度调整描述换行，左侧图标和右侧按钮永远留出空间。"""
         if width is None:
             try:
                 width = self.canvas.winfo_width()
             except Exception:
-                width = 680
-        wrap = max(190, int(width) - 420)
+                width = 760
+        wrap = max(230, int(width) - 340)
         for label in list(getattr(self, "_desc_labels", [])):
             try:
                 if label.winfo_exists():
@@ -431,60 +726,114 @@ class AppStore:
             except Exception:
                 pass
 
+    # ---------------- 卡片 ----------------
+    @staticmethod
+    def _category_color(cat):
+        return {"游戏": Theme.BTN_PURPLE, "工具": Theme.BTN_PRIMARY,
+                "高危": Theme.BTN_DANGER}.get(cat, Theme.BTN_WARNING)
+
+    def _paint_app_icon(self, cv, emoji, color):
+        try:
+            cv.delete("all")
+            fill = mix(Theme.BG_PANEL, color, 0.26)
+            outline = mix(Theme.BG_PANEL, color, 0.65)
+            draw_round_rect(cv, 1, 1, 55, 55, r=15, fill=fill, outline=outline)
+            cv.create_text(28, 28, text=str(emoji), font=("Segoe UI Emoji", 22),
+                           fill=Theme.TEXT)
+        except Exception:
+            pass
+
+    def _create_empty_state(self, query, category):
+        box = tk.Frame(self.list_frame, bg=Theme.BG_PANEL, highlightthickness=1,
+                       highlightbackground=Theme.BORDER)
+        box.pack(fill=tk.X, pady=10, padx=3)
+        tk.Label(box, text="🔍", font=("Segoe UI Emoji", 28), bg=Theme.BG_PANEL,
+                 fg=Theme.TEXT_DIM).pack(pady=(24, 4))
+        msg = "没有找到匹配的应用"
+        if query:
+            msg = f"没有找到与「{query}」相关的应用"
+        tk.Label(box, text=msg, font=(UI_FONT, 12, "bold"), bg=Theme.BG_PANEL,
+                 fg=Theme.TEXT).pack()
+        tk.Label(box, text="换个关键词，或者把筛选切回「全部」试试", font=(UI_FONT, 9),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(pady=(4, 12))
+        HoverButton(box, "清除搜索和筛选", self._clear_filters, Theme.BTN_PRIMARY,
+                    font=(UI_FONT, 9, "bold"), padx=14, pady=7).pack(pady=(0, 24))
+
     def _create_app_card(self, app_id, info):
-        card = tk.Frame(self.list_frame, bg=Theme.BG_PANEL, bd=1, relief=tk.SOLID)
-        card.pack(fill=tk.X, pady=6, padx=5)
-        # 中间描述列吃掉剩余空间，左右两列固定；比原来的 pack 更抗缩窄
-        card.grid_columnconfigure(1, weight=1)
+        card = tk.Frame(self.list_frame, bg=Theme.BG_PANEL, highlightthickness=1,
+                        highlightbackground=Theme.BORDER)
+        card.pack(fill=tk.X, pady=5, padx=3)
 
-        left = tk.Frame(card, bg=Theme.BG_PANEL)
-        left.grid(row=0, column=0, sticky="nw", padx=(15, 10), pady=10)
-        tk.Label(left, text=f"{info['icon']} {info['name']}", font=(UI_FONT, 14, "bold"),
-                 bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(anchor="w")
+        body = tk.Frame(card, bg=Theme.BG_PANEL)
+        body.pack(fill=tk.X, padx=14, pady=12)
+        body.grid_columnconfigure(1, weight=1)
 
-        meta_text = f"版本: {info['version']}  |  开发者: {info['author']}"
-        tk.Label(left, text=meta_text, font=(UI_FONT, 9),
-                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w", pady=(3, 0))
+        cat = _app_category(app_id, info)
+        cat_color = self._category_color(cat)
+        icon_cv = tk.Canvas(body, width=56, height=56, bg=Theme.BG_PANEL,
+                            highlightthickness=0)
+        icon_cv.grid(row=0, column=0, rowspan=3, sticky="nw", padx=(0, 12))
+        self._paint_app_icon(icon_cv, info.get("icon", "📦"), cat_color)
 
-        right = tk.Frame(card, bg=Theme.BG_PANEL)
-        right.grid(row=0, column=2, sticky="ne", padx=(10, 15), pady=10)
+        mid = tk.Frame(body, bg=Theme.BG_PANEL)
+        mid.grid(row=0, column=1, sticky="ew")
+        title_row = tk.Frame(mid, bg=Theme.BG_PANEL)
+        title_row.pack(fill=tk.X)
+        tk.Label(title_row, text=info.get("name", app_id), font=(UI_FONT, 13, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(side=tk.LEFT)
 
-        mid = tk.Frame(card, bg=Theme.BG_PANEL)
-        mid.grid(row=0, column=1, sticky="nsew", padx=10, pady=10)
-        desc = tk.Label(mid, text=info["desc"], font=(UI_FONT, 10),
+        installed = app_id in self.installed_apps
+        on_desk = app_id in self.desktop_apps
+        if installed:
+            badge_text = "● 已安装 · 桌面" if on_desk else "● 已安装 · 仅磁盘"
+            badge_fg = Theme.BTN_SUCCESS if on_desk else Theme.BTN_WARNING
+        else:
+            badge_text = "○ 未安装"
+            badge_fg = Theme.TEXT_DIM
+        tk.Label(title_row, text=badge_text, font=(UI_FONT, 8, "bold"),
+                 bg=Theme.BG_PANEL, fg=badge_fg).pack(side=tk.LEFT, padx=(10, 0))
+
+        meta = f"{info.get('author', '未知')} · {info.get('version', 'v1.0')} · {cat}"
+        if info.get("weight", 0) >= 5:
+            meta += " · 较重"
+        meta_row = tk.Frame(mid, bg=Theme.BG_PANEL)
+        meta_row.pack(fill=tk.X, pady=(3, 0))
+        tk.Label(meta_row, text="●", font=(UI_FONT, 8), bg=Theme.BG_PANEL,
+                 fg=cat_color).pack(side=tk.LEFT)
+        tk.Label(meta_row, text=" " + meta, font=(UI_FONT, 9), bg=Theme.BG_PANEL,
+                 fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
+
+        desc = tk.Label(mid, text=info.get("desc", ""), font=(UI_FONT, 10),
                         bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM,
-                        wraplength=260, justify="left")
-        desc.pack(anchor="w")
+                        wraplength=260, justify="left", anchor="w")
+        desc.pack(fill=tk.X, pady=(5, 0))
         self._desc_labels.append(desc)
 
-        # 安装位置提示：桌面可见 / 仅磁盘
-        if app_id in self.installed_apps:
-            on_desktop = app_id in self.desktop_apps
-            tk.Label(mid,
-                     text="📍 位置：" + ("桌面 + 磁盘" if on_desktop else "仅磁盘（桌面不显示）"),
-                     font=(UI_FONT, 9),
-                     bg=Theme.BG_PANEL,
-                     fg=Theme.BTN_SUCCESS if on_desktop else Theme.TEXT_DIM
-                     ).pack(anchor="w", pady=(6, 0))
+        if installed:
+            loc_text = "📍 位置：桌面 + 磁盘" if on_desk else "💾 位置：仅磁盘（桌面不显示）"
+            tk.Label(mid, text=loc_text, font=(UI_FONT, 8), bg=Theme.BG_PANEL,
+                     fg=Theme.BTN_SUCCESS if on_desk else Theme.TEXT_DIM).pack(
+                anchor="w", pady=(5, 0))
 
-        if app_id in self.installed_apps:
-            tk.Button(right, text="▶ 打开", font=(UI_FONT, 10, "bold"),
-                      bg=Theme.BTN_SUCCESS, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
-                      width=10, command=lambda: self._launch_app(app_id)).pack(pady=(0, 5))
-
-            on_desk = app_id in self.desktop_apps
-            tk.Button(right, text="📌 移出桌面" if on_desk else "📌 放到桌面",
-                      font=(UI_FONT, 9),
-                      bg=Theme.BG_CARD, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
-                      width=10, command=lambda: self._toggle_desktop(app_id)).pack(pady=(0, 5))
-
-            tk.Button(right, text="🗑 卸载", font=(UI_FONT, 9),
-                      bg=Theme.BTN_DANGER, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
-                      width=10, command=lambda: self._uninstall_app(app_id)).pack()
+        right = tk.Frame(body, bg=Theme.BG_PANEL)
+        right.grid(row=0, column=2, rowspan=3, sticky="ne", padx=(12, 0))
+        if installed:
+            HoverButton(right, "▶ 打开", lambda a=app_id: self._launch_app(a),
+                        Theme.BTN_SUCCESS, font=(UI_FONT, 10, "bold"), width=9,
+                        padx=10, pady=6).pack(fill=tk.X, pady=(0, 4))
+            HoverButton(right, "📌 移出桌面" if on_desk else "📌 放到桌面",
+                        lambda a=app_id: self._toggle_desktop(a), Theme.BTN_DEFAULT,
+                        font=(UI_FONT, 9), width=9, padx=8, pady=5).pack(
+                fill=tk.X, pady=(0, 4))
+            HoverButton(right, "🗑 卸载", lambda a=app_id: self._uninstall_app(a),
+                        Theme.BTN_DANGER, font=(UI_FONT, 9), width=9,
+                        padx=8, pady=5).pack(fill=tk.X)
         else:
-            tk.Button(right, text="⬇ 下载", font=(UI_FONT, 10, "bold"),
-                      bg=Theme.BTN_PRIMARY, fg=Theme.TEXT, relief=tk.FLAT, cursor="hand2",
-                      width=10, command=lambda: self._install_app(app_id)).pack()
+            HoverButton(right, "⬇ 下载", lambda a=app_id: self._install_app(a),
+                        Theme.BTN_PRIMARY, font=(UI_FONT, 10, "bold"), width=9,
+                        padx=10, pady=7).pack(fill=tk.X)
+            tk.Label(right, text="点击后选择安装位置", font=(UI_FONT, 8),
+                     bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(pady=(4, 0))
 
     def _install_app(self, app_id):
         if app_id in self.installed_apps:

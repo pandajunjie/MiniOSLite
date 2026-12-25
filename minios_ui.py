@@ -440,6 +440,10 @@ class _FlatButton(tk.Button):
 
     def __init__(self, master, text, command=None, color=Theme.BTN_DEFAULT,
                  hover_color=None, width=None, height=None, **kwargs):
+        # 兼容圆角按钮的扩展参数，走原生按钮时直接忽略
+        kwargs.pop("shadow", None)
+        kwargs.pop("radius", None)
+        kwargs.pop("parent_bg", None)
         kwargs.setdefault("font", (UI_FONT, 10))
         kwargs.setdefault("fg", Theme.TEXT)
         kwargs.setdefault("relief", tk.FLAT)
@@ -461,6 +465,7 @@ class _FlatButton(tk.Button):
                          bg=color, **kwargs)
         self._color = color
         self._hover = hover_color or shade(color, 34)
+        self._text = text
         # width 是按「平均字符宽」算的：中文、emoji 都比它宽，写死 width=20 时
         # 字一放大就被左右切掉。这里按真实文字宽度反推要几个字符宽，只放大不缩小。
         try:
@@ -493,6 +498,22 @@ class _FlatButton(tk.Button):
             self._font_obj = None
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
+
+    def config(self, **kw):
+        # 让原生按钮的 _text / _color 跟圆角按钮一样随 config 更新
+        if "text" in kw:
+            self._text = str(kw["text"])
+        for key in ("bg", "background"):
+            if key in kw:
+                self._color = kw[key]
+                self._hover = shade(self._color, 34)
+        kw.pop("hover_color", None)
+        kw.pop("shadow", None)
+        kw.pop("radius", None)
+        kw.pop("parent_bg", None)
+        return super().config(**kw)
+
+    configure = config
 
     def _stop_hover(self):
         try:

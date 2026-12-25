@@ -7,10 +7,13 @@
 
 import os
 import re
+import ast
+import time
 import random
 import ctypes
 import shutil
 import datetime
+import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, scrolledtext, colorchooser, filedialog
 from minios_ui import UI_FONT
@@ -91,6 +94,210 @@ def sys_metrics():
     return out
 
 
+# ======================================================================
+# 计算器：安全表达式求值（AST 白名单，不执行任意代码）
+# ======================================================================
+_CALC_FUNCS = ("sin", "cos", "tan", "asin", "acos", "atan",
+               "ln", "log", "sqrt", "fact")
+
+
+def _calc_factorial(n):
+    try:
+        n = float(n)
+    except Exception:
+        raise ValueError("阶乘需要数字")
+    if math.isnan(n) or math.isinf(n):
+        raise ValueError("阶乘需要数字")
+    if abs(n - round(n)) > 1e-9:
+        raise ValueError("阶乘只支持整数")
+    k = int(round(n))
+    if k < 0:
+        raise ValueError("负数没有阶乘")
+    if k > 170:
+        raise ValueError("阶乘太大")
+    return math.factorial(k)
+
+
+def _calc_eval_node(node, degrees=True):
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            raise ValueError("只支持数字")
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id == "pi":
+            return math.pi
+        if node.id == "e":
+            return math.e
+        raise ValueError("未知名称")
+    if isinstance(node, ast.UnaryOp):
+        val = _calc_eval_node(node.operand, degrees)
+        if isinstance(node.op, ast.USub):
+            return -val
+        if isinstance(node.op, ast.UAdd):
+            return +val
+        raise ValueError("不支持的单目运算")
+    if isinstance(node, ast.BinOp):
+        a = _calc_eval_node(node.left, degrees)
+        b = _calc_eval_node(node.right, degrees)
+        if isinstance(node.op, ast.Add):
+            return a + b
+        if isinstance(node.op, ast.Sub):
+            return a - b
+        if isinstance(node.op, ast.Mult):
+            return a * b
+        if isinstance(node.op, ast.Div):
+            if b == 0:
+                raise ZeroDivisionError("不能除以零")
+            return a / b
+        if isinstance(node.op, ast.Mod):
+            if b == 0:
+                raise ZeroDivisionError("不能除以零")
+            return a % b
+        if isinstance(node.op, ast.Pow):
+            if abs(b) > 1000:
+                raise ValueError("指数太大")
+            if isinstance(a, int) and isinstance(b, int) and b >= 0:
+                return a ** b
+            try:
+                return math.pow(a, b)
+            except (OverflowError, ValueError):
+                raise ValueError("超出计算范围")
+        raise ValueError("不支持的运算")
+    if isinstance(node, ast.Call):
+        if (not isinstance(node.func, ast.Name) or node.func.id not in _CALC_FUNCS
+                or len(node.args) != 1 or node.keywords):
+            raise ValueError("不支持的函数")
+        name = node.func.id
+        arg = _calc_eval_node(node.args[0], degrees)
+        try:
+            if name == "sin":
+                return math.sin(math.radians(arg)) if degrees else math.sin(arg)
+            if name == "cos":
+                return math.cos(math.radians(arg)) if degrees else math.cos(arg)
+            if name == "tan":
+                return math.tan(math.radians(arg)) if degrees else math.tan(arg)
+            if name == "asin":
+                r = math.asin(arg)
+                return math.degrees(r) if degrees else r
+            if name == "acos":
+                r = math.acos(arg)
+                return math.degrees(r) if degrees else r
+            if name == "atan":
+                r = math.atan(arg)
+                return math.degrees(r) if degrees else r
+            if name == "ln":
+                if arg <= 0:
+                    raise ValueError("对数的真数必须大于 0")
+                return math.log(arg)
+            if name == "log":
+                if arg <= 0:
+                    raise ValueError("对数的真数必须大于 0")
+                return math.log10(arg)
+            if name == "sqrt":
+                if arg < 0:
+                    raise ValueError("负数不能开平方")
+                return math.sqrt(arg)
+            if name == "fact":
+                return _calc_factorial(arg)
+        except ZeroDivisionError:
+            raise
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError("函数计算出错")
+    raise ValueError("不支持的表达式")
+
+
+def calc_safe_eval(expr, degrees=True):
+    """计算器表达式求值：数字 / 四则 / 乘方 / 括号 / 后缀百分号 / 白名单函数。"""
+    s = str(expr or "").strip()
+    if not s:
+        raise ValueError("空表达式")
+    if len(s) > 160:
+        raise ValueError("表达式太长")
+    s = (s.replace("×", "*").replace("÷", "/").replace("−", "-")
+          .replace("π", "pi").replace("√", "sqrt"))
+    # 乘方：界面显示 ^，内部允许 **；避免把已经写好的 ** 再替一次
+    s = s.replace("^", "**")
+    try:
+        opens, closes = s.count("("), s.count(")")
+    except Exception:
+        raise ValueError("括号错误")
+    if closes > opens:
+        raise ValueError("括号不匹配")
+    s += ")" * (opens - closes)            # 没闭合的括号自动补齐
+    s = s.replace("%", "/100")             # 后缀百分号 = 除以 100
+    if not re.fullmatch(r"[0-9a-zA-Z_+\-*/().\s]+", s):
+        raise ValueError("包含不支持的字符")
+    try:
+        tree = ast.parse(s, mode="eval")
+    except SyntaxError:
+        raise ValueError("表达式不完整")
+    value = _calc_eval_node(tree.body, bool(degrees))
+    if isinstance(value, complex):
+        raise ValueError("结果不是实数")
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        raise ValueError("结果无效")
+    return value
+
+
+def calc_format(value):
+    """把计算结果格式化成适合显示的一行文字。"""
+    if isinstance(value, bool):
+        return str(int(value))
+    if isinstance(value, int):
+        if abs(value) < 10 ** 15:
+            return str(value)
+        return format(value, ".8e")
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            raise ValueError("结果无效")
+        if abs(value) < 1e-12:
+            return "0"
+        if abs(value) >= 1e15:
+            return format(value, ".8e")
+        if abs(value - round(value)) < 1e-10:
+            return str(int(round(value)))
+        return format(value, ".10g")
+    return str(value)
+
+
+def calc_pretty(expr):
+    """内部表达式 -> 界面显示（× ÷ ^ √）。"""
+    s = str(expr or "")
+    s = s.replace("sqrt(", "√(")
+    s = s.replace("**", "^").replace("*", "×").replace("/", "÷")
+    return s
+
+
+_CALC_HISTORY = []          # 计算器会话内历史：(显示表达式, 结果字符串)
+
+
+# ======================================================================
+# 贪吃蛇：最高分存取（纯文本，坏了就当 0）
+# ======================================================================
+SNAKE_BEST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "data", "snake_best.txt")
+
+
+def _snake_load_best():
+    try:
+        with open(SNAKE_BEST_FILE, "r", encoding="utf-8") as f:
+            return max(0, int(str(f.read()).strip() or "0"))
+    except Exception:
+        return 0
+
+
+def _snake_save_best(score):
+    try:
+        os.makedirs(os.path.dirname(SNAKE_BEST_FILE), exist_ok=True)
+        with open(SNAKE_BEST_FILE, "w", encoding="utf-8") as f:
+            f.write(str(int(score)))
+        return True
+    except Exception:
+        return False
+
+
 class AppMixin:
     def notepad(self):
         win = self.register_window(tk.Toplevel())
@@ -168,109 +375,910 @@ class AppMixin:
 
     def calculator(self):
         win = self.register_window(tk.Toplevel())
-        win.title("计算器")
-        win.geometry("320x440")
+        win.title("🔢 计算器")
+        win.geometry("640x640")
         win.configure(bg=Theme.BG_MAIN)
         win.resizable(False, False)
 
-        var = tk.StringVar()
-        display = tk.Entry(win, textvariable=var, font=("Consolas", 22, "bold"),
-                           justify="right", bg=Theme.BG_PANEL, fg=Theme.ACCENT,
-                           insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
-        display.pack(fill=tk.X, padx=15, pady=15, ipady=12)
+        expr_var = tk.StringVar(value="")
+        preview_var = tk.StringVar(value="")
+        mem_var = tk.StringVar(value="")
+        status_var = tk.StringVar(value="就绪 · 支持键盘输入")
+        state = {"expr": "", "showing_result": False, "degrees": True,
+                 "memory": 0.0, "has_memory": False}
+        history = _CALC_HISTORY
+        _FUNCS = ("sin(", "cos(", "tan(", "ln(", "log(", "sqrt(", "fact(")
 
-        def safe_eval(expr):
-            if not re.match(r"^[\d+\-*/().%\s]+$", expr):
-                raise ValueError("非法字符")
-            return eval(expr, {"__builtins__": {}}, {})
+        # ---------------- 逻辑 ----------------
+        def update_mem_indicator():
+            mem_var.set("M" if state["has_memory"] else "")
 
-        def eq():
+        def update_display():
+            e = state["expr"]
+            if state["showing_result"]:
+                expr_var.set(e or "0")
+            else:
+                shown = calc_pretty(e)
+                if len(shown) > 28:
+                    shown = "…" + shown[-27:]
+                expr_var.set(shown or "0")
+            if not state["showing_result"] and e.strip():
+                tail = e.rstrip()[-1:]
+                if tail in "+-*/^(.":
+                    preview_var.set("")
+                    return
+                try:
+                    preview_var.set("= " + calc_format(calc_safe_eval(e, state["degrees"])))
+                except ZeroDivisionError:
+                    preview_var.set("⚠ 不能除以零")
+                except Exception:
+                    preview_var.set("")
+            else:
+                preview_var.set("")
+
+        def smart_append(token, number=False, keep_showing=False):
+            """把 token 接在表达式后面；数字/常量/函数紧跟在数字或右括号后自动补 ×。"""
+            e = state["expr"]
+            starts_value = (number or token[:1].isdigit() or token[:1] in ".("
+                            or token.startswith(_FUNCS))
+            if e and starts_value:
+                last = e[-1]
+                # 只有「右括号 / 常量 / 左括号或函数」紧跟在值后面才补乘号；
+                # 两个数字、数字和小数点必须直接拼接（否则 30 会变成 3×0）
+                group_start = token.startswith(_FUNCS) or token.startswith("(") or number
+                if (last == ")" or e.endswith("pi") or last == "e"
+                        or (group_start and (last.isdigit() or last == "."))):
+                    e += "*"
+            state["expr"] = e + token
+            if not keep_showing:
+                state["showing_result"] = False
+            update_display()
+
+        def insert(token, number=False):
+            if state["showing_result"]:
+                state["showing_result"] = False
+                starts_value = (number or token[:1].isdigit() or token[:1] in ".("
+                                or token.startswith(_FUNCS))
+                if starts_value:
+                    state["expr"] = ""          # 结果后面接数字：开始新算式
+            smart_append(token, number=number)
+
+        def clear():
+            state["expr"] = ""
+            state["showing_result"] = False
+            status_var.set("已清空")
+            update_display()
+
+        def backspace():
+            if state["showing_result"]:
+                clear()
+                return
+            e = state["expr"]
+            for tok in ("sin(", "cos(", "tan(", "sqrt(", "ln(", "log(", "fact(", "**"):
+                if e.endswith(tok):
+                    e = e[:-len(tok)]
+                    break
+            else:
+                e = e[:-1]
+            state["expr"] = e
+            update_display()
+
+        def negate():
+            e = state["expr"].strip()
+            if not e:
+                return
+            state["showing_result"] = False
+            if e.startswith("-(") and e.endswith(")"):
+                inner = e[2:-1]
+                if inner.count("(") == inner.count(")"):
+                    state["expr"] = inner
+                else:
+                    state["expr"] = f"-({e})"
+            else:
+                state["expr"] = f"-({e})"
+            update_display()
+
+        def wrap_unary(kind):
+            e = state["expr"].strip()
+            if not e:
+                status_var.set("请先输入数字")
+                return
+            state["showing_result"] = False
+            if kind == "sq":
+                state["expr"] = f"({e})**2"
+            elif kind == "inv":
+                state["expr"] = f"1/({e})"
+            elif kind == "fact":
+                state["expr"] = f"fact({e})"
+            update_display()
+
+        def equals():
+            if state["showing_result"]:
+                return
+            e = state["expr"].strip()
+            if not e:
+                status_var.set("请先输入算式")
+                return
             try:
-                result = safe_eval(var.get())
-                var.set(str(result))
+                result = calc_format(calc_safe_eval(e, state["degrees"]))
             except ZeroDivisionError:
-                var.set("除以零")
+                preview_var.set("⚠ 不能除以零")
+                status_var.set("不能除以零")
+                return
             except Exception:
-                var.set("计算错误")
+                preview_var.set("⚠ 表达式错误")
+                status_var.set("表达式有误，请检查")
+                return
+            history.append((calc_pretty(e), result))
+            if len(history) > 60:
+                del history[:-60]
+            hist_render()
+            state["expr"] = result
+            state["showing_result"] = True
+            expr_var.set(result)
+            preview_var.set("")
+            status_var.set("计算完成 · 可继续输入运算符")
 
-        frm = tk.Frame(win, bg=Theme.BG_MAIN)
-        frm.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
+        def current_value():
+            e = state["expr"].strip()
+            if not e:
+                return None
+            return calc_safe_eval(e, state["degrees"])
 
-        keys = [("C", 0, 0), ("(", 0, 1), (")", 0, 2), ("/", 0, 3),
-                ("7", 1, 0), ("8", 1, 1), ("9", 1, 2), ("*", 1, 3),
-                ("4", 2, 0), ("5", 2, 1), ("6", 2, 2), ("-", 2, 3),
-                ("1", 3, 0), ("2", 3, 1), ("3", 3, 2), ("+", 3, 3),
-                ("0", 4, 0), (".", 4, 1), ("%", 4, 2), ("=", 4, 3)]
+        def mem_store():
+            try:
+                v = current_value()
+            except Exception:
+                status_var.set("当前没有可存储的结果")
+                return
+            if v is None:
+                status_var.set("当前没有可存储的结果")
+                return
+            state["memory"] = v
+            state["has_memory"] = True
+            update_mem_indicator()
+            status_var.set("已存入内存 M = " + calc_format(v))
 
-        for t, r, c in keys:
-            if t == "=": color = Theme.BTN_SUCCESS
-            elif t == "C": color = Theme.BTN_DANGER
-            elif t in "+-*/%()": color = Theme.BTN_WARNING
-            else: color = Theme.BTN_DEFAULT
+        def mem_change(sign):
+            try:
+                v = current_value()
+            except Exception:
+                status_var.set("当前没有可用的结果")
+                return
+            if v is None:
+                status_var.set("当前没有可用的结果")
+                return
+            base = state["memory"] if state["has_memory"] else 0
+            state["memory"] = base + sign * v
+            state["has_memory"] = True
+            update_mem_indicator()
+            status_var.set("内存 M = " + calc_format(state["memory"]))
 
-            if t == "=": cmd = eq
-            elif t == "C": cmd = lambda: var.set("")
-            else: cmd = (lambda x=t: var.set(var.get() + x))
+        def mem_recall():
+            if not state["has_memory"]:
+                status_var.set("内存为空")
+                return
+            insert(calc_format(state["memory"]), number=True)
+            status_var.set("已读取内存 M")
 
-            btn = HoverButton(frm, t, cmd, color)
-            btn.config(font=("Consolas", 14, "bold"))
-            btn.grid(row=r, column=c, sticky="nsew", padx=3, pady=3)
+        def mem_clear():
+            state["memory"] = 0.0
+            state["has_memory"] = False
+            update_mem_indicator()
+            status_var.set("内存已清空")
 
-        for i in range(5): frm.grid_rowconfigure(i, weight=1)
-        for i in range(4): frm.grid_columnconfigure(i, weight=1)
+        def copy_result():
+            if not state["expr"]:
+                status_var.set("没有可复制的内容")
+                return
+            if state["showing_result"]:
+                text = state["expr"]
+            else:
+                try:
+                    text = calc_format(calc_safe_eval(state["expr"], state["degrees"]))
+                except Exception:
+                    text = calc_pretty(state["expr"])
+            try:
+                win.clipboard_clear()
+                win.clipboard_append(text)
+                status_var.set("已复制：" + text)
+            except Exception:
+                status_var.set("复制失败")
+
+        def toggle_deg():
+            state["degrees"] = not state["degrees"]
+            deg_btn.config(text="DEG" if state["degrees"] else "RAD")
+            status_var.set("角度模式：度数 DEG" if state["degrees"] else "角度模式：弧度 RAD")
+            update_display()
+
+        def hist_render():
+            try:
+                hist_list.delete(0, tk.END)
+                if not history:
+                    hist_list.insert(tk.END, "暂无记录")
+                    hist_list.itemconfig(0, fg=Theme.TEXT_DIM)
+                    return
+                for ed, res in history:
+                    line = f"{ed} = {res}"
+                    if len(line) > 30:
+                        line = line[:29] + "…"
+                    hist_list.insert(tk.END, line)
+                hist_list.see(tk.END)
+            except Exception:
+                pass
+
+        def hist_use(event=None):
+            sel = hist_list.curselection()
+            if not sel or not history:
+                return
+            idx = sel[0]
+            if idx < 0 or idx >= len(history):
+                return
+            res = history[idx][1]
+            if state["showing_result"] or not state["expr"].strip():
+                state["showing_result"] = False
+                state["expr"] = res
+                update_display()
+            else:
+                insert(res, number=True)
+            status_var.set("已载入历史结果：" + res)
+
+        def clear_history():
+            history.clear()
+            hist_render()
+            status_var.set("历史记录已清空")
+
+        # ---------------- 界面 ----------------
+        head = tk.Frame(win, bg=Theme.BG_PANEL, height=52)
+        head.pack(fill=tk.X)
+        head.pack_propagate(False)
+        tk.Label(head, text="🔢 计算器", font=(UI_FONT, 16, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(side=tk.LEFT, padx=(16, 10))
+        tk.Label(head, text="标准 · 科学函数 · 内存 · 历史记录", font=(UI_FONT, 9),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
+        deg_btn = HoverButton(head, "DEG", toggle_deg, Theme.BTN_PRIMARY,
+                              font=(UI_FONT, 9, "bold"), padx=10, pady=5, shadow=False)
+        deg_btn.pack(side=tk.RIGHT, padx=14, pady=10)
+
+        body = tk.Frame(win, bg=Theme.BG_MAIN)
+        body.pack(fill=tk.BOTH, expand=True, padx=12, pady=(10, 8))
+        left = tk.Frame(body, bg=Theme.BG_MAIN)
+        left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        right = tk.Frame(body, bg=Theme.BG_PANEL, width=188,
+                         highlightthickness=1, highlightbackground=Theme.BORDER)
+        right.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
+        right.pack_propagate(False)
+
+        disp = tk.Frame(left, bg=Theme.BG_PANEL, highlightthickness=1,
+                        highlightbackground=Theme.BORDER)
+        disp.pack(fill=tk.X)
+        top_row = tk.Frame(disp, bg=Theme.BG_PANEL)
+        top_row.pack(fill=tk.X, padx=10, pady=(7, 0))
+        tk.Label(top_row, textvariable=mem_var, font=(UI_FONT, 10, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.GOLD, width=2, anchor="w").pack(side=tk.LEFT)
+        HoverButton(top_row, "📋 复制", copy_result, Theme.BG_HOVER,
+                    font=(UI_FONT, 8), padx=8, pady=3, shadow=False).pack(side=tk.RIGHT)
+        tk.Label(disp, textvariable=expr_var, font=("Consolas", 24, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT, anchor="e").pack(
+            fill=tk.X, padx=14, pady=(0, 0))
+        tk.Label(disp, textvariable=preview_var, font=(UI_FONT, 11),
+                 bg=Theme.BG_PANEL, fg=Theme.ACCENT, anchor="e").pack(
+            fill=tk.X, padx=14, pady=(1, 2))
+
+        mem_row = tk.Frame(disp, bg=Theme.BG_PANEL)
+        mem_row.pack(fill=tk.X, padx=8, pady=(2, 8))
+        for i in range(5):
+            mem_row.grid_columnconfigure(i, weight=1, uniform="mem")
+        mem_keys = [("MC", mem_clear), ("MR", mem_recall), ("M+", lambda: mem_change(1)),
+                    ("M−", lambda: mem_change(-1)), ("MS", mem_store)]
+        for i, (txt, cmd) in enumerate(mem_keys):
+            HoverButton(mem_row, txt, cmd, Theme.BG_HOVER, font=(UI_FONT, 9),
+                        padx=5, pady=4, shadow=False).grid(
+                row=0, column=i, sticky="ew", padx=2)
+
+        sci = tk.Frame(left, bg=Theme.BG_MAIN)
+        sci.pack(fill=tk.X, pady=(8, 4))
+        for c in range(5):
+            sci.grid_columnconfigure(c, weight=1, uniform="sci")
+        sci_keys = [
+            ("sin", lambda: insert("sin(")), ("cos", lambda: insert("cos(")),
+            ("tan", lambda: insert("tan(")), ("ln", lambda: insert("ln(")),
+            ("log", lambda: insert("log(")),
+            ("√", lambda: insert("sqrt(")), ("x²", lambda: wrap_unary("sq")),
+            ("xʸ", lambda: insert("**")), ("1/x", lambda: wrap_unary("inv")),
+            ("n!", lambda: wrap_unary("fact")),
+        ]
+        for idx, (txt, cmd) in enumerate(sci_keys):
+            HoverButton(sci, txt, cmd, Theme.BTN_PURPLE, font=(UI_FONT, 10, "bold"),
+                        padx=4, pady=8).grid(row=idx // 5, column=idx % 5,
+                                             sticky="nsew", padx=2, pady=2)
+
+        pad = tk.Frame(left, bg=Theme.BG_MAIN)
+        pad.pack(fill=tk.BOTH, expand=True)
+        for c in range(4):
+            pad.grid_columnconfigure(c, weight=1, uniform="calccol")
+        for r in range(6):
+            pad.grid_rowconfigure(r, weight=1, uniform="calcrow")
+        palette = {"num": Theme.BTN_DEFAULT, "op": Theme.BTN_WARNING,
+                   "util": Theme.BG_HOVER, "danger": Theme.BTN_DANGER,
+                   "eq": Theme.BTN_SUCCESS}
+        keys = [
+            ("AC", clear, "danger"), ("⌫", backspace, "util"),
+            ("(", lambda: insert("("), "util"), (")", lambda: insert(")"), "util"),
+            ("7", lambda: insert("7"), "num"), ("8", lambda: insert("8"), "num"),
+            ("9", lambda: insert("9"), "num"), ("÷", lambda: insert("/"), "op"),
+            ("4", lambda: insert("4"), "num"), ("5", lambda: insert("5"), "num"),
+            ("6", lambda: insert("6"), "num"), ("×", lambda: insert("*"), "op"),
+            ("1", lambda: insert("1"), "num"), ("2", lambda: insert("2"), "num"),
+            ("3", lambda: insert("3"), "num"), ("−", lambda: insert("-"), "op"),
+            ("±", negate, "util"), ("0", lambda: insert("0"), "num"),
+            (".", lambda: insert("."), "num"), ("+", lambda: insert("+"), "op"),
+            ("%", lambda: insert("%"), "op"), ("π", lambda: insert("pi", number=True), "util"),
+            ("e", lambda: insert("e", number=True), "util"), ("=", equals, "eq"),
+        ]
+        for idx, (txt, cmd, kind) in enumerate(keys):
+            btn = HoverButton(pad, txt, cmd, palette[kind],
+                              font=(UI_FONT, 12, "bold"), padx=6, pady=8)
+            btn.grid(row=idx // 4, column=idx % 4, sticky="nsew", padx=2, pady=2)
+
+        tk.Label(left, textvariable=status_var, font=(UI_FONT, 9), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT_DIM, anchor="w").pack(fill=tk.X, pady=(4, 0))
+
+        hist_head = tk.Frame(right, bg=Theme.BG_PANEL)
+        hist_head.pack(fill=tk.X, padx=10, pady=(8, 4))
+        tk.Label(hist_head, text="🕘 历史记录", font=(UI_FONT, 10, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(side=tk.LEFT)
+        HoverButton(hist_head, "清空", clear_history, Theme.BTN_DANGER,
+                    font=(UI_FONT, 8), padx=8, pady=3, shadow=False).pack(side=tk.RIGHT)
+        tk.Label(right, text="点一条记录可复用它的结果", font=(UI_FONT, 8),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w", padx=10)
+        hist_list = tk.Listbox(right, bg=Theme.BG_PANEL, fg=Theme.TEXT,
+                               selectbackground=Theme.BG_CARD, selectforeground=Theme.TEXT,
+                               highlightthickness=0, bd=0, relief=tk.FLAT,
+                               activestyle="none", font=(UI_FONT, 9),
+                               exportselection=False, width=22)
+        hist_list.pack(fill=tk.BOTH, expand=True, padx=(8, 4), pady=(4, 8))
+        hist_list.bind("<<ListboxSelect>>", hist_use)
+        hist_list.bind("<MouseWheel>",
+                       lambda e: (hist_list.yview_scroll(int(-e.delta / 120), "units"), "break")[1])
+
+        def on_key(event):
+            k, ch = event.keysym, event.char
+            if k in ("Return", "KP_Enter") or ch == "=":
+                equals(); return "break"
+            if k == "BackSpace":
+                backspace(); return "break"
+            if k in ("Escape", "Delete"):
+                clear(); return "break"
+            if ch and ch in "0123456789.":
+                insert(ch); return "break"
+            if ch and ch in "+-*/()%":
+                insert(ch); return "break"
+            if ch == "^":
+                insert("**"); return "break"
+            if ch in ("p", "P"):
+                insert("pi", number=True); return "break"
+            if ch in ("e", "E"):
+                insert("e", number=True); return "break"
+            kp = {"KP_Add": "+", "KP_Subtract": "-", "KP_Multiply": "*",
+                  "KP_Divide": "/", "KP_Decimal": "."}
+            if k in kp:
+                insert(kp[k]); return "break"
+            return None
+
+        win.bind("<KeyPress>", on_key)
+        hist_render()
+        update_mem_indicator()
+        update_display()
+        try:
+            win.after(80, win.focus_force)
+        except Exception:
+            pass
 
     def timer_tool(self):
         win = self.register_window(tk.Toplevel())
-        win.title("倒计时")
-        win.geometry("360x300")
+        win.title("⏱ 计时器")
+        win.geometry("560x550")
         win.configure(bg=Theme.BG_MAIN)
+        win.resizable(False, False)
 
-        text_var = tk.StringVar(value="00:00")
-        tk.Label(win, textvariable=text_var, font=("Consolas", 42, "bold"), bg=Theme.BG_MAIN, fg=Theme.ACCENT).pack(pady=20)
+        closed = {"v": False}
+        active_tab = {"name": "countdown"}
 
-        input_frame = tk.Frame(win, bg=Theme.BG_MAIN)
-        input_frame.pack()
-        m_in = tk.Entry(input_frame, font=(UI_FONT, 14), width=8, justify="center", bg=Theme.BG_PANEL, fg=Theme.TEXT, insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0)
-        m_in.insert(0, "1")
-        m_in.pack(side=tk.LEFT, ipady=5, padx=5)
-        tk.Label(input_frame, text="分钟", font=(UI_FONT, 12), bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
+        # -------- 倒计时状态 --------
+        cd = {"mode": "idle", "total": 60.0, "remaining": 60.0,
+              "end_at": 0.0, "task": None}
+        h_var = tk.StringVar(value="0")
+        m_var = tk.StringVar(value="1")
+        s_var = tk.StringVar(value="0")
+        cd_msg_var = tk.StringVar(value="")
+        mute_var = tk.BooleanVar(value=True)
+        # -------- 秒表状态 --------
+        sw = {"running": False, "elapsed": 0.0, "start_at": 0.0,
+              "task": None, "laps": []}
+        sw_time_var = tk.StringVar(value="00:00.00")
+        sw_sub_var = tk.StringVar(value="准备开始")
 
-        task_id = [None]
-        running = [True]
+        # ---------------- 通用工具 ----------------
+        def fmt_cd(sec):
+            sec = max(0, int(math.ceil(float(sec) - 1e-9)))
+            h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
+            return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+        def fmt_sw(sec):
+            cs = int(max(0.0, float(sec)) * 100)
+            h, cs = divmod(cs, 360000)
+            m, cs = divmod(cs, 6000)
+            s, c = divmod(cs, 100)
+            return f"{h}:{m:02d}:{s:02d}.{c:02d}" if h else f"{m:02d}:{s:02d}.{c:02d}"
+
+        def play_alert():
+            try:
+                if mute_var.get():
+                    return
+            except Exception:
+                pass
+            def beep():
+                try:
+                    import winsound
+                    for _ in range(2):
+                        winsound.Beep(880, 180)
+                        winsound.Beep(660, 180)
+                except Exception:
+                    try:
+                        win.bell()
+                    except Exception:
+                        pass
+            try:
+                threading.Thread(target=beep, daemon=True).start()
+            except Exception:
+                pass
+
+        # ---------------- 倒计时逻辑 ----------------
+        def draw_cd_ring(frac, text, sub, color=None):
+            color = color or Theme.ACCENT
+            cd_ring.delete("all")
+            cd_ring.create_oval(20, 20, 260, 260, outline=shade(Theme.BG_PANEL, 26), width=14)
+            frac = max(0.0, min(1.0, float(frac)))
+            if frac > 0.0005:
+                cd_ring.create_arc(20, 20, 260, 260, start=90,
+                                   extent=-359.999 * frac, style=tk.ARC,
+                                   outline=color, width=14)
+            fsize = 34 if len(str(text)) <= 7 else 28
+            cd_ring.create_text(140, 122, text=text, fill=Theme.TEXT,
+                                font=("Consolas", fsize, "bold"))
+            cd_ring.create_text(140, 166, text=sub, fill=Theme.TEXT_DIM,
+                                font=(UI_FONT, 10))
+
+        def read_inputs():
+            total = 0
+            for var in (h_var, m_var, s_var):
+                t = var.get().strip()
+                if t == "":
+                    t = "0"
+                if not t.isdigit():
+                    raise ValueError("只能输入非负整数")
+                total = total * 60 + int(t)
+            return total
+
+        def refresh_cd_preview():
+            try:
+                total = read_inputs()
+            except ValueError:
+                draw_cd_ring(0, "00:00", "请输入数字", Theme.BTN_DANGER)
+                cd_msg_var.set("只能输入非负整数")
+                return
+            if total <= 0:
+                draw_cd_ring(0, "00:00", "准备开始")
+                cd_msg_var.set("请输入大于 0 的时间")
+                return
+            cd["total"] = float(total)
+            cd["remaining"] = float(total)
+            draw_cd_ring(1.0, fmt_cd(total), "准备开始")
+            cd_msg_var.set("")
+
+        def cancel_cd_task():
+            if cd["task"] is not None:
+                try:
+                    win.after_cancel(cd["task"])
+                except Exception:
+                    pass
+                cd["task"] = None
+
+        def set_cd_button():
+            mode = cd["mode"]
+            text = {"running": "⏸ 暂停", "paused": "▶ 继续",
+                    "done": "🔄 再来一次"}.get(mode, "▶ 开始")
+            try:
+                cd_btn.config(text=text)
+            except Exception:
+                pass
+
+        def set_entries_enabled(enabled):
+            for e in entries:
+                try:
+                    e.config(state=tk.NORMAL if enabled else tk.DISABLED)
+                except Exception:
+                    pass
+
+        def cd_finish():
+            cancel_cd_task()
+            cd["mode"] = "done"
+            cd["remaining"] = 0.0
+            set_cd_button()
+            set_entries_enabled(True)
+            draw_cd_ring(0, "00:00", "⏰ 时间到！", Theme.ACCENT2)
+            cd_msg_var.set("倒计时结束")
+            play_alert()
+            try:
+                win.lift()
+            except Exception:
+                pass
+            def notify():
+                if closed["v"]:
+                    return
+                try:
+                    messagebox.showinfo("倒计时结束", "时间到了！", parent=win)
+                except Exception:
+                    pass
+            win.after(140, notify)
+
+        def cd_tick():
+            if closed["v"] or cd["mode"] != "running":
+                return
+            cd["task"] = None
+            left = cd["end_at"] - time.monotonic()
+            if left <= 0:
+                cd_finish()
+                return
+            cd["remaining"] = left
+            frac = left / cd["total"] if cd["total"] > 0 else 0.0
+            draw_cd_ring(frac, fmt_cd(left), "运行中…")
+            cd["task"] = win.after(80, cd_tick)
+
+        def start_pause_cd():
+            mode = cd["mode"]
+            if mode == "running":
+                left = max(0.0, cd["end_at"] - time.monotonic())
+                cd["remaining"] = left
+                cd["mode"] = "paused"
+                cancel_cd_task()
+                set_cd_button()
+                frac = left / cd["total"] if cd["total"] > 0 else 0.0
+                draw_cd_ring(frac, fmt_cd(left), "⏸ 已暂停", Theme.BTN_WARNING)
+                cd_msg_var.set("已暂停 · 点「继续」或按空格恢复")
+            elif mode == "paused":
+                cd["mode"] = "running"
+                cd["end_at"] = time.monotonic() + cd["remaining"]
+                set_cd_button()
+                cd_msg_var.set("")
+                frac = cd["remaining"] / cd["total"] if cd["total"] > 0 else 0.0
+                draw_cd_ring(frac, fmt_cd(cd["remaining"]), "运行中…")
+                cd_tick()
+            else:
+                try:
+                    total = read_inputs()
+                except ValueError:
+                    cd_msg_var.set("只能输入非负整数")
+                    return
+                if total <= 0:
+                    cd_msg_var.set("请输入大于 0 的时间")
+                    return
+                cd["total"] = float(total)
+                cd["remaining"] = float(total)
+                cd["end_at"] = time.monotonic() + total
+                cd["mode"] = "running"
+                cancel_cd_task()
+                set_cd_button()
+                set_entries_enabled(False)
+                cd_msg_var.set("")
+                cd_tick()
+
+        def reset_cd():
+            cancel_cd_task()
+            cd["mode"] = "idle"
+            set_cd_button()
+            set_entries_enabled(True)
+            refresh_cd_preview()
+
+        def preset_click(minutes):
+            cancel_cd_task()
+            cd["mode"] = "idle"
+            h_var.set("0")
+            m_var.set(str(minutes))
+            s_var.set("0")
+            set_cd_button()
+            set_entries_enabled(True)
+            refresh_cd_preview()
+
+        def plus_minute():
+            if cd["mode"] == "running":
+                cd["end_at"] += 60
+                cd["total"] += 60
+                cd_msg_var.set("已增加 1 分钟")
+            elif cd["mode"] == "paused":
+                cd["remaining"] += 60
+                cd["total"] += 60
+                frac = cd["remaining"] / cd["total"] if cd["total"] > 0 else 0.0
+                draw_cd_ring(frac, fmt_cd(cd["remaining"]), "⏸ 已暂停", Theme.BTN_WARNING)
+                cd_msg_var.set("已增加 1 分钟")
+            else:
+                cancel_cd_task()
+                cd["mode"] = "idle"
+                set_cd_button()
+                set_entries_enabled(True)
+                try:
+                    total = read_inputs()
+                except ValueError:
+                    total = 0
+                total += 60
+                h_var.set(str(total // 3600))
+                m_var.set(str((total % 3600) // 60))
+                s_var.set(str(total % 60))
+                refresh_cd_preview()
+                cd_msg_var.set("已增加 1 分钟")
+
+        def on_cd_input(event=None):
+            if cd["mode"] in ("idle", "done"):
+                cd["mode"] = "idle"
+                set_cd_button()
+                refresh_cd_preview()
+
+        # ---------------- 秒表逻辑 ----------------
+        def sw_current():
+            if sw["running"]:
+                return sw["elapsed"] + (time.monotonic() - sw["start_at"])
+            return sw["elapsed"]
+
+        def cancel_sw_task():
+            if sw["task"] is not None:
+                try:
+                    win.after_cancel(sw["task"])
+                except Exception:
+                    pass
+                sw["task"] = None
+
+        def sw_render_laps():
+            try:
+                lap_list.delete(0, tk.END)
+            except Exception:
+                return
+            laps = sw["laps"]
+            if not laps:
+                lap_list.insert(tk.END, "还没有圈速记录")
+                lap_list.itemconfig(0, fg=Theme.TEXT_DIM)
+                return
+            splits = [laps[0]] + [laps[i] - laps[i - 1] for i in range(1, len(laps))]
+            best_i = worst_i = -1
+            if len(splits) >= 2:
+                best_i = min(range(len(splits)), key=lambda i: splits[i])
+                worst_i = max(range(len(splits)), key=lambda i: splits[i])
+                if abs(splits[best_i] - splits[worst_i]) < 1e-9:
+                    worst_i = -1
+            for i, (total, split) in enumerate(zip(laps, splits)):
+                tag = ""
+                if i == best_i:
+                    tag = "  ⚡ 最快"
+                elif i == worst_i:
+                    tag = "  🐢 最慢"
+                lap_list.insert(tk.END, f"第 {i + 1:02d} 圈   +{fmt_sw(split)}   总 {fmt_sw(total)}{tag}")
+                color = (Theme.BTN_SUCCESS if i == best_i
+                         else (Theme.ACCENT2 if i == worst_i else Theme.TEXT))
+                lap_list.itemconfig(i, fg=color)
+            lap_list.see(tk.END)
+
+        def sw_update_controls():
+            if sw["running"]:
+                sw_btn.config(text="⏸ 暂停")
+                lap_btn.config(state=tk.NORMAL)
+                sw_sub_var.set("计时中…")
+            else:
+                sw_btn.config(text="▶ 继续" if sw["elapsed"] > 0 else "▶ 开始")
+                lap_btn.config(state=tk.DISABLED)
+                sw_sub_var.set("⏸ 已暂停" if sw["elapsed"] > 0 else "准备开始")
+
+        def sw_tick():
+            if closed["v"] or not sw["running"]:
+                return
+            sw["task"] = None
+            sw_time_var.set(fmt_sw(sw_current()))
+            sw["task"] = win.after(33, sw_tick)
+
+        def sw_start_pause():
+            if sw["running"]:
+                sw["elapsed"] += time.monotonic() - sw["start_at"]
+                sw["running"] = False
+                cancel_sw_task()
+                sw_time_var.set(fmt_sw(sw["elapsed"]))
+                sw_update_controls()
+            else:
+                sw["start_at"] = time.monotonic()
+                sw["running"] = True
+                sw_update_controls()
+                sw_tick()
+
+        def sw_lap():
+            if not sw["running"]:
+                return
+            sw["laps"].append(sw_current())
+            sw_render_laps()
+
+        def sw_reset():
+            cancel_sw_task()
+            sw["running"] = False
+            sw["elapsed"] = 0.0
+            sw["laps"].clear()
+            sw_time_var.set("00:00.00")
+            sw_update_controls()
+            sw_render_laps()
+
+        # ---------------- 界面 ----------------
+        head = tk.Frame(win, bg=Theme.BG_PANEL, height=62)
+        head.pack(fill=tk.X)
+        head.pack_propagate(False)
+        tk.Frame(head, bg=Theme.ACCENT, width=4).pack(side=tk.LEFT, fill=tk.Y)
+        title_box = tk.Frame(head, bg=Theme.BG_PANEL)
+        title_box.pack(side=tk.LEFT, padx=14)
+        tk.Label(title_box, text="⏱ 计时器", font=(UI_FONT, 17, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(anchor="w")
+        tk.Label(title_box, text="倒计时 · 秒表 · 专注每一秒", font=(UI_FONT, 9),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w")
+
+        tab_bar = tk.Frame(win, bg=Theme.BG_MAIN)
+        tab_bar.pack(fill=tk.X, padx=18, pady=(12, 6))
+        tab_btns = {}
+        for key, label in (("countdown", "⏳ 倒计时"), ("stopwatch", "⏲ 秒表")):
+            b = HoverButton(tab_bar, label, lambda k=key: switch_tab(k), Theme.BTN_DEFAULT,
+                            font=(UI_FONT, 10, "bold"), padx=16, pady=7)
+            b.pack(side=tk.LEFT, padx=(0, 8))
+            tab_btns[key] = b
+
+        content = tk.Frame(win, bg=Theme.BG_MAIN)
+        content.pack(fill=tk.BOTH, expand=True, padx=18, pady=(0, 14))
+        countdown_frame = tk.Frame(content, bg=Theme.BG_MAIN)
+        stopwatch_frame = tk.Frame(content, bg=Theme.BG_MAIN)
+
+        # ---- 倒计时页 ----
+        cd_ring = tk.Canvas(countdown_frame, width=280, height=280, bg=Theme.BG_MAIN,
+                            highlightthickness=0)
+        cd_ring.pack(pady=(0, 4))
+
+        inp = tk.Frame(countdown_frame, bg=Theme.BG_MAIN)
+        inp.pack(pady=(0, 2))
+        entries = []
+        for lbl, var in (("时", h_var), ("分", m_var), ("秒", s_var)):
+            tk.Label(inp, text=lbl, font=(UI_FONT, 10), bg=Theme.BG_MAIN,
+                     fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=(8, 3))
+            e = tk.Entry(inp, textvariable=var, width=3, font=("Consolas", 14, "bold"),
+                         justify="center", bg=Theme.BG_PANEL, fg=Theme.TEXT,
+                         insertbackground=Theme.ACCENT, relief=tk.FLAT, bd=0,
+                         highlightthickness=1, highlightbackground=Theme.BORDER,
+                         highlightcolor=Theme.ACCENT, disabledbackground=Theme.BG_PANEL,
+                         disabledforeground=Theme.TEXT_DIM)
+            e.pack(side=tk.LEFT, ipady=4)
+            e.bind("<KeyRelease>", on_cd_input)
+            entries.append(e)
+
+        preset = tk.Frame(countdown_frame, bg=Theme.BG_MAIN)
+        preset.pack(pady=(6, 4))
+        for mins in (1, 3, 5, 10, 25):
+            HoverButton(preset, f"{mins} 分", lambda v=mins: preset_click(v), Theme.BTN_DEFAULT,
+                        font=(UI_FONT, 9), padx=10, pady=5, shadow=False).pack(side=tk.LEFT, padx=3)
+
+        cd_ctrl = tk.Frame(countdown_frame, bg=Theme.BG_MAIN)
+        cd_ctrl.pack(pady=(6, 2))
+        cd_btn = HoverButton(cd_ctrl, "▶ 开始", start_pause_cd, Theme.BTN_SUCCESS,
+                             font=(UI_FONT, 11, "bold"), padx=18, pady=9)
+        cd_btn.pack(side=tk.LEFT, padx=4)
+        HoverButton(cd_ctrl, "⏹ 重置", reset_cd, Theme.BTN_DEFAULT, font=(UI_FONT, 10),
+                    padx=12, pady=9).pack(side=tk.LEFT, padx=4)
+        HoverButton(cd_ctrl, "＋1 分钟", plus_minute, Theme.BTN_WARNING, font=(UI_FONT, 10),
+                    padx=12, pady=9).pack(side=tk.LEFT, padx=4)
+
+        cd_foot = tk.Frame(countdown_frame, bg=Theme.BG_MAIN)
+        cd_foot.pack(pady=(6, 0))
+        tk.Checkbutton(cd_foot, text="🔔 结束提示音", variable=mute_var, bg=Theme.BG_MAIN,
+                       fg=Theme.TEXT_DIM, activebackground=Theme.BG_MAIN,
+                       activeforeground=Theme.TEXT, selectcolor=Theme.BG_PANEL,
+                       highlightthickness=0, bd=0, takefocus=0,
+                       font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=6)
+        tk.Label(cd_foot, textvariable=cd_msg_var, font=(UI_FONT, 9),
+                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=8)
+
+        # ---- 秒表页 ----
+        sw_card = tk.Frame(stopwatch_frame, bg=Theme.BG_PANEL, highlightthickness=1,
+                           highlightbackground=Theme.BORDER)
+        sw_card.pack(fill=tk.X, pady=(2, 10))
+        tk.Label(sw_card, textvariable=sw_time_var, font=("Consolas", 42, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.ACCENT).pack(pady=(18, 0))
+        tk.Label(sw_card, textvariable=sw_sub_var, font=(UI_FONT, 10),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(pady=(2, 16))
+
+        sw_ctrl = tk.Frame(stopwatch_frame, bg=Theme.BG_MAIN)
+        sw_ctrl.pack(pady=(0, 8))
+        sw_btn = HoverButton(sw_ctrl, "▶ 开始", sw_start_pause, Theme.BTN_SUCCESS,
+                             font=(UI_FONT, 11, "bold"), padx=18, pady=9)
+        sw_btn.pack(side=tk.LEFT, padx=4)
+        lap_btn = HoverButton(sw_ctrl, "🚩 记一圈", sw_lap, Theme.BTN_PRIMARY,
+                              font=(UI_FONT, 10), padx=14, pady=9)
+        lap_btn.pack(side=tk.LEFT, padx=4)
+        HoverButton(sw_ctrl, "⏹ 重置", sw_reset, Theme.BTN_DEFAULT, font=(UI_FONT, 10),
+                    padx=14, pady=9).pack(side=tk.LEFT, padx=4)
+
+        lap_card = tk.Frame(stopwatch_frame, bg=Theme.BG_PANEL, highlightthickness=1,
+                            highlightbackground=Theme.BORDER)
+        lap_card.pack(fill=tk.BOTH, expand=True)
+        lap_head = tk.Frame(lap_card, bg=Theme.BG_PANEL)
+        lap_head.pack(fill=tk.X, padx=12, pady=(8, 2))
+        tk.Label(lap_head, text="🚩 圈速记录", font=(UI_FONT, 10, "bold"),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(side=tk.LEFT)
+        tk.Label(lap_card, text="自动标出最快（绿）与最慢（红）的一圈", font=(UI_FONT, 8),
+                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="w", padx=12)
+        lap_list = tk.Listbox(lap_card, bg=Theme.BG_PANEL, fg=Theme.TEXT,
+                              selectbackground=Theme.BG_CARD, selectforeground=Theme.TEXT,
+                              highlightthickness=0, bd=0, relief=tk.FLAT,
+                              activestyle="none", font=("Consolas", 10),
+                              exportselection=False)
+        lap_list.pack(fill=tk.BOTH, expand=True, padx=10, pady=(4, 8))
+
+        # ---------------- 切换与快捷键 ----------------
+        def switch_tab(name):
+            active_tab["name"] = name
+            countdown_frame.pack_forget()
+            stopwatch_frame.pack_forget()
+            if name == "countdown":
+                countdown_frame.pack(fill=tk.BOTH, expand=True)
+            else:
+                stopwatch_frame.pack(fill=tk.BOTH, expand=True)
+            for k, b in tab_btns.items():
+                try:
+                    b.config(bg=Theme.BTN_PRIMARY if k == name else Theme.BTN_DEFAULT)
+                except Exception:
+                    pass
+
+        def on_key(event):
+            k = event.keysym
+            if k == "space":
+                if active_tab["name"] == "countdown":
+                    start_pause_cd()
+                else:
+                    sw_start_pause()
+                return "break"
+            if k in ("r", "R"):
+                if active_tab["name"] == "countdown":
+                    reset_cd()
+                else:
+                    sw_reset()
+                return "break"
+            if k in ("l", "L") and active_tab["name"] == "stopwatch":
+                sw_lap()
+                return "break"
+            return None
+
+        for e in entries:
+            e.bind("<Return>", lambda ev: (start_pause_cd(), "break")[1])
+            e.bind("<KeyPress-space>", lambda ev: (start_pause_cd(), "break")[1])
+        win.bind("<KeyPress>", on_key)
 
         def close_window():
-            running[0] = False
-            if task_id[0] is not None:
-                try: win.after_cancel(task_id[0])
-                except: pass
+            closed["v"] = True
+            cancel_cd_task()
+            cancel_sw_task()
             self._open_windows.discard(win)
             win.destroy()
 
         win.protocol("WM_DELETE_WINDOW", close_window)
 
-        def tick(left):
-            if not running[0] or not win.winfo_exists(): return
-            if left <= 0:
-                text_var.set("时间到！")
-                messagebox.showinfo("提醒", "倒计时结束", parent=win)
-                return
-            m, s = left // 60, left % 60
-            text_var.set(f"{m:02d}:{s:02d}")
-            task_id[0] = win.after(1000, tick, left - 1)
-
-        def start():
-            if task_id[0] is not None:
-                try: win.after_cancel(task_id[0])
-                except: pass
-                task_id[0] = None
-            try:
-                total = int(m_in.get()) * 60
-                if total <= 0: raise ValueError
-                tick(total)
-            except ValueError:
-                messagebox.showerror("错误", "请输入正整数", parent=win)
-
-        HoverButton(win, "▶ 开始倒计时", start, Theme.BTN_SUCCESS, width=14).pack(pady=15)
+        switch_tab("countdown")
+        set_cd_button()
+        set_entries_enabled(True)
+        refresh_cd_preview()
+        sw_update_controls()
+        sw_render_laps()
+        try:
+            win.after(80, win.focus_force)
+        except Exception:
+            pass
 
     def paint_tool(self):
         win = self.register_window(tk.Toplevel())
@@ -551,120 +1559,387 @@ class AppMixin:
 
     def game_snake(self):
         win = self.register_window(tk.Toplevel())
-        win.title("贪吃蛇")
-        win.geometry("440x520")
+        win.title("🐍 贪吃蛇")
+        win.geometry("500x620")
         win.configure(bg=Theme.BG_MAIN)
         win.resizable(False, False)
 
-        canvas = tk.Canvas(win, bg="#000000", width=400, height=400, highlightthickness=0)
-        canvas.pack(pady=8)
+        GRID, CELL = 20, 22
+        W = GRID * CELL
+        board_bg, grid_col = "#0b1020", "#182238"
+        DIFFICULTIES = [("悠闲", 150), ("标准", 115), ("极速", 85)]
+        closed = {"v": False}
+        state = {
+            "snake": [], "dir": (1, 0), "queue": [], "food": None,
+            "bonus": None, "bonus_ttl": 0, "bonus_max": 58,
+            "score": 0, "eaten": 0, "level": 1, "mode": "running",
+            "task": None, "delay": 115, "diff_idx": 1, "wrap": False,
+            "best": _snake_load_best(), "win": False, "over_reason": "",
+        }
+        score_var = tk.StringVar(value="0")
+        best_var = tk.StringVar(value=str(state["best"]))
+        len_var = tk.StringVar(value="3")
+        level_var = tk.StringVar(value="Lv.1")
+        hint_var = tk.StringVar(value="方向键 / WASD 移动 · 空格 暂停 · R 重开")
 
-        size = 20
-        GRID = 20
-        state = {"snake": [(100, 100), (80, 100)], "food": [random.randrange(0, GRID) * size, random.randrange(0, GRID) * size], "dx": size, "dy": 0, "score": 0, "running": True, "task_id": None}
+        # ---------------- 逻辑 ----------------
+        def empty_cells():
+            occupied = set(state["snake"])
+            if state["food"] is not None:
+                occupied.add(state["food"])
+            if state["bonus"] is not None:
+                occupied.add(state["bonus"])
+            return [(x, y) for x in range(GRID) for y in range(GRID)
+                    if (x, y) not in occupied]
 
-        score_var = tk.StringVar(value="分数：0")
-        tk.Label(win, textvariable=score_var, bg=Theme.BG_MAIN, fg=Theme.TEXT, font=(UI_FONT, 12)).pack()
-        hint_var = tk.StringVar(value="⌨ 方向键控制 · 空格暂停")
-        tk.Label(win, textvariable=hint_var, bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM, font=(UI_FONT, 9)).pack(pady=2)
+        def spawn_cell():
+            cells = empty_cells()
+            return random.choice(cells) if cells else None
+
+        def calc_delay():
+            base = DIFFICULTIES[state["diff_idx"]][1]
+            return max(55, base - (state["level"] - 1) * 7)
+
+        def cancel_task():
+            if state["task"] is not None:
+                try:
+                    win.after_cancel(state["task"])
+                except Exception:
+                    pass
+                state["task"] = None
+
+        def schedule_next():
+            cancel_task()
+            if state["mode"] == "running" and not closed["v"]:
+                state["task"] = win.after(state["delay"], step)
+
+        def update_stats():
+            score_var.set(str(state["score"]))
+            best_var.set(str(state["best"]))
+            len_var.set(str(len(state["snake"])))
+            level_var.set(f"Lv.{state['level']}")
+
+        def update_buttons():
+            text = {"running": "⏸ 暂停", "paused": "▶ 继续", "over": "▶ 开始"}.get(state["mode"], "▶ 暂停")
+            try:
+                pause_btn.config(text=text)
+            except Exception:
+                pass
+
+        def end_game(reason, win_flag=False):
+            cancel_task()
+            state["mode"] = "over"
+            state["win"] = win_flag
+            state["over_reason"] = reason
+            if state["score"] > state["best"]:
+                state["best"] = state["score"]
+                _snake_save_best(state["best"])
+            update_stats()
+            update_buttons()
+            draw()
+
+        def new_game():
+            cancel_task()
+            cx, cy = GRID // 2, GRID // 2
+            state["snake"] = [(cx, cy), (cx - 1, cy), (cx - 2, cy)]
+            state["dir"] = (1, 0)
+            state["queue"] = []
+            state["bonus"] = None
+            state["bonus_ttl"] = 0
+            state["food"] = None
+            state["score"] = 0
+            state["eaten"] = 0
+            state["level"] = 1
+            state["delay"] = calc_delay()
+            state["mode"] = "running"
+            state["win"] = False
+            state["over_reason"] = ""
+            state["food"] = spawn_cell()
+            update_stats()
+            update_buttons()
+            draw()
+            schedule_next()
+
+        def toggle_pause():
+            if state["mode"] == "over":
+                new_game()
+            elif state["mode"] == "running":
+                state["mode"] = "paused"
+                cancel_task()
+                update_buttons()
+                draw()
+            elif state["mode"] == "paused":
+                state["mode"] = "running"
+                update_buttons()
+                draw()
+                schedule_next()
+
+        def toggle_wrap():
+            state["wrap"] = not state["wrap"]
+            try:
+                wrap_btn.config(text="🌀 穿墙" if state["wrap"] else "🧱 撞墙")
+            except Exception:
+                pass
+            draw()
+
+        def cycle_speed():
+            state["diff_idx"] = (state["diff_idx"] + 1) % len(DIFFICULTIES)
+            state["delay"] = calc_delay()
+            try:
+                speed_btn.config(text="🎯 " + DIFFICULTIES[state["diff_idx"]][0])
+            except Exception:
+                pass
+            if state["mode"] == "running":
+                schedule_next()
+
+        def step():
+            state["task"] = None
+            if closed["v"] or state["mode"] != "running":
+                return
+            # 方向队列：每个 tick 只消费一个方向，并按「上一个真正生效的方向」拦截掉头
+            while state["queue"]:
+                nd = state["queue"].pop(0)
+                if nd == state["dir"] or nd == (-state["dir"][0], -state["dir"][1]):
+                    continue
+                state["dir"] = nd
+                break
+            hx, hy = state["snake"][0]
+            dx, dy = state["dir"]
+            nx, ny = hx + dx, hy + dy
+            if state["wrap"]:
+                nx %= GRID
+                ny %= GRID
+            elif nx < 0 or nx >= GRID or ny < 0 or ny >= GRID:
+                end_game("撞到墙了")
+                return
+            eat_food = state["food"] is not None and (nx, ny) == state["food"]
+            eat_bonus = state["bonus"] is not None and (nx, ny) == state["bonus"]
+            will_grow = eat_food or eat_bonus
+            # 没吃到东西时，尾巴这一拍会移走，不算碰撞
+            body = state["snake"] if will_grow else state["snake"][:-1]
+            if (nx, ny) in body:
+                end_game("咬到自己了")
+                return
+            state["snake"].insert(0, (nx, ny))
+            if eat_food:
+                state["score"] += 10
+                state["eaten"] += 1
+                state["food"] = None
+                state["food"] = spawn_cell()
+                if state["eaten"] % 4 == 0 and state["bonus"] is None:
+                    state["bonus"] = spawn_cell()
+                    state["bonus_ttl"] = state["bonus_max"]
+            elif eat_bonus:
+                state["score"] += 50
+                state["bonus"] = None
+                state["bonus_ttl"] = 0
+            else:
+                state["snake"].pop()
+
+            state["level"] = min(12, 1 + state["score"] // 40)
+            state["delay"] = calc_delay()
+
+            if state["bonus"] is not None:
+                state["bonus_ttl"] -= 1
+                if state["bonus_ttl"] <= 0:
+                    state["bonus"] = None
+                    state["bonus_ttl"] = 0
+
+            if len(state["snake"]) >= GRID * GRID:
+                end_game("满屏通关", win_flag=True)
+                return
+            update_stats()
+            draw()
+            schedule_next()
+
+        # ---------------- 绘制 ----------------
+        def draw_apple(cx, cy):
+            x1, y1 = cx * CELL + 3, cy * CELL + 3
+            x2, y2 = (cx + 1) * CELL - 3, (cy + 1) * CELL - 3
+            canvas.create_oval(x1, y1 + 1, x2, y2 + 1, fill="#5c0f1d", outline="")
+            canvas.create_oval(x1, y1 - 1, x2 - 1, y2 - 1, fill="#f43f5e", outline="#9f1239")
+            canvas.create_oval(x1 + 4, y1 + 3, x1 + 8, y1 + 7, fill="#fecdd3", outline="")
+            canvas.create_rectangle(cx * CELL + CELL / 2 - 1, cy * CELL + 1,
+                                    cx * CELL + CELL / 2 + 1, cy * CELL + 5,
+                                    fill="#4ade80", outline="")
+
+        def star_points(cx, cy, r1, r2, n=5):
+            pts = []
+            for i in range(n * 2):
+                ang = -math.pi / 2 + i * math.pi / n
+                r = r1 if i % 2 == 0 else r2
+                pts.extend([cx + math.cos(ang) * r, cy + math.sin(ang) * r])
+            return pts
+
+        def draw_bonus(cx, cy):
+            x1, y1 = cx * CELL, cy * CELL
+            x2, y2 = (cx + 1) * CELL, (cy + 1) * CELL
+            c0x, c0y = x1 + CELL / 2, y1 + CELL / 2
+            canvas.create_oval(x1 + 1, y1 + 1, x2 - 1, y2 - 1, fill="", outline="#78350f", width=2)
+            canvas.create_polygon(star_points(c0x, c0y, 9, 4.2), fill="#fbbf24", outline="#fef3c7")
+            frac = state["bonus_ttl"] / max(1, state["bonus_max"])
+            if frac > 0.02:
+                canvas.create_arc(x1 + 1, y1 + 1, x2 - 1, y2 - 1, start=90,
+                                  extent=-359.999 * frac, style=tk.ARC,
+                                  outline="#fde68a", width=2)
+
+        def draw_snake():
+            n = len(state["snake"])
+            for i in range(n - 1, -1, -1):
+                cx, cy = state["snake"][i]
+                x1, y1 = cx * CELL + 1.5, cy * CELL + 1.5
+                x2, y2 = (cx + 1) * CELL - 1.5, (cy + 1) * CELL - 1.5
+                if i == 0:
+                    fill, outline = "#4ade80", "#166534"
+                else:
+                    t = i / max(1, n - 1)
+                    fill, outline = shade("#22c55e", int(-20 * t)), "#14532d"
+                draw_round_rect(canvas, x1, y1, x2, y2, r=7, fill=fill, outline=outline)
+            hx, hy = state["snake"][0]
+            dx, dy = state["dir"]
+            ccx, ccy = hx * CELL + CELL / 2, hy * CELL + CELL / 2
+            px, py = -dy, dx
+            for sgn in (-1, 1):
+                ex = ccx + dx * 4.5 + px * 4.0 * sgn
+                ey = ccy + dy * 4.5 + py * 4.0 * sgn
+                canvas.create_oval(ex - 2.3, ey - 2.3, ex + 2.3, ey + 2.3, fill="#ffffff", outline="")
+                canvas.create_oval(ex - 1.1 + dx * 0.8, ey - 1.1 + dy * 0.8,
+                                   ex + 1.1 + dx * 0.8, ey + 1.1 + dy * 0.8,
+                                   fill="#0f172a", outline="")
+
+        def draw_overlay(title, lines, accent):
+            canvas.create_rectangle(0, 0, W, W, fill="#050914", stipple="gray50", outline="")
+            cx, cy = W / 2, W / 2
+            cw, ch = 340, 176
+            draw_round_rect(canvas, cx - cw / 2, cy - ch / 2, cx + cw / 2, cy + ch / 2,
+                            r=18, fill="#0f172a", outline=accent)
+            canvas.create_text(cx, cy - 54, text=title, fill="#f8fafc",
+                               font=(UI_FONT, 20, "bold"))
+            for i, line in enumerate(lines):
+                canvas.create_text(cx, cy - 12 + i * 24, text=line, fill="#cbd5e1",
+                                   font=(UI_FONT, 10))
+
+        def draw():
+            try:
+                if closed["v"] or not canvas.winfo_exists():
+                    return
+                canvas.delete("all")
+                canvas.create_rectangle(0, 0, W, W, fill=board_bg, outline="")
+                for i in range(1, GRID):
+                    p = i * CELL
+                    canvas.create_line(p, 0, p, W, fill=grid_col)
+                    canvas.create_line(0, p, W, p, fill=grid_col)
+                if state["food"] is not None:
+                    draw_apple(*state["food"])
+                if state["bonus"] is not None:
+                    draw_bonus(*state["bonus"])
+                if state["snake"]:
+                    draw_snake()
+                if state["mode"] == "paused":
+                    draw_overlay("⏸ 已暂停",
+                                 ["按 空格 或点「继续」回到游戏", "R 重开 · 方向键也可继续"],
+                                 Theme.BTN_WARNING)
+                elif state["mode"] == "over":
+                    if state["win"]:
+                        draw_overlay("🎉 满屏通关！",
+                                     [f"得分 {state['score']} · 长度 {len(state['snake'])}",
+                                      "按 空格 / 回车 再来一局"], Theme.BTN_SUCCESS)
+                    else:
+                        draw_overlay("💀 游戏结束",
+                                     [f"{state['over_reason']} · 得分 {state['score']}",
+                                      f"最高分 {state['best']} · 长度 {len(state['snake'])}",
+                                      "按 空格 / 回车 再来一局"], Theme.BTN_DANGER)
+            except Exception:
+                pass
+
+        def on_key(event):
+            k = event.keysym
+            if k in ("r", "R"):
+                new_game()
+                return "break"
+            if k == "space":
+                toggle_pause()
+                return "break"
+            if k == "Return":
+                if state["mode"] == "over":
+                    new_game()
+                elif state["mode"] == "paused":
+                    toggle_pause()
+                return "break"
+            keymap = {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1),
+                      "a": (-1, 0), "d": (1, 0), "w": (0, -1), "s": (0, 1),
+                      "A": (-1, 0), "D": (1, 0), "W": (0, -1), "S": (0, 1)}
+            if k in keymap:
+                if state["mode"] == "over":
+                    new_game()
+                elif state["mode"] == "paused":
+                    toggle_pause()
+                if state["mode"] != "running":
+                    return "break"
+                nd = keymap[k]
+                last = state["queue"][-1] if state["queue"] else state["dir"]
+                if nd == last or nd == (-last[0], -last[1]):
+                    return "break"
+                if len(state["queue"]) < 2:
+                    state["queue"].append(nd)
+                return "break"
+            return None
+
+        # ---------------- 界面 ----------------
+        stats = tk.Frame(win, bg=Theme.BG_PANEL, highlightthickness=1,
+                         highlightbackground=Theme.BORDER)
+        stats.pack(fill=tk.X, padx=22, pady=(10, 4))
+        for i in range(4):
+            stats.grid_columnconfigure(i, weight=1, uniform="snakestat")
+        for i, (caption, var, col) in enumerate((
+                ("分数", score_var, Theme.ACCENT),
+                ("最高分", best_var, Theme.GOLD),
+                ("长度", len_var, Theme.BTN_SUCCESS),
+                ("等级", level_var, Theme.BTN_PURPLE))):
+            cell = tk.Frame(stats, bg=Theme.BG_PANEL)
+            cell.grid(row=0, column=i, sticky="nsew", pady=6)
+            tk.Label(cell, textvariable=var, font=("Consolas", 14, "bold"),
+                     bg=Theme.BG_PANEL, fg=col).pack()
+            tk.Label(cell, text=caption, font=(UI_FONT, 8),
+                     bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack()
+
+        board_wrap = tk.Frame(win, bg=Theme.BORDER, padx=1, pady=1)
+        board_wrap.pack(pady=(4, 2))
+        canvas = tk.Canvas(board_wrap, width=W, height=W, bg=board_bg, highlightthickness=0)
+        canvas.pack()
+        canvas.bind("<Button-1>", lambda e: win.focus_force())
+
+        tk.Label(win, textvariable=hint_var, font=(UI_FONT, 9), bg=Theme.BG_MAIN,
+                 fg=Theme.TEXT_DIM).pack(pady=(2, 2))
 
         ctrl = tk.Frame(win, bg=Theme.BG_MAIN)
-        ctrl.pack(pady=6)
+        ctrl.pack(pady=(2, 6))
+        pause_btn = HoverButton(ctrl, "⏸ 暂停", toggle_pause, Theme.BTN_WARNING,
+                                font=(UI_FONT, 10, "bold"), padx=12, pady=8)
+        pause_btn.pack(side=tk.LEFT, padx=3)
+        HoverButton(ctrl, "🔄 重来", new_game, Theme.BTN_SUCCESS, font=(UI_FONT, 10),
+                    padx=12, pady=8).pack(side=tk.LEFT, padx=3)
+        wrap_btn = HoverButton(ctrl, "🧱 撞墙", toggle_wrap, Theme.BTN_DEFAULT,
+                               font=(UI_FONT, 10), padx=10, pady=8)
+        wrap_btn.pack(side=tk.LEFT, padx=3)
+        speed_btn = HoverButton(ctrl, "🎯 标准", cycle_speed, Theme.BTN_PRIMARY,
+                                font=(UI_FONT, 10), padx=10, pady=8)
+        speed_btn.pack(side=tk.LEFT, padx=3)
 
-        def pause_game():
-            state["running"] = not state["running"]
-            if state["running"]:
-                hint_var.set("⌨ 方向键控制 · 空格暂停")
-                move()
-            else:
-                hint_var.set("⏸ 已暂停 · 按空格继续")
-                if state["task_id"] is not None:
-                    try:
-                        win.after_cancel(state["task_id"])
-                        state["task_id"] = None
-                    except Exception: pass
-
-        def restart_game():
-            state["snake"] = [(100, 100), (80, 100)]
-            state["food"] = [random.randrange(0, GRID) * size, random.randrange(0, GRID) * size]
-            state["dx"] = size
-            state["dy"] = 0
-            state["score"] = 0
-            state["running"] = True
-            score_var.set("分数：0")
-            hint_var.set("⌨ 方向键控制 · 空格暂停")
-            if state["task_id"] is not None:
-                try:
-                    win.after_cancel(state["task_id"])
-                    state["task_id"] = None
-                except Exception: pass
-            draw()
-            move()
-
-        HoverButton(ctrl, "⏸ 暂停", pause_game, Theme.BTN_WARNING).pack(side=tk.LEFT, padx=4)
-        HoverButton(ctrl, "🔄 重来", restart_game, Theme.BTN_SUCCESS).pack(side=tk.LEFT, padx=4)
+        win.bind("<KeyPress>", on_key)
 
         def close_window():
-            state["running"] = False
-            if state["task_id"] is not None:
-                try: win.after_cancel(state["task_id"])
-                except Exception: pass
+            closed["v"] = True
+            cancel_task()
             self._open_windows.discard(win)
             win.destroy()
 
         win.protocol("WM_DELETE_WINDOW", close_window)
-
-        def draw():
-            if not canvas.winfo_exists(): return
-            canvas.delete("all")
-            for i in range(GRID):
-                canvas.create_line(i * size, 0, i * size, 400, fill="#111")
-                canvas.create_line(0, i * size, 400, i * size, fill="#111")
-            fx, fy = state["food"]
-            canvas.create_oval(fx + 3, fy + 3, fx + size - 3, fy + size - 3, fill="#e94560", outline="#8b0000", width=1)
-            for i, (x, y) in enumerate(state["snake"]):
-                if i == 0:
-                    canvas.create_rectangle(x + 1, y + 1, x + size - 1, y + size - 1, fill="#00ff00", outline="#00aa00", width=2)
-                else:
-                    canvas.create_rectangle(x + 1, y + 1, x + size - 1, y + size - 1, fill="#00aa00", outline="#005500")
-
-        def move():
-            if not state["running"] or not win.winfo_exists(): return
-            head = (state["snake"][0][0] + state["dx"], state["snake"][0][1] + state["dy"])
-
-            if (head[0] < 0 or head[0] >= 400 or head[1] < 0 or head[1] >= 400 or head in state["snake"]):
-                state["running"] = False
-                hint_var.set(f"💀 游戏结束 · 得分：{state['score']}")
-                messagebox.showerror("游戏结束", f"最终得分：{state['score']}", parent=win)
-                return
-
-            state["snake"].insert(0, head)
-            if head[0] == state["food"][0] and head[1] == state["food"][1]:
-                state["score"] += 10
-                score_var.set(f"分数：{state['score']}")
-                state["food"][0] = random.randrange(0, GRID) * size
-                state["food"][1] = random.randrange(0, GRID) * size
-            else:
-                state["snake"].pop()
-
-            draw()
-            state["task_id"] = win.after(110, move)
-
-        def on_key(event):
-            if not state["running"]: return
-            k = event.keysym
-            if k == "Left" and state["dx"] != size: state["dx"], state["dy"] = -size, 0
-            elif k == "Right" and state["dx"] != -size: state["dx"], state["dy"] = size, 0
-            elif k == "Up" and state["dy"] != size: state["dx"], state["dy"] = 0, -size
-            elif k == "Down" and state["dy"] != -size: state["dx"], state["dy"] = 0, size
-            elif k == "space": pause_game()
-
-        win.bind("<KeyPress>", on_key)
-        win.focus_force()
-        win.after(100, lambda: win.focus_force())
-
-        draw()
-        move()
+        new_game()
+        try:
+            win.after(80, win.focus_force)
+        except Exception:
+            pass
 
     def game_gobang(self):
         win = self.register_window(tk.Toplevel())
