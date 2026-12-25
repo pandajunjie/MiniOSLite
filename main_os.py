@@ -847,6 +847,10 @@ class MiniOSGUI(AppMixin, WeatherMixin, PyEditorMixin, DefenderMixin, NetMixin,
             for ch in w.winfo_children():
                 if ch is close_x:
                     continue
+                # 按钮不参与拖动：RoundButton 是 Canvas，而 "<Button-1>" 和它自己绑的
+                # "<ButtonPress-1>" 是同一个事件，覆盖后按钮就点不动了（登录按钮失效）
+                if isinstance(ch, (tk.Button, minios_ui.RoundButton)):
+                    continue
                 if isinstance(ch, (tk.Label, tk.Frame, tk.Canvas)):
                     ch.bind("<Button-1>", _drag_start)
                     ch.bind("<B1-Motion>", _drag_move)
