@@ -1,5 +1,5 @@
 """
-MiniOS Lite v3.5 - 完整核心主系统
+MiniOS Lite v4.1 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -56,7 +56,7 @@ try:
 except Exception:
     _SETTINGS_ICONS = {}
 
-SYS_NAME = "MiniOS Lite v4.0"
+SYS_NAME = "MiniOS Lite v4.1"
 
 # 设置中心每个分组配哪一个线稿（键和 settings() 里的分组名一致）
 SETTINGS_GLYPHS = {
@@ -231,6 +231,125 @@ DEFAULT_SETTINGS = {
 ICON_ROWS = 5
 ICON_CELL_W = 100
 ICON_CELL_H = 94
+
+
+# ------------------------- 设置 / 关于 美化用的小组件 -------------------------
+def _ui_lum(color):
+    """粗略算颜色亮度（0~255），用来决定 hover 往白还是往黑调。"""
+    try:
+        c = str(color).lstrip("#")
+        if len(c) == 3:
+            c = "".join(ch * 2 for ch in c)
+        r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
+        return 0.299 * r + 0.587 * g + 0.114 * b
+    except Exception:
+        return 0.0
+
+
+def _pill_fg(color):
+    """胶囊按钮上的文字颜色：亮底用深字，暗底用白字，保证四套主题都看得清。"""
+    return "#0b1020" if _ui_lum(color) > 132 else "#ffffff"
+
+
+class _ModernPill(tk.Canvas):
+    """Canvas 自绘胶囊按钮：圆角、hover 高亮、点击回调，外观不依赖系统按钮。"""
+
+    def __init__(self, master, text, command=None, *, fill=None, fg=None,
+                 hover=None, outline=None, font=None, pad_x=14, height=30,
+                 parent_bg=None):
+        if parent_bg is None:
+            try:
+                parent_bg = master.cget("bg")
+            except Exception:
+                parent_bg = Theme.BG_MAIN
+        self._parent_bg = parent_bg
+        self._text = str(text)
+        self._command = command
+        self._fill = fill or Theme.BG_PANEL
+        self._fg = fg or Theme.TEXT
+        if hover is None:
+            hover = (minios_ui.mix(self._fill, "#ffffff", 0.14)
+                     if _ui_lum(self._fill) < 150
+                     else minios_ui.mix(self._fill, "#000000", 0.08))
+        self._hover = hover
+        self._outline = outline
+        self._font = font or (UI_FONT, 9)
+        try:
+            tw = tkfont.Font(font=self._font).measure(self._text)
+        except Exception:
+            tw = len(self._text) * 10
+        self._pw = int(max(height, tw + pad_x * 2 + 2))
+        self._ph = int(height)
+        super().__init__(master, width=self._pw, height=self._ph, bg=parent_bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self._render(self._fill)
+        self.bind("<Enter>", lambda e: self._render(self._hover))
+        self.bind("<Leave>", lambda e: self._render(self._fill))
+        self.bind("<Button-1>", lambda e: self._render(minios_ui.shade(self._fill, -14)))
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def _render(self, color):
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        self.delete("all")
+        r = min(11, max(4, self._ph // 2 - 2)) if self._ph < 44 else 12
+        minios_ui.draw_round_rect(self, 1, 1, self._pw - 1, self._ph - 1, r=r,
+                                  fill=color, outline=self._outline or color,
+                                  width=1 if self._outline else 0)
+        self.create_text(self._pw / 2, self._ph / 2, text=self._text,
+                         fill=self._fg, font=self._font)
+
+    def _on_release(self, e):
+        inside = 0 <= e.x <= self._pw and 0 <= e.y <= self._ph
+        self._render(self._hover if inside else self._fill)
+        if inside and self._command:
+            try:
+                self._command()
+            except Exception:
+                pass
+
+    def invoke(self):
+        if self._command:
+            self._command()
+
+
+def _paint_hero_bg(cv, w, h, panel, accent, accent2, light=False, seed=0):
+    """给头部 Canvas 画横向渐变 + 装饰圆环 + 底部主题色亮线（tag=hbg，永远在底层）。"""
+    try:
+        cv.delete("hbg")
+    except Exception:
+        return
+    w = max(2, int(w))
+    left = minios_ui.mix(panel, "#ffffff", 0.70) if light else minios_ui.mix(panel, "#000000", 0.32)
+    right = minios_ui.mix(panel, accent, 0.14 if light else 0.26)
+    step = 4
+    for x in range(0, w, step):
+        t = x / max(1.0, w - 1)
+        col = minios_ui.mix(left, right, t * t)
+        cv.create_rectangle(x, 0, min(w, x + step), h, fill=col, width=0, tags="hbg")
+    # 装饰圆环（右侧）
+    cx, cy = w - 78 + seed * 12, h / 2
+    for i, r in enumerate((66, 100, 136, 172)):
+        col = minios_ui.mix(right, accent, 0.10 + i * 0.05)
+        cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=col, width=1, tags="hbg")
+    # 小点阵
+    dot = minios_ui.mix(right, accent, 0.48)
+    for i in range(8):
+        for j in range(3):
+            gx = w - 258 + i * 22 + (j % 2) * 9
+            gy = 20 + j * 24
+            if 8 < gx < w - 180:
+                cv.create_oval(gx, gy, gx + 2, gy + 2, fill=dot, outline="", tags="hbg")
+    # 底部渐变亮线
+    for x in range(0, w, 6):
+        t = x / max(1.0, w - 1)
+        col = minios_ui.mix(accent, accent2, t)
+        cv.create_rectangle(x, h - 3, min(w, x + 6), h, fill=col, width=0, tags="hbg")
+    cv.tag_lower("hbg")
+
 
 # 初始化目录和用户文件
 if not os.path.exists(DISK_PATH):
@@ -4303,75 +4422,190 @@ def run(app):
         win.configure(bg=Theme.BG_MAIN)
         win.resizable(True, True)
 
-        # 用 grid 排三块（头 / 可滚正文 / 底部按钮条）：
+        # 先把当前主题的配色抓一份，切换主题后旧窗口不会花掉
+        s_bg, s_panel, s_border = Theme.BG_MAIN, Theme.BG_PANEL, Theme.BORDER
+        s_text, s_dim = Theme.TEXT, Theme.TEXT_DIM
+        s_accent, s_accent2, s_gold = Theme.ACCENT, Theme.ACCENT2, Theme.GOLD
+        s_ok, s_warn, s_danger = Theme.BTN_SUCCESS, Theme.BTN_WARNING, Theme.BTN_DANGER
+        s_purple, s_default = Theme.BTN_PURPLE, Theme.BTN_DEFAULT
+        s_primary = Theme.BTN_PRIMARY
+        s_light = _ui_lum(s_bg) > 140
+
+        # 用 grid 排五块（渐变头 / 吸顶快速定位 / 可滚正文 / 分隔线 / 底部按钮条）：
         # pack 的先后顺序一乱，底部按钮条会被正文压住半截，grid 没这毛病
         win.grid_columnconfigure(0, weight=1)
-        win.grid_rowconfigure(1, weight=1)
+        win.grid_rowconfigure(2, weight=1)
 
-        # 顶部做成一整块「控制台」：不再只是一行标题，给设置中心一个明确的视觉入口。
-        header = tk.Frame(win, bg=Theme.BG_PANEL, height=96)
+        # 顶部渐变 hero：Canvas 自绘渐变 + 圆环 + 底部主题亮线
+        header = tk.Canvas(win, height=108, bg=s_panel, highlightthickness=0, bd=0)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
-        head_inner = tk.Frame(header, bg=Theme.BG_PANEL)
-        head_inner.pack(fill=tk.BOTH, expand=True, padx=22, pady=14)
+        sub_col = minios_ui.mix(s_text, s_panel, 0.36)
 
-        # 顶部徽标：新版是「色调圆角牌 + 齿轮」；勾了「用回旧版图标」时取图方法都返回 None，
-        # 自然落到最后的 ⚙ 文本，也就是 v3.1 之前的样子
-        if self._legacy_icons_on():
+        def redraw_header(event=None):
+            try:
+                if not header.winfo_exists():
+                    return
+            except Exception:
+                return
+            w = max(240, header.winfo_width() or _w0)
+            h = 108
+            header.delete("all")
+            _paint_hero_bg(header, w, h, s_panel, s_accent, s_accent2,
+                           light=s_light, seed=0)
+            # 顶部徽标：新版是「色调圆角牌 + 齿轮」；勾了「用回旧版图标」时取图方法都返回 None，
+            # 自然落到最后的 ⚙ 文本，也就是 v3.1 之前的样子
             logo_img = None
-        else:
-            logo_img = self._settings_badge("gear", Theme.ACCENT, 50)
+            if not self._legacy_icons_on():
+                logo_img = self._settings_badge("gear", s_accent, 54)
+                if logo_img is None:
+                    logo_img = self._icon_photo("设置中心", 52)
             if logo_img is None:
-                logo_img = self._icon_photo("设置中心", 50)
-        if logo_img is not None:
-            self._settings_logo = logo_img        # 留住引用，否则会被回收
-            logo = tk.Label(head_inner, image=logo_img, bg=Theme.BG_PANEL,
-                            bd=0)
-        else:
-            gear_img = self._settings_glyph("gear", Theme.ACCENT, 34)
-            if gear_img is not None:
-                self._settings_logo = gear_img
-                logo = tk.Label(head_inner, image=gear_img, bg=Theme.BG_PANEL,
-                                bd=0)
+                logo_img = self._settings_glyph("gear", s_accent, 34)
+            if logo_img is not None:
+                self._settings_logo = logo_img        # 留住引用，否则会被回收
+                header.create_image(52, 54, image=logo_img)
             else:
-                logo = tk.Label(head_inner, text="⚙", font=(UI_FONT, 22),
-                                bg=Theme.BG_PANEL, fg=Theme.ACCENT, bd=0)
-        logo.pack(side=tk.LEFT, padx=(0, 16))
-        head_text = tk.Frame(head_inner, bg=Theme.BG_PANEL)
-        head_text.pack(side=tk.LEFT, fill=tk.Y)
-        tk.Label(head_text, text="设置中心", font=(UI_FONT, 19, "bold"),
-                 bg=Theme.BG_PANEL, fg=Theme.TEXT, anchor="w").pack(anchor="w")
-        tk.Label(head_text, text="外观、桌面和系统偏好，改完立即生效",
-                 font=(UI_FONT, 9), bg=Theme.BG_PANEL,
-                 fg=Theme.TEXT_DIM, anchor="w").pack(anchor="w", pady=(3, 0))
+                header.create_text(52, 54, text="⚙", font=(UI_FONT, 24),
+                                   fill=s_accent)
+            header.create_text(96, 41, anchor="w", text="设置中心",
+                               font=(UI_FONT, 20, "bold"), fill=s_text)
+            header.create_text(97, 69, anchor="w",
+                               text="外观、桌面与系统偏好 · 改完立即生效",
+                               font=(UI_FONT, 9), fill=sub_col)
+            # 右侧状态胶囊 + 版本
+            pill_w, pill_h = 108, 28
+            px1 = w - 22
+            px0 = px1 - pill_w
+            py0, py1 = 21, 49
+            pill_fill = minios_ui.mix(s_panel, "#000000", 0.30) if not s_light else "#ffffff"
+            minios_ui.draw_round_rect(header, px0, py0, px1, py1, r=10,
+                                      fill=pill_fill,
+                                      outline=minios_ui.mix(pill_fill, s_ok, 0.55),
+                                      width=1)
+            header.create_text((px0 + px1) / 2, (py0 + py1) / 2,
+                               text="● 自动保存", font=(UI_FONT, 9, "bold"),
+                               fill=s_ok)
+            header.create_text(px1, 66, anchor="e",
+                               text=f"MiniOS Lite · {SYS_NAME.split()[-1]}",
+                               font=("Consolas", 9), fill=sub_col)
 
-        head_right = tk.Frame(head_inner, bg=Theme.BG_PANEL)
-        head_right.pack(side=tk.RIGHT, fill=tk.Y)
-        tk.Label(head_right, text="● 自动保存", font=(UI_FONT, 9, "bold"),
-                 bg=Theme.BG_PANEL, fg=Theme.BTN_SUCCESS).pack(anchor="e")
-        tk.Label(head_right, text=SYS_NAME.split()[-1], font=("Consolas", 9),
-                 bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(anchor="e", pady=(4, 0))
+        header.bind("<Configure>", redraw_header)
+        redraw_header()
 
-        # 底部按钮条先创建、先 pack：pack 的顺序决定谁先抢到空间，
-        # 后 pack 的控件在窗口不够高时会被挤掉半截
-        bar = tk.Frame(win, bg=Theme.BG_PANEL)
-        bar.grid(row=3, column=0, sticky="ew", padx=Theme.PAD_OUT, pady=(0, Theme.PAD_IN))
+        # 底部按钮条
+        bar = tk.Frame(win, bg=s_panel)
+        bar.grid(row=4, column=0, sticky="ew", padx=Theme.PAD_OUT, pady=(0, Theme.PAD_IN))
 
         # 正文和底部按钮条之间一条 1px 细线，视觉上把两块分开
-        sep = tk.Frame(win, bg=Theme.BORDER, height=1)
-        sep.grid(row=2, column=0, sticky="ew", padx=Theme.PAD_OUT, pady=(0, 10))
+        sep = tk.Frame(win, bg=minios_ui.mix(s_border, s_bg, 0.45), height=1)
+        sep.grid(row=3, column=0, sticky="ew", padx=Theme.PAD_OUT, pady=(0, 10))
+
+        # 吸顶快速定位条（不随正文滚动）
+        quick = tk.Frame(win, bg=minios_ui.mix(s_panel, s_bg, 0.28),
+                         highlightthickness=1,
+                         highlightbackground=minios_ui.mix(s_panel, s_border, 0.55))
+        quick.grid(row=1, column=0, sticky="ew", padx=18, pady=(10, 0))
+        tk.Label(quick, text="快速定位", font=(UI_FONT, 8, "bold"),
+                 bg=quick.cget("bg"), fg=s_dim).pack(side=tk.LEFT,
+                                                     padx=(14, 10), pady=9)
+
+        group_cards = {}
+        self._settings_glyph_refs = []      # 分组小标 PhotoImage，必须留引用
+
+        def scroll_to(label):
+            card = group_cards.get(label)
+            if card is None:
+                return
+            content.update_idletasks()
+            total = max(1, content.winfo_height())
+            canvas.yview_moveto(max(0.0, min(1.0, card.winfo_y() / total)))
+
+        def build_quick_nav():
+            qbg = quick.cget("bg")
+            for text, target in (("外观", "主题"), ("字体", "界面字体"),
+                                 ("壁纸", "桌面壁纸"), ("桌面", "时间与任务栏"),
+                                 ("安全", "MiniOS Defender"), ("账户", "账户")):
+                _ModernPill(quick, text, lambda t=target: scroll_to(t),
+                            fill=minios_ui.mix(s_panel, s_bg, 0.55),
+                            fg=s_text,
+                            hover=minios_ui.mix(s_panel, s_accent, 0.34),
+                            outline=minios_ui.mix(s_panel, s_border, 0.65),
+                            font=(UI_FONT, 8), pad_x=13, height=28,
+                            parent_bg=qbg).pack(side=tk.LEFT, padx=(0, 6), pady=7)
+            tk.Label(quick, text=f"{len(group_cards)} 组设置", font=(UI_FONT, 8),
+                     bg=qbg, fg=minios_ui.mix(s_dim, s_panel, 0.15)).pack(
+                side=tk.RIGHT, padx=(8, 14))
 
         # 设置项变多了，正文放进可滚动的画布，窗口再小也能翻到底
-        holder = tk.Frame(win, bg=Theme.BG_MAIN)
-        holder.grid(row=1, column=0, sticky="nsew", padx=(18, 6), pady=(14, 6))
-        canvas = tk.Canvas(holder, bg=Theme.BG_MAIN, bd=0, highlightthickness=0)
-        vbar = tk.Scrollbar(holder, orient=tk.VERTICAL, command=canvas.yview,
-                            width=14)
-        vbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        canvas.configure(yscrollcommand=vbar.set)
+        holder = tk.Frame(win, bg=s_bg)
+        holder.grid(row=2, column=0, sticky="nsew", padx=(18, 8), pady=(10, 6))
+        canvas = tk.Canvas(holder, bg=s_bg, bd=0, highlightthickness=0)
+        vbar = tk.Canvas(holder, width=12, bg=s_bg, bd=0, highlightthickness=0,
+                         cursor="hand2")
+        vbar.pack_propagate(False)
+        vb_state = {"first": 0.0, "last": 1.0, "drag_off": None}
 
-        content = tk.Frame(canvas, bg=Theme.BG_MAIN)
+        def _draw_vbar():
+            try:
+                if not vbar.winfo_exists():
+                    return
+            except Exception:
+                return
+            vbar.delete("all")
+            h = max(1, vbar.winfo_height())
+            first, last = vb_state["first"], vb_state["last"]
+            if last - first >= 0.999:
+                return
+            y0, y1 = first * h + 2, last * h - 2
+            if y1 - y0 < 26:
+                y1 = min(h - 2, y0 + 26)
+                y0 = max(2, y1 - 26)
+            minios_ui.draw_round_rect(
+                vbar, 4, 2, 10, h - 2, r=4,
+                fill=minios_ui.mix(s_bg, s_border, 0.32), width=0)
+            minios_ui.draw_round_rect(
+                vbar, 4, y0, 10, y1, r=4,
+                fill=minios_ui.mix(s_border, s_accent, 0.62),
+                outline=minios_ui.mix(s_border, s_accent, 0.35), width=1)
+
+        def _vbar_set(first, last):
+            try:
+                vb_state["first"] = float(first)
+                vb_state["last"] = float(last)
+            except Exception:
+                vb_state["first"], vb_state["last"] = 0.0, 1.0
+            _draw_vbar()
+
+        def _vbar_press(e):
+            h = max(1, vbar.winfo_height())
+            f, l = vb_state["first"], vb_state["last"]
+            y0, y1 = f * h, l * h
+            if not (y0 <= e.y <= y1):
+                span = max(0.02, l - f)
+                canvas.yview_moveto(max(0.0, min(1.0, e.y / h - span / 2)))
+                vb_state["drag_off"] = span * h / 2
+            else:
+                vb_state["drag_off"] = e.y - y0
+
+        def _vbar_motion(e):
+            if vb_state.get("drag_off") is None:
+                return
+            h = max(1, vbar.winfo_height())
+            target = (e.y - vb_state["drag_off"]) / h
+            canvas.yview_moveto(max(0.0, min(1.0, target)))
+
+        def _vbar_release(e):
+            vb_state["drag_off"] = None
+
+        vbar.bind("<Button-1>", _vbar_press)
+        vbar.bind("<B1-Motion>", _vbar_motion)
+        vbar.bind("<ButtonRelease-1>", _vbar_release)
+        vbar.bind("<Configure>", lambda e: _draw_vbar())
+        canvas.configure(yscrollcommand=_vbar_set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        content = tk.Frame(canvas, bg=s_bg)
         content_id = canvas.create_window((0, 0), window=content, anchor="nw")
 
         def refresh_scroll():
@@ -4424,37 +4658,8 @@ def run(app):
 
         win.bind("<Destroy>", unbind_wheel, add="+")
 
-        # 顶部快速定位：设置项多了以后，比一路滚更省事。
-        quick = tk.Frame(content, bg=Theme.BG_MAIN)
-        quick.pack(fill=tk.X, pady=(0, 10))
-        tk.Label(quick, text="快速定位", font=(UI_FONT, 9),
-                 bg=Theme.BG_MAIN, fg=Theme.TEXT_DIM).pack(side=tk.LEFT,
-                                                            padx=(2, 10))
-
-        def scroll_to(label):
-            card = group_cards.get(label)
-            if card is None:
-                return
-            content.update_idletasks()
-            total = max(1, content.winfo_height())
-            canvas.yview_moveto(max(0.0, min(1.0, card.winfo_y() / total)))
-
-        def build_quick_nav():
-            for text, target in (("外观", "主题"), ("桌面", "时间与任务栏"),
-                                 ("应用", "第三方应用"), ("安全", "MiniOS Defender"),
-                                 ("账户", "账户")):
-                tk.Button(quick, text=text, command=lambda t=target: scroll_to(t),
-                          bg=Theme.BG_PANEL, fg=Theme.TEXT,
-                          activebackground=Theme.BG_HOVER,
-                          activeforeground=Theme.TEXT, relief=tk.FLAT,
-                          bd=0, font=(UI_FONT, 9), cursor="hand2",
-                          padx=10, pady=3).pack(side=tk.LEFT, padx=(0, 6))
-
-        group_cards = {}
-        self._settings_glyph_refs = []      # 分组小标 PhotoImage，必须留引用
-
         def make_group(title):
-            """一块设置卡片：左侧色条 + 顶部小标题 + 干净的内容区。"""
+            """一块设置卡片：着色圆角图标 + 标题 + 细分隔线 + 内容区。"""
             raw = title.strip()
             parts = raw.split(" ", 1)
             if len(parts) == 2 and parts[0] and not parts[0][0].isalnum():
@@ -4462,41 +4667,46 @@ def run(app):
             else:
                 icon, label = "", raw
             tone = {
-                "主题": Theme.ACCENT, "界面字体": Theme.ACCENT2,
-                "语言": "#66d9ff", "桌面壁纸": Theme.GOLD,
-                "时间与任务栏": "#7cf3ff", "桌面": Theme.ACCENT,
+                "主题": s_accent, "界面字体": s_accent2,
+                "语言": "#4cc9f0", "桌面壁纸": s_gold,
+                "时间与任务栏": "#6fd6a5", "桌面": s_accent,
                 "桌面小组件": "#8ef0c0", "第三方应用": "#c07bff",
-                "MiniOS Defender": Theme.BTN_WARNING, "账户": Theme.BTN_SUCCESS,
+                "MiniOS Defender": s_ok, "账户": "#f06ea9",
                 "关于": "#8ba3c0",
-            }.get(label, Theme.ACCENT)
+            }.get(label, s_accent)
 
-            card = tk.Frame(content, bg=Theme.BG_MAIN,
-                            highlightthickness=1,
-                            highlightbackground=Theme.BORDER)
-            card.pack(fill=tk.X, pady=(0, 10))
-            rail = tk.Frame(card, bg=tone, width=3)
+            card = tk.Frame(content, bg=s_bg, highlightthickness=1,
+                            highlightbackground=minios_ui.mix(s_border, s_bg, 0.35))
+            card.pack(fill=tk.X, pady=(0, 12))
+            rail = tk.Frame(card, bg=tone, width=4)
             rail.pack(side=tk.LEFT, fill=tk.Y)
-            wrap = tk.Frame(card, bg=Theme.BG_MAIN)
+            wrap = tk.Frame(card, bg=s_bg)
             wrap.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-            head = tk.Frame(wrap, bg=Theme.BG_MAIN)
-            head.pack(fill=tk.X, padx=15, pady=(11, 0))
-            # 标题旁的小标：默认用染色线稿；勾了「旧版图标」或拿不到线稿就退回 emoji
-            glyph = self._settings_glyph(SETTINGS_GLYPHS.get(label, ""), tone, 20)
+            head = tk.Frame(wrap, bg=s_bg)
+            head.pack(fill=tk.X, padx=16, pady=(12, 0))
+            # 标题旁的小标：圆角着色芯片 + 染色线稿；旧版图标/拿不到线稿就退回 emoji
+            tile = tk.Canvas(head, width=30, height=30, bg=s_bg,
+                             highlightthickness=0, bd=0)
+            tile.pack(side=tk.LEFT, padx=(0, 10))
+            minios_ui.draw_round_rect(tile, 1, 1, 29, 29, r=9,
+                                      fill=minios_ui.mix(s_bg, tone, 0.15),
+                                      outline=minios_ui.mix(s_bg, tone, 0.44),
+                                      width=1)
+            glyph = self._settings_glyph(SETTINGS_GLYPHS.get(label, ""), tone, 18)
             if glyph is not None:
                 self._settings_glyph_refs.append(glyph)
-                tk.Label(head, image=glyph, bg=Theme.BG_MAIN, bd=0).pack(
-                    side=tk.LEFT, padx=(0, 10))
-            elif icon:
-                tk.Label(head, text=icon, font=(UI_FONT, 11),
-                         bg=Theme.BG_MAIN, fg=tone).pack(side=tk.LEFT,
-                                                          padx=(0, 7))
+                tile.create_image(15, 15, image=glyph)
+            else:
+                tile.create_text(15, 15, text=icon or "•", font=(UI_FONT, 10),
+                                 fill=tone)
             tk.Label(head, text=label, font=(UI_FONT, 11, "bold"),
-                     bg=Theme.BG_MAIN, fg=Theme.TEXT,
-                     anchor="w").pack(side=tk.LEFT)
+                     bg=s_bg, fg=s_text, anchor="w").pack(side=tk.LEFT)
+            line = tk.Frame(wrap, bg=minios_ui.mix(s_border, s_bg, 0.62), height=1)
+            line.pack(fill=tk.X, padx=16, pady=(9, 0))
 
-            body = tk.Frame(wrap, bg=Theme.BG_MAIN)
-            body.pack(fill=tk.X, padx=15, pady=(7, 12))
+            body = tk.Frame(wrap, bg=s_bg)
+            body.pack(fill=tk.X, padx=16, pady=(9, 13))
             group_cards[label] = card
             return body
 
@@ -4511,9 +4721,54 @@ def run(app):
 
         # ================= 0. 主题 =================
         gt = make_group("🎨 主题")
-        rowt = tk.Frame(gt, bg=Theme.BG_MAIN)
-        rowt.pack(anchor="w", padx=12, pady=(8, 2))
+        rowt = tk.Frame(gt, bg=s_bg)
+        rowt.pack(fill=tk.X, padx=12, pady=(8, 2))
         var_theme = tk.StringVar(value=Theme.CURRENT)
+        theme_cards = []
+        theme_cols = [4]
+        CARD_W, CARD_H = 152, 96
+
+        def redraw_theme_card(cv):
+            name = cv._theme_name
+            pal = Theme.THEMES[name]
+            selected = (name == var_theme.get())
+            hover = bool(getattr(cv, "_hover", False))
+            w, h = CARD_W, CARD_H
+            cv.configure(bg=s_bg)
+            cv.delete("all")
+            edge = (s_accent if selected else
+                    (minios_ui.mix(s_border, s_accent, 0.55) if hover
+                     else minios_ui.mix(s_border, s_bg, 0.35)))
+            minios_ui.draw_round_rect(cv, 2, 2, w - 2, 68, r=12,
+                                      fill=pal["BG_MAIN"], outline=edge,
+                                      width=2 if selected else 1)
+            minios_ui.draw_round_rect(cv, 10, 10, w - 10, 26, r=7,
+                                      fill=pal["BG_PANEL"], width=0)
+            for i, c in enumerate((pal["ACCENT"], pal["ACCENT2"], pal["GOLD"])):
+                cv.create_oval(16 + i * 9, 15, 21 + i * 9, 20, fill=c, outline="")
+            minios_ui.draw_round_rect(
+                cv, 10, 32, 45, 59, r=5, fill=pal["BG_PANEL"],
+                outline=minios_ui.mix(pal["BG_PANEL"], pal["BORDER"], 0.75),
+                width=1)
+            cv.create_oval(18, 38, 26, 46, fill=pal["BTN_PRIMARY"], outline="")
+            cv.create_line(17, 52, 37, 52, fill=pal["TEXT_DIM"], width=2)
+            minios_ui.draw_round_rect(cv, 51, 32, w - 11, 43, r=4,
+                                      fill=pal["BG_PANEL"], width=0)
+            minios_ui.draw_round_rect(cv, 51, 48, w - 34, 59, r=4,
+                                      fill=pal["BTN_PRIMARY"], width=0)
+            cv.create_oval(w - 30, 47, w - 19, 58, fill=pal["GOLD"], outline="")
+            lab = ("✓ " if selected else "") + Theme.label(name)
+            cv.create_text(w // 2, 83, text=lab,
+                           font=(UI_FONT, 9, "bold" if selected else "normal"),
+                           fill=(s_accent if selected else s_text))
+            if selected:
+                cv.create_oval(w - 30, 8, w - 14, 24, fill=s_accent, outline="")
+                cv.create_text(w - 22, 16, text="✓", font=(UI_FONT, 8, "bold"),
+                               fill="#ffffff")
+
+        def redraw_theme_cards():
+            for cv in theme_cards:
+                redraw_theme_card(cv)
 
         def set_theme():
             name = var_theme.get()
@@ -4532,29 +4787,57 @@ def run(app):
             self.save_settings()
             theme_tip.config(
                 text=f"已切到「{Theme.label()}」：桌面已换配色，新开的窗口也是新配色，重开 MiniOS 全部生效",
-                fg=Theme.BTN_SUCCESS)
+                fg=s_ok)
+            redraw_theme_cards()
             self.toast(f"主题已切换：{Theme.label()}", icon="🎨")
 
-        for name in Theme.names():
-            pal = Theme.THEMES[name]
-            box = tk.Frame(rowt, bg=Theme.BG_MAIN)
-            box.pack(side=tk.LEFT, padx=(0, 18))
-            chips = tk.Frame(box, bg=Theme.BG_MAIN)
-            chips.pack(anchor="w", pady=(0, 2))
-            for color in (pal["BG_MAIN"], pal["BTN_PRIMARY"], pal["ACCENT2"], pal["GOLD"]):
-                tk.Frame(chips, bg=color, width=14, height=14,
-                         highlightthickness=0).pack(side=tk.LEFT, padx=1)
-            tk.Radiobutton(box, text=Theme.label(name), value=name,
-                           variable=var_theme, bg=Theme.BG_MAIN, fg=Theme.TEXT,
-                           selectcolor=Theme.BG_PANEL, activebackground=Theme.BG_MAIN,
-                           activeforeground=Theme.TEXT, bd=0,
-                           font=(UI_FONT, 9), cursor="hand2",
-                           command=set_theme).pack(anchor="w")
+        def reflow_theme_cards(event=None):
+            try:
+                if not rowt.winfo_exists():
+                    return
+                avail = getattr(event, "width", 0) or rowt.winfo_width()
+            except Exception:
+                return
+            if avail < 60:
+                return
+            cols = 4 if avail >= 4 * CARD_W + 3 * 8 else (2 if avail >= 2 * CARD_W + 8 else 1)
+            if cols == theme_cols[0]:
+                return
+            theme_cols[0] = cols
+            for cv in theme_cards:
+                cv.grid_forget()
+            for c in range(4):
+                rowt.grid_columnconfigure(c, weight=0)
+            for i, cv in enumerate(theme_cards):
+                cv.grid(row=i // cols, column=i % cols, padx=(0, 8),
+                        pady=(0, 8), sticky="w")
 
-        theme_tip = tk.Label(gt, text="四套配色：暗夜蓝 / 浅色 / 高对比 / 赛博霓虹；点一下即时改配色",
-                             font=(UI_FONT, 9), bg=Theme.BG_MAIN,
-                             fg=Theme.TEXT_DIM, justify="left")
-        theme_tip.pack(anchor="w", padx=12, pady=(0, 8))
+        for name in Theme.names():
+            cv = tk.Canvas(rowt, width=CARD_W, height=CARD_H, bg=s_bg,
+                           highlightthickness=0, bd=0, cursor="hand2")
+            cv._theme_name = name
+            cv._hover = False
+
+            def _pick(n=name):
+                var_theme.set(n)
+                set_theme()
+
+            cv.bind("<Button-1>", lambda e, f=_pick: f())
+            cv.bind("<Enter>", lambda e, c=cv: (setattr(c, "_hover", True),
+                                                redraw_theme_card(c)))
+            cv.bind("<Leave>", lambda e, c=cv: (setattr(c, "_hover", False),
+                                                redraw_theme_card(c)))
+            theme_cards.append(cv)
+            cv.grid(row=0, column=len(theme_cards) - 1, padx=(0, 8),
+                    pady=(0, 8), sticky="w")
+            redraw_theme_card(cv)
+        rowt.bind("<Configure>", reflow_theme_cards)
+        win.after(80, reflow_theme_cards)
+
+        theme_tip = tk.Label(gt, text="四套配色：暗夜蓝 / 浅色 / 高对比 / 赛博霓虹 · 点卡片即时切换，新窗口立即生效",
+                             font=(UI_FONT, 9), bg=s_bg,
+                             fg=s_dim, justify="left")
+        theme_tip.pack(anchor="w", padx=12, pady=(2, 8))
 
         # ---- 全局图标风格：新版彩色/线性图标 ↔ 旧版 emoji，一键切回 ----
         rowt2 = tk.Frame(gt, bg=Theme.BG_MAIN)
@@ -5160,15 +5443,37 @@ def run(app):
             except Exception:
                 pass
 
-        tk.Label(bar, text="设置会自动保存到 data/settings.json",
-                 font=(UI_FONT, 8), bg=Theme.BG_PANEL,
-                 fg=Theme.TEXT_DIM).pack(side=tk.LEFT, padx=(2, 14))
-        HoverButton(bar, "♻️ 恢复默认设置", do_reset, Theme.BTN_DEFAULT,
-                    width=14).pack(side=tk.LEFT)
-        HoverButton(bar, "📂 打开虚拟磁盘", self.file_manager, Theme.BTN_PRIMARY,
-                    width=14).pack(side=tk.LEFT, padx=Theme.GAP)
-        HoverButton(bar, "🗑 关闭", lambda: win._on_close(), Theme.BTN_DANGER,
-                    width=10).pack(side=tk.RIGHT)
+        def footer_pill(text, cmd, color):
+            return _ModernPill(bar, text, cmd, fill=color, fg=_pill_fg(color),
+                               hover=minios_ui.shade(color, 22),
+                               font=(UI_FONT, 9, "bold"), pad_x=15, height=34,
+                               parent_bg=s_panel)
+
+        # 先占住右侧「关闭」，窗口变窄也不会把关闭按钮挤出去
+        p_close = footer_pill("关闭", lambda: win._on_close(), s_danger)
+        p_close.pack(side=tk.RIGHT)
+        bar_hint = tk.Label(bar, text="设置会自动保存到 data/settings.json",
+                            font=(UI_FONT, 8), bg=s_panel, fg=s_dim)
+        bar_hint.pack(side=tk.LEFT, padx=(2, 12))
+        p_reset = footer_pill("恢复默认设置", do_reset, s_default)
+        p_reset.pack(side=tk.LEFT, padx=(0, 8))
+        p_disk = footer_pill("打开虚拟磁盘", self.file_manager, s_primary)
+        p_disk.pack(side=tk.LEFT)
+
+        def fit_footer(event=None):
+            try:
+                if not bar.winfo_exists():
+                    return
+                narrow = bar.winfo_width() < 720
+                if narrow and bar_hint.winfo_ismapped():
+                    bar_hint.pack_forget()
+                elif not narrow and not bar_hint.winfo_ismapped():
+                    bar_hint.pack(side=tk.LEFT, padx=(2, 12), before=p_reset)
+            except Exception:
+                pass
+
+        bar.bind("<Configure>", fit_footer)
+        win.after(60, fit_footer)
 
         # ---------- 长文字自动换行 ----------
         # 换成大字（字号 ×1.3）以后，原来那些「一行到底」的说明文字会超出窗口右边，
@@ -5261,60 +5566,126 @@ def run(app):
             except Exception:
                 pass
 
+        s_bg, s_panel, s_border = Theme.BG_MAIN, Theme.BG_PANEL, Theme.BORDER
+        s_text, s_dim = Theme.TEXT, Theme.TEXT_DIM
+        s_accent, s_accent2, s_gold = Theme.ACCENT, Theme.ACCENT2, Theme.GOLD
+        s_ok, s_warn, s_danger = Theme.BTN_SUCCESS, Theme.BTN_WARNING, Theme.BTN_DANGER
+        s_purple, s_default = Theme.BTN_PURPLE, Theme.BTN_DEFAULT
+        s_primary = Theme.BTN_PRIMARY
+        s_light = _ui_lum(s_bg) > 140
+
         win = self.register_window(tk.Toplevel(self.root))
         win.title("ℹ️ 关于 MiniOS")
-        win.configure(bg=Theme.BG_MAIN)
-        minios_ui.fit_window(win, 600, 520, min_w=520, min_h=440)
+        win.configure(bg=s_bg)
+        minios_ui.fit_window(win, 640, 640, min_w=560, min_h=520)
         win.resizable(False, False)
 
-        head = tk.Frame(win, bg=Theme.BG_CARD, height=90)
-        head.pack(fill=tk.X)
-        head.pack_propagate(False)
-        tk.Label(head, text="🐾 MiniOS", font=(UI_FONT, 22, "bold"),
-                 bg=Theme.BG_CARD, fg=Theme.ACCENT).pack(anchor="w", padx=22, pady=(16, 0))
-        tk.Label(head, text="Python + Tkinter 写的桌面模拟系统",
-                 font=(UI_FONT, 9), bg=Theme.BG_CARD,
-                 fg=Theme.TEXT_DIM).pack(anchor="w", padx=24)
-
-        body = tk.Frame(win, bg=Theme.BG_MAIN)
-        body.pack(fill=tk.BOTH, expand=True, padx=20, pady=14)
-
-        card = tk.Frame(body, bg=Theme.BG_PANEL)
-        card.pack(fill=tk.X)
-
-        def row(label, value, mono=False):
-            r = tk.Frame(card, bg=Theme.BG_PANEL)
-            r.pack(fill=tk.X, padx=14, pady=4)
-            tk.Label(r, text=label, width=9, anchor="w", font=(UI_FONT, 9),
-                     bg=Theme.BG_PANEL, fg=Theme.TEXT_DIM).pack(side=tk.LEFT)
-            tk.Label(r, text=value, anchor="w",
-                     font=("Consolas", 10) if mono else (UI_FONT, 9),
-                     bg=Theme.BG_PANEL, fg=Theme.TEXT).pack(side=tk.LEFT)
+        # 顶部渐变 hero
+        header = tk.Canvas(win, height=152, bg=s_panel, highlightthickness=0, bd=0)
+        header.pack(fill=tk.X)
+        header.pack_propagate(False)
 
         ver = SYS_NAME.replace("MiniOS Lite", "").strip()
         try:
             sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-            screen = f"{sw}x{sh}"
+            screen = f"{sw} × {sh}"
         except Exception:
             screen = "—"
         import sys as _sys
         pyver = ".".join(str(x) for x in _sys.version_info[:3])
-        row("版本", SYS_NAME, mono=True)
-        row("当前用户", self.login_user or "未登录")
-        row("Python", pyver, mono=True)
-        row("屏幕", screen, mono=True)
-        row("仓库", "github.com/pandajunjie/MiniOS", mono=True)
-        store = getattr(self, "app_store", None)
-        apps = len(getattr(store, "installed_apps", []) or [])
-        n_files, total = self._disk_stats()
-        row("应用", f"已安装 {apps} 个")
-        row("虚拟磁盘", f"{n_files} 个文件 / {total / 1024:.1f} KB", mono=True)
+        sub_col = minios_ui.mix(s_text, s_panel, 0.36)
 
-        # 小彩蛋：桌面上敲 panda
-        tip = tk.Label(body, text="💡 小彩蛋：在桌面空白处敲 panda 试试",
-                       font=(UI_FONT, 9), bg=Theme.BG_MAIN,
-                       fg=Theme.TEXT_DIM, anchor="w")
-        tip.pack(fill=tk.X, pady=(12, 0))
+        def redraw_header(event=None):
+            try:
+                if not header.winfo_exists():
+                    return
+            except Exception:
+                return
+            w = max(300, header.winfo_width() or 640)
+            h = 152
+            header.delete("all")
+            _paint_hero_bg(header, w, h, s_panel, s_accent, s_accent2,
+                           light=s_light, seed=1)
+            # 徽标：新版图标 → 通用图标 → 线稿 → emoji
+            logo_img = None
+            if not self._legacy_icons_on():
+                logo_img = self._settings_badge("info", s_accent, 72)
+                if logo_img is None:
+                    logo_img = self._icon_photo("关于 MiniOS", 68)
+            if logo_img is None:
+                logo_img = self._settings_glyph("info", s_accent, 44)
+            if logo_img is not None:
+                self._about_logo = logo_img
+                header.create_image(64, 76, image=logo_img)
+            else:
+                header.create_text(64, 76, text="🐾", font=(UI_FONT, 30),
+                                   fill=s_accent)
+            tx, ty = 116, 48
+            title_font = (UI_FONT, 24, "bold")
+            header.create_text(tx, ty, anchor="w", text="MiniOS Lite",
+                               font=title_font, fill=s_text)
+            try:
+                t_w = tkfont.Font(root=self.root, font=title_font).measure("MiniOS Lite")
+            except Exception:
+                t_w = 170
+            if ver:
+                px0, px1 = tx + t_w + 12, tx + t_w + 12 + 58
+                py0, py1 = ty - 15, ty + 13
+                pfg = _pill_fg(s_accent)
+                minios_ui.draw_round_rect(header, px0, py0, px1, py1, r=10,
+                                          fill=s_accent, width=0)
+                header.create_text((px0 + px1) / 2, (py0 + py1) / 2, text=ver,
+                                   font=("Consolas", 10, "bold"), fill=pfg)
+            header.create_text(tx + 1, 83, anchor="w",
+                               text="轻量 · 好玩 · 全凭兴趣维护的桌面模拟系统",
+                               font=(UI_FONT, 9), fill=sub_col)
+            header.create_text(tx + 1, 106, anchor="w",
+                               text="Python + Tkinter  ·  GitHub 开源  ·  本地数据",
+                               font=(UI_FONT, 8), fill=minios_ui.mix(sub_col, s_panel, 0.25))
+            # 右侧小终端装饰
+            px1r = w - 26
+            px0r = px1r - 152
+            if px0r > tx + 270:
+                py0r, py1r = 34, 116
+                if s_light:
+                    pane_fill = minios_ui.mix(s_panel, "#ffffff", 0.45)
+                    pane_edge = minios_ui.mix(s_border, s_panel, 0.25)
+                    code_col = minios_ui.mix(s_text, s_panel, 0.25)
+                else:
+                    pane_fill = minios_ui.mix(s_panel, "#000000", 0.45)
+                    pane_edge = minios_ui.mix(s_panel, s_accent, 0.30)
+                    code_col = minios_ui.mix(s_text, s_panel, 0.22)
+                minios_ui.draw_round_rect(header, px0r, py0r, px1r, py1r, r=12,
+                                          fill=pane_fill, outline=pane_edge, width=1)
+                for i, c in enumerate((s_danger, s_warn, s_ok)):
+                    cx = px0r + 17 + i * 13
+                    header.create_oval(cx - 4, py0r + 12, cx + 4, py0r + 20,
+                                       fill=c, outline="")
+                header.create_text(px0r + 14, py0r + 38, anchor="w",
+                                   text="> python main_os.py",
+                                   font=("Consolas", 8), fill=code_col)
+                for i, (ln, col) in enumerate(((112, s_accent), (86, s_accent2),
+                                               (126, code_col), (64, s_gold))):
+                    yy = py0r + 52 + i * 12
+                    header.create_line(px0r + 14, yy, px0r + 14 + ln, yy,
+                                       fill=minios_ui.mix(pane_fill, col, 0.70),
+                                       width=3, capstyle=tk.ROUND)
+
+        header.bind("<Configure>", redraw_header)
+        redraw_header()
+
+        # 底部动作栏先 pack，保证窗口再矮也不会把它挤掉
+        body = tk.Frame(win, bg=s_bg)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        def action_btn(parent, text, cmd, color):
+            return _ModernPill(parent, text, cmd, fill=color, fg=_pill_fg(color),
+                               hover=minios_ui.shade(color, 22),
+                               font=(UI_FONT, 9, "bold"), pad_x=15, height=34,
+                               parent_bg=s_bg)
+
+        act = tk.Frame(body, bg=s_bg)
+        act.pack(side=tk.BOTTOM, fill=tk.X, padx=22, pady=(10, 16))
 
         def open_repo():
             try:
@@ -5324,18 +5695,100 @@ def run(app):
                 messagebox.showinfo("仓库地址",
                                     "https://github.com/pandajunjie/MiniOS", parent=win)
 
-        bar = tk.Frame(body, bg=Theme.BG_MAIN)
-        bar.pack(fill=tk.X, side=tk.BOTTOM, pady=(12, 0))
-        HoverButton(bar, "📜 更新日志", self.changelog, Theme.BTN_PURPLE,
-                    width=10).pack(side=tk.LEFT)
-        HoverButton(bar, "🔄 检查更新", self.system_update, Theme.BTN_PRIMARY,
-                    width=10).pack(side=tk.LEFT, padx=6)
-        HoverButton(bar, "🩺 体检", self.doctor, Theme.BTN_DEFAULT,
-                    width=8).pack(side=tk.LEFT)
-        HoverButton(bar, "🐙 仓库", open_repo, Theme.BTN_SUCCESS,
-                    width=8).pack(side=tk.LEFT, padx=6)
-        HoverButton(bar, "关闭", lambda: win._on_close(), Theme.BTN_DANGER,
-                    width=6).pack(side=tk.RIGHT)
+        action_btn(act, "更新日志", self.changelog, s_purple).pack(side=tk.LEFT, padx=(0, 8))
+        action_btn(act, "检查更新", self.system_update, s_primary).pack(side=tk.LEFT, padx=(0, 8))
+        action_btn(act, "体检", self.doctor, s_default).pack(side=tk.LEFT, padx=(0, 8))
+        action_btn(act, "仓库", open_repo, s_ok).pack(side=tk.LEFT, padx=(0, 8))
+        action_btn(act, "关闭", lambda: win._on_close(), s_danger).pack(side=tk.RIGHT)
+
+        main = tk.Frame(body, bg=s_bg)
+        main.pack(fill=tk.BOTH, expand=True, padx=22, pady=(14, 0))
+
+        # ---- 4 个概览统计卡 ----
+        store = getattr(self, "app_store", None)
+        apps = len(getattr(store, "installed_apps", []) or [])
+        n_files, total = self._disk_stats()
+        stats = tk.Frame(main, bg=s_bg)
+        stats.pack(fill=tk.X)
+        stat_data = (
+            ("版本", ver or "—", "MiniOS Lite", s_accent),
+            ("当前用户", self.login_user or "未登录", "本地账户", s_ok),
+            ("已装应用", f"{apps} 个", "应用商店", s_purple),
+            ("虚拟磁盘", f"{n_files} 文件", f"{total / 1024:.1f} KB", s_gold),
+        )
+        for i, (lab, val, sub, color) in enumerate(stat_data):
+            stats.grid_columnconfigure(i, weight=1, uniform="about_stat")
+            sc = tk.Frame(stats, bg=s_panel, height=84, highlightthickness=1,
+                          highlightbackground=minios_ui.mix(s_border, s_panel, 0.45))
+            sc.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
+            sc.grid_propagate(False)
+            strip = tk.Frame(sc, bg=color, width=3)
+            strip.pack(side=tk.LEFT, fill=tk.Y)
+            inner = tk.Frame(sc, bg=s_panel)
+            inner.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=12, pady=10)
+            tk.Label(inner, text=lab, font=(UI_FONT, 8), bg=s_panel,
+                     fg=s_dim, anchor="w").pack(anchor="w")
+            tk.Label(inner, text=val, font=(UI_FONT, 13, "bold"), bg=s_panel,
+                     fg=s_text, anchor="w").pack(anchor="w", pady=(2, 1))
+            tk.Label(inner, text=sub, font=(UI_FONT, 8), bg=s_panel,
+                     fg=minios_ui.mix(color, s_dim, 0.35), anchor="w").pack(anchor="w")
+
+        # ---- 系统信息卡片（两列 + 仓库一行） ----
+        info = tk.Frame(main, bg=s_panel, highlightthickness=1,
+                        highlightbackground=minios_ui.mix(s_border, s_panel, 0.45))
+        info.pack(fill=tk.X, pady=(12, 0))
+        ih = tk.Frame(info, bg=s_panel)
+        ih.pack(fill=tk.X, padx=14, pady=(11, 0))
+        tk.Label(ih, text="🧩 运行环境", font=(UI_FONT, 10, "bold"),
+                 bg=s_panel, fg=s_text, anchor="w").pack(side=tk.LEFT)
+        tk.Label(ih, text="Python + Tkinter", font=("Consolas", 8),
+                 bg=s_panel, fg=s_dim).pack(side=tk.RIGHT)
+        tk.Frame(info, bg=minios_ui.mix(s_border, s_panel, 0.62), height=1).pack(
+            fill=tk.X, padx=14, pady=(8, 4))
+
+        grid = tk.Frame(info, bg=s_panel)
+        grid.pack(fill=tk.X, padx=14, pady=(2, 10))
+        grid.grid_columnconfigure(0, weight=1, uniform="about_info")
+        grid.grid_columnconfigure(1, weight=1, uniform="about_info")
+
+        def info_cell(col, row_, label, value, mono=False):
+            cell = tk.Frame(grid, bg=s_panel)
+            cell.grid(row=row_, column=col, sticky="nw",
+                      padx=(0, 10 if col == 0 else 0), pady=5)
+            tk.Label(cell, text=label, font=(UI_FONT, 8), bg=s_panel,
+                     fg=s_dim, anchor="w").pack(anchor="w")
+            tk.Label(cell, text=value, anchor="w",
+                     font=("Consolas", 9) if mono else (UI_FONT, 9),
+                     bg=s_panel, fg=s_text).pack(anchor="w", pady=(1, 0))
+
+        font_now = self.prefs.get("ui_font") or UI_FONT
+        try:
+            zoom_now = float(self.prefs.get("ui_zoom", 1.0))
+        except Exception:
+            zoom_now = 1.0
+        info_cell(0, 0, "Python 版本", pyver, mono=True)
+        info_cell(1, 0, "屏幕分辨率", screen, mono=True)
+        info_cell(0, 1, "当前主题", Theme.label(Theme.CURRENT))
+        info_cell(1, 1, "界面字体 / 缩放", f"{font_now} · {zoom_now:.2f}×")
+        repo_row = tk.Frame(grid, bg=s_panel)
+        repo_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        tk.Label(repo_row, text="开源仓库", font=(UI_FONT, 8), bg=s_panel,
+                 fg=s_dim, anchor="w").pack(side=tk.LEFT)
+        tk.Label(repo_row, text="github.com/pandajunjie/MiniOS",
+                 font=("Consolas", 9), bg=s_panel, fg=s_accent,
+                 anchor="e").pack(side=tk.RIGHT)
+
+        # ---- 小彩蛋提示条 ----
+        tip_bg = minios_ui.mix(s_panel, s_gold, 0.10 if not s_light else 0.16)
+        tip = tk.Frame(main, bg=tip_bg, highlightthickness=1,
+                       highlightbackground=minios_ui.mix(tip_bg, s_gold, 0.40))
+        tip.pack(fill=tk.X, pady=(12, 0))
+        tk.Frame(tip, bg=s_gold, width=3).pack(side=tk.LEFT, fill=tk.Y)
+        tk.Label(tip, text="💡 小彩蛋：在桌面空白处敲 panda 试试",
+                 font=(UI_FONT, 9), bg=tip_bg, fg=s_text,
+                 anchor="w").pack(side=tk.LEFT, padx=12, pady=10)
+        tk.Label(tip, text="Easter Egg", font=("Consolas", 8), bg=tip_bg,
+                 fg=minios_ui.mix(s_gold, s_dim, 0.35)).pack(side=tk.RIGHT, padx=12)
 
         self._about_win = win
         return win
