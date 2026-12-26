@@ -3043,6 +3043,12 @@ MAP_W = 796
 MAP_H = 606
 MAP_PX = MAP_W  # 旧代码兼容别名（原为正方形 560）
 
+# 可移动视角性能：静态图层额外缓存 PAN_CACHE_X/Y 像素（拖动一小段只需 cv.move，不必重画）；
+# 拖动/按键平移的帧间隔下限（毫秒），把高频鼠标移动事件合并为约 30~35fps 的重绘。
+PAN_CACHE_X = 140.0
+PAN_CACHE_Y = 110.0
+PAN_FRAME_MS = 28
+
 # 2.5D 斜 45° 等距投影：格子 (r,c) 的中心 = (OX + (c-r)*HW, OY + (c+r)*HH)
 # 20×20 的整张地图呈菱形：宽 40*HW=760、高 40*HH=580，底下再加一层地形厚度。
 ISO_OX = 398.0
@@ -3172,7 +3178,13 @@ class XiaoguoGame:
         self._pan_candidate = None
         self._panning = False
         self._hud_rects = {}
+        self._hud_layer_sig = None
         self._drawn_fog_sig = None
+        self._scene_anchor_cam = None      # 静态图层锚点镜头（缓存原点）
+        self._scene_applied_cam = None     # 静态图层当前平移到的镜头
+        self._scene_rect = None
+        self._pan_render_job = None
+        self._pan_last_render = 0.0
 
         self.era_var = tk.StringVar()
         self.time_var = tk.StringVar()
@@ -3446,7 +3458,6 @@ class XiaoguoGame:
         self.cam_y = py - VIEW_CY
         if clamp:
             self._clamp_camera()
-        self._drawn_view_sig = None
 
     def _center_camera_home(self):
         r0, r1, c0, c1 = self.sim.unlocked_rect
@@ -3454,7 +3465,6 @@ class XiaoguoGame:
         self.cam_x = px - VIEW_CX
         self.cam_y = py - VIEW_CY
         self._clamp_camera()
-        self._drawn_view_sig = None
         self._flash("回到村子中心。", True, 1.6)
 
     def _focus_new_land(self):
@@ -3489,8 +3499,74 @@ class XiaoguoGame:
         self.cam_x += dx
         self.cam_y += dy
         self._clamp_camera()
-        self._drawn_view_sig = None
         self._render_map()
+
+    def _reset_render_cache(self):
+        """整局重开 / 切换世界时清空静态图层缓存，强制下次完整重建。"""
+        self._drawn_view_sig = None
+        self._drawn_decor_sig = None
+        self._drawn_struct_sig = None
+        self._drawn_fog_sig = None
+        self._scene_anchor_cam = None
+        self._scene_applied_cam = None
+        self._scene_rect = None
+        self._hud_layer_sig = None
+
+    def _cancel_pan_render(self):
+        job = self._pan_render_job
+        self._pan_render_job = None
+        if job is not None:
+            try:
+                self.win.after_cancel(job)
+            except Exception:
+                pass
+
+    def _request_pan_render(self):
+        """拖动镜头时合并高频 Motion 事件：最多每 PAN_FRAME_MS 重绘一帧。"""
+        if not self._alive:
+            return
+        if self._pan_render_job is not None:
+            return
+        now = time.perf_counter()
+        wait = self._pan_last_render + PAN_FRAME_MS / 1000.0 - now
+        if wait <= 0.004:
+            self._pan_last_render = now
+            self._render_map()
+        else:
+            try:
+                self._pan_render_job = self.win.after(max(1, int(wait * 1000)), self._flush_pan_render)
+            except Exception:
+                self._pan_last_render = now
+                self._render_map()
+
+    def _flush_pan_render(self):
+        self._pan_render_job = None
+        if not self._alive:
+            return
+        self._pan_last_render = time.perf_counter()
+        self._render_map()
+
+    # ---------- 可移动视角：限制可见范围 + 静态图层缓存 ----------
+    def _in_scene_window(self, cx, cy, margin_x=0.0, margin_y=0.0):
+        """当前缓存窗口（视口 + PAN_CACHE 余量）内的屏幕坐标是否要继续绘制。"""
+        return (-PAN_CACHE_X - margin_x <= cx <= MAP_W + PAN_CACHE_X + margin_x
+                and -PAN_CACHE_Y - margin_y <= cy <= MAP_H + PAN_CACHE_Y + margin_y)
+
+    def _visible_rc_bounds(self, margin_x=0.0, margin_y=0.0, pad=2):
+        """把缓存窗口的四个角反投影成 (r0, r1, c0, c1)，循环只遍历看得见 + 即将露出的地格。"""
+        x0 = -PAN_CACHE_X - margin_x
+        x1 = MAP_W + PAN_CACHE_X + margin_x
+        y0 = -PAN_CACHE_Y - margin_y
+        y1 = MAP_H + PAN_CACHE_Y + margin_y
+        rs, cs = [], []
+        for x in (x0, x1):
+            a = (x + self.cam_x - VIEW_CX) / ISO_HW
+            for y in (y0, y1):
+                b = (y + self.cam_y - VIEW_CY + 2 * HOME_C * ISO_HH) / ISO_HH
+                rs.append((b - a) / 2.0)
+                cs.append((a + b) / 2.0)
+        return (max(0, int(math.floor(min(rs))) - pad), min(GRID - 1, int(math.ceil(max(rs))) + pad),
+                max(0, int(math.floor(min(cs))) - pad), min(GRID - 1, int(math.ceil(max(cs))) + pad))
 
     # ------------------------------ 云海与沙盘底图 ------------------------------
     def _draw_cloud_puff(self, cv, cx, cy, scale=1.0, far=False):
@@ -3523,7 +3599,7 @@ class XiaoguoGame:
             if s.is_unlocked(rr, cc):
                 continue
             cx, cy = self._iso_center(rr, cc)
-            if cx < -70 or cx > MAP_W + 70 or cy < -60 or cy > MAP_H + 60:
+            if not self._in_scene_window(cx, cy, 70, 60):
                 continue
             self._draw_cloud_puff(cv, cx, cy + 4, 0.62 + (i % 3) * 0.16, far=True)
         # 2) 贴着解锁土地四边的厚云墙：没去过的地方都被云盖住
@@ -3545,7 +3621,7 @@ class XiaoguoGame:
                 cx -= 6
             elif cc > c1:
                 cx += 6
-            if cx < -76 or cx > MAP_W + 76 or cy < -56 or cy > MAP_H + 56:
+            if not self._in_scene_window(cx, cy, 76, 56):
                 continue
             sc = 1.08 + ((rr * 7 + cc * 11 + i) % 4) * 0.10
             self._draw_cloud_puff(cv, cx, cy + 4, sc, far=True)
@@ -3568,27 +3644,29 @@ class XiaoguoGame:
                 cx -= 7 + jitter
             elif cc > c1:
                 cx += 7 + jitter
-            if cx < -58 or cx > MAP_W + 58 or cy < -46 or cy > MAP_H + 46:
+            if not self._in_scene_window(cx, cy, 58, 46):
                 continue
             sc = 0.86 + ((rr * 17 + cc * 31) % 6) * 0.065
             self._draw_cloud_puff(cv, cx, cy, sc, far=False)
         self._drawn_fog_sig = view_sig
 
     def _draw_cloud_sea_bg(self, cv):
-        # 整片背景是柔和的云海：几条横向色带 + 轻柔的雾团，不再是一块死米色
+        # 整片背景是柔和的云海：几条横向色带 + 轻柔的雾团。独立 bg 标签，不随镜头平移重画
+        cv.delete("bg")
         bands = ((0.00, 0.14, "#d4e3e5"), (0.14, 0.28, "#d9e6e6"),
                  (0.28, 0.44, "#dfeae7"), (0.44, 0.60, "#e4ede7"),
                  (0.60, 0.76, "#e8efe6"), (0.76, 0.90, "#ecf1e5"),
                  (0.90, 1.00, "#eef2e4"))
         for a, b, col in bands:
             cv.create_rectangle(0, MAP_H * a, MAP_W, MAP_H * b + 1,
-                                fill=col, outline="", tags="base")
+                                fill=col, outline="", tags="bg")
         for i in range(12):
             gx = (i * 173 + 80) % (MAP_W + 140) - 70
             gy = (i * 97 + 60) % (MAP_H + 60) - 30
             rr = 58 + (i % 4) * 20
             cv.create_oval(gx - rr, gy - rr * 0.32, gx + rr, gy + rr * 0.32,
-                           fill="#e9f0ec" if i % 2 else "#e6eee9", outline="", tags="base")
+                           fill="#e9f0ec" if i % 2 else "#e6eee9", outline="", tags="bg")
+        cv.tag_lower("bg")
 
     def _draw_map_base(self):
         cv = self.cv
@@ -3633,47 +3711,51 @@ class XiaoguoGame:
                            fill=col_l, width=1, tags="base")
             cv.create_line(bottom[0] + 2, bottom[1] + dy, right[0] - 2, right[1] + dy,
                            fill=col_r, width=1, tags="base")
-        # 3) 菱形地格：只画已解锁土地，并且做视口裁剪（45×45 全图也不卡）
-        for r in range(r0, r1 + 1):
-            for c in range(c0, c1 + 1):
-                cx, cy = self._iso_center(r, c)
-                if cx < -ISO_HW - 8 or cx > MAP_W + ISO_HW + 8 or cy < -40 or cy > MAP_H + 40:
-                    continue
-                dist = max(abs(r - HOME_C), abs(c - HOME_C))
-                if dist <= 3:
-                    fill = "#e3d0a9" if (r + c) % 2 == 0 else "#dcc8a0"
-                elif dist == 4:
-                    fill = "#d2cf95" if (r + c) % 2 == 0 else "#cbca8d"
-                elif dist >= 9:
-                    fill = "#c8d089" if (r + c) % 2 == 0 else "#c0c882"
-                else:
-                    fill = "#d0d691" if (r + c) % 2 == 0 else "#c8ce87"
-                cv.create_polygon(self._iso_poly(self._iso_diamond(r, c)),
-                                  fill=fill, outline="", tags="base")
-                if dist <= 3:
-                    if (r * 7 + c * 11) % 13 == 0:
-                        px = cx - 5 + ((r * 5 + c * 3) % 9)
-                        py = cy - 1 + ((r * 3 + c * 7) % 4)
-                        cv.create_oval(px - 1.8, py - 1.0, px + 1.8, py + 1.2,
-                                       fill="#cdb88f", outline="", tags="base")
-                elif (r * 11 + c * 7) % 4 == 0:
-                    gx = cx - 6 + ((r * 5 + c * 3) % 11)
-                    gy = cy + 2 + ((r * 3 + c * 7) % 3)
-                    for dx, dy, col in ((-2.4, 0.0, "#9ca968"), (0.2, -1.5, "#93a061"),
-                                        (2.6, 0.4, "#9ca968")):
-                        cv.create_line(gx + dx, gy, gx + dx + dx * 0.4, gy + dy - 3.0,
-                                       fill=col, width=1, tags="base")
-                if dist > 4 and (r * 13 + c * 5 + 3) % 17 == 0:
-                    fx = cx - 3 + ((r * 7 + c * 2) % 7)
-                    fy = cy - 2 + ((r * 3 + c * 5) % 4)
-                    for dx, dy, col in ((-2.5, 1.0, "#f5edd6"), (1.8, 0.6, "#f2d778"),
-                                        (0.0, -2.0, "#e9b3aa")):
-                        cv.create_oval(fx + dx - 1.3, fy + dy - 1.3, fx + dx + 1.3, fy + dy + 1.3,
-                                       fill=col, outline="", tags="base")
+        # 3) 菱形地格：只遍历缓存窗口（视口 + 缓存余量）内的已解锁地格，不再全图扫描
+        vr0, vr1, vc0, vc1 = self._visible_rc_bounds(ISO_HW + 8, 40.0)
+        rr0, rr1 = max(r0, vr0), min(r1, vr1)
+        cc0, cc1 = max(c0, vc0), min(c1, vc1)
+        if rr0 <= rr1 and cc0 <= cc1:
+            for r in range(rr0, rr1 + 1):
+                for c in range(cc0, cc1 + 1):
+                    cx, cy = self._iso_center(r, c)
+                    if not self._in_scene_window(cx, cy, ISO_HW + 8, 40.0):
+                        continue
+                    dist = max(abs(r - HOME_C), abs(c - HOME_C))
+                    if dist <= 3:
+                        fill = "#e3d0a9" if (r + c) % 2 == 0 else "#dcc8a0"
+                    elif dist == 4:
+                        fill = "#d2cf95" if (r + c) % 2 == 0 else "#cbca8d"
+                    elif dist >= 9:
+                        fill = "#c8d089" if (r + c) % 2 == 0 else "#c0c882"
+                    else:
+                        fill = "#d0d691" if (r + c) % 2 == 0 else "#c8ce87"
+                    cv.create_polygon(self._iso_poly(self._iso_diamond(r, c)),
+                                      fill=fill, outline="", tags="base")
+                    if dist <= 3:
+                        if (r * 7 + c * 11) % 13 == 0:
+                            px = cx - 5 + ((r * 5 + c * 3) % 9)
+                            py = cy - 1 + ((r * 3 + c * 7) % 4)
+                            cv.create_oval(px - 1.8, py - 1.0, px + 1.8, py + 1.2,
+                                           fill="#cdb88f", outline="", tags="base")
+                    elif (r * 11 + c * 7) % 4 == 0:
+                        gx = cx - 6 + ((r * 5 + c * 3) % 11)
+                        gy = cy + 2 + ((r * 3 + c * 7) % 3)
+                        for dx, dy, col in ((-2.4, 0.0, "#9ca968"), (0.2, -1.5, "#93a061"),
+                                            (2.6, 0.4, "#9ca968")):
+                            cv.create_line(gx + dx, gy, gx + dx + dx * 0.4, gy + dy - 3.0,
+                                           fill=col, width=1, tags="base")
+                    if dist > 4 and (r * 13 + c * 5 + 3) % 17 == 0:
+                        fx = cx - 3 + ((r * 7 + c * 2) % 7)
+                        fy = cy - 2 + ((r * 3 + c * 5) % 4)
+                        for dx, dy, col in ((-2.5, 1.0, "#f5edd6"), (1.8, 0.6, "#f2d778"),
+                                            (0.0, -2.0, "#e9b3aa")):
+                            cv.create_oval(fx + dx - 1.3, fy + dy - 1.3, fx + dx + 1.3, fy + dy + 1.3,
+                                           fill=col, outline="", tags="base")
         # 整块土地外沿描边（淡淡的浅色草沿）
         cv.create_polygon(self._iso_poly([top, right, bottom, left]),
                           fill="", outline="#897a59", width=1, tags="base")
-        cv.tag_lower("base")
+        cv.tag_lower("bg")
 
     # ------------------------------ 鼠标命中（屏幕 → 2.5D 地格） ------------------------------
     def _cell_from_screen(self, x, y):
@@ -3887,7 +3969,7 @@ class XiaoguoGame:
             self.cam_x = cx0 - dx
             self.cam_y = cy0 - dy
             self._clamp_camera()
-            self._render_map()
+            self._request_pan_render()
             return
         if not self._dragging or not self.build_mode:
             return
@@ -3912,6 +3994,7 @@ class XiaoguoGame:
         self._pan_candidate = None
         if self._panning:
             self._panning = False
+            self._cancel_pan_render()
             self._render_map()
 
     def _on_map_right(self, ev):
@@ -4193,7 +4276,7 @@ class XiaoguoGame:
     # ------------------------------ 地图动态渲染（2.5D） ------------------------------
     def _cell_visible(self, r, c, margin=70):
         cx, cy = self._iso_center(r, c)
-        return -margin <= cx <= MAP_W + margin and -margin <= cy <= MAP_H + margin
+        return self._in_scene_window(cx, cy, margin, margin)
 
     def _redraw_decor_layer(self, decor_sig, inside, queued_keys):
         cv = self.cv
@@ -4202,16 +4285,20 @@ class XiaoguoGame:
         cv.delete("decor")
         if not s.game_over:
             r0, r1, c0, c1 = s.unlocked_rect
-            for r in range(r0, r1 + 1):
-                for c in range(c0, c1 + 1):
-                    if not self._cell_visible(r, c, 80):
-                        continue
-                    k = cell_key(r, c)
-                    if k in s.buildings or k in queued_keys:
-                        continue
-                    decor = self._decor_kind(r, c, inside)
-                    if decor:
-                        self._draw_decor(cv, r, c, decor)
+            vr0, vr1, vc0, vc1 = self._visible_rc_bounds(80, 80)
+            rr0, rr1 = max(r0, vr0), min(r1, vr1)
+            cc0, cc1 = max(c0, vc0), min(c1, vc1)
+            if rr0 <= rr1 and cc0 <= cc1:
+                for r in range(rr0, rr1 + 1):
+                    for c in range(cc0, cc1 + 1):
+                        if not self._cell_visible(r, c, 80):
+                            continue
+                        k = cell_key(r, c)
+                        if k in s.buildings or k in queued_keys:
+                            continue
+                        decor = self._decor_kind(r, c, inside)
+                        if decor:
+                            self._draw_decor(cv, r, c, decor)
         self._drawn_decor_sig = decor_sig
 
     def _redraw_struct_layer(self, inside, struct_sig):
@@ -4219,14 +4306,18 @@ class XiaoguoGame:
         s = self.sim
         self._layer_tag = "struct"
         cv.delete("struct")
-        # 城内格子铺一层淡淡的暖金色，像被城墙罩住一样（只画视口内的）
-        for key in inside:
-            r, c = key_cell(key)
-            if not self._cell_visible(r, c, 60):
-                continue
-            pts = self._iso_diamond(r, c, scale=0.95)
-            cv.create_polygon(self._iso_poly(pts), fill="#eedc9f",
-                              outline="", tags="struct")
+        # 城内格子铺一层淡淡的暖金色，像被城墙罩住一样（只扫描缓存窗口内的地格）
+        if inside:
+            vr0, vr1, vc0, vc1 = self._visible_rc_bounds(60, 60)
+            for r in range(vr0, vr1 + 1):
+                for c in range(vc0, vc1 + 1):
+                    if cell_key(r, c) not in inside:
+                        continue
+                    if not self._cell_visible(r, c, 60):
+                        continue
+                    pts = self._iso_diamond(r, c, scale=0.95)
+                    cv.create_polygon(self._iso_poly(pts), fill="#eedc9f",
+                                      outline="", tags="struct")
         items = [(it["r"] + it["c"], 1, "queued", it) for it in s.wall_queue
                  if self._cell_visible(it["r"], it["c"], 130)]
         for key, b in s.buildings.items():
@@ -4250,14 +4341,14 @@ class XiaoguoGame:
             ("new", 73, 131, "新地", "sprout"),
         ):
             draw_round_rect(cv, x0, 10, x1, 35, r=10, fill="#3d2e20",
-                            outline="#e7d5ae", width=1, tags="dyn")
+                            outline="#e7d5ae", width=1, tags="hud")
             photo = self._icon_photo(icon, 14)
             tx = x0 + 8
             if photo is not None:
-                cv.create_image(tx + 7, 22, image=photo, tags="dyn")
+                cv.create_image(tx + 7, 22, image=photo, tags="hud")
                 tx += 17
             cv.create_text((tx + x1) / 2.0, 22, text=label, fill=P["cream"],
-                           font=(UI_FONT, 8, "bold"), tags="dyn")
+                           font=(UI_FONT, 8, "bold"), tags="hud")
             self._hud_rects[key] = (x0, 10, x1, 35)
         r0, r1, c0, c1 = s.unlocked_rect
         w, h = r1 - r0 + 1, c1 - c0 + 1
@@ -4270,9 +4361,9 @@ class XiaoguoGame:
         x1 = MAP_W - 8
         x0 = x1 - bw
         draw_round_rect(cv, x0, 10, x1, 31, r=9, fill="#f3ead4",
-                        outline="#bfae8c", width=1, tags="dyn")
+                        outline="#bfae8c", width=1, tags="hud")
         cv.create_text((x0 + x1) / 2.0, 20.5, text=txt, fill=P["ink_soft"],
-                       font=(UI_FONT, 8, "bold"), tags="dyn")
+                       font=(UI_FONT, 8, "bold"), tags="hud")
 
     def _hud_button_at(self, x, y):
         for key, (x0, y0, x1, y1) in getattr(self, "_hud_rects", {}).items():
@@ -4286,6 +4377,48 @@ class XiaoguoGame:
         elif key == "new":
             self._focus_new_land()
         self._render_map()
+
+    def _order_canvas_layers(self):
+        """图层顺序：bg < base < decor < struct < fog < dyn。只在静态层重建/局部刷新时调用。"""
+        cv = self.cv
+        cv.tag_lower("bg")
+        cv.tag_raise("decor")
+        cv.tag_raise("struct")
+        cv.tag_raise("fog")
+        cv.tag_raise("dyn")
+        cv.tag_raise("hud")
+
+    def _rebuild_static_scene(self, rect_now, inside, queued_keys, decor_sig, struct_sig, fog_sig):
+        """围绕当前镜头一次性重建缓存窗口内的全部静态图层，并建立新的锚点。"""
+        cv = self.cv
+        self._drawn_decor_sig = None
+        self._drawn_struct_sig = None
+        self._drawn_fog_sig = None
+        self._draw_map_base()
+        self._redraw_decor_layer(decor_sig, inside, queued_keys)
+        self._redraw_struct_layer(inside, struct_sig)
+        self._draw_fog_layer(fog_sig)
+        for tag in ("base", "decor", "struct", "fog"):
+            cv.addtag_withtag("scene", tag)
+        self._scene_anchor_cam = (self.cam_x, self.cam_y)
+        self._scene_applied_cam = (self.cam_x, self.cam_y)
+        self._scene_rect = rect_now
+        self._drawn_view_sig = (round(self.cam_x, 1), round(self.cam_y, 1), rect_now)
+        self._order_canvas_layers()
+
+    def _refresh_static_layer(self, tag, redraw):
+        """内容变化时只重画受影响的静态层：在锚点镜头坐标下绘制，再平移到当前镜头，不重建其余层。"""
+        ax, ay = self._scene_anchor_cam
+        px, py = self._scene_applied_cam
+        cur = (self.cam_x, self.cam_y)
+        self.cam_x, self.cam_y = ax, ay
+        try:
+            redraw()
+        finally:
+            self.cam_x, self.cam_y = cur
+        self.cv.move(tag, ax - px, ay - py)
+        self.cv.addtag_withtag("scene", tag)
+        self._order_canvas_layers()
 
     def _render_map(self):
         cv = self.cv
@@ -4305,40 +4438,52 @@ class XiaoguoGame:
             # 只有土地变大才算「云开雾散」；整局被替换成较小开局时不弹解锁提示
             if lu and new_area > old_area:
                 self._focus_cell(lu["focus"][0], lu["focus"][1])
-                self._drawn_view_sig = None
                 r0, r1, c0, c1 = rect_now
                 self._flash(f"云开雾散：{lu['dir']}边解锁了一块新土地（已探明 {r1 - r0 + 1}×{c1 - c0 + 1}），可以继续建造了。",
                             True, 4.5)
-        cv.delete("dyn")
-        view_sig = (round(self.cam_x, 1), round(self.cam_y, 1), rect_now)
-        if view_sig != self._drawn_view_sig:
-            self._draw_map_base()
-            self._drawn_view_sig = view_sig
-            self._drawn_decor_sig = None
-            self._drawn_struct_sig = None
-            self._drawn_fog_sig = None
         inside = s.inside_set
         queued_keys = {cell_key(it["r"], it["c"]) for it in s.wall_queue}
-        # 1) 装饰层 / 建筑层只在布局、状态或镜头变化时重绘；静止时缓存住，不每帧重画
-        decor_sig = (view_sig, tuple(sorted(s.buildings.keys())), tuple(sorted(queued_keys)))
-        if decor_sig != self._drawn_decor_sig:
-            self._redraw_decor_layer(decor_sig, inside, queued_keys)
+        inside_sig = tuple(sorted(inside))
+        decor_sig = (rect_now, tuple(sorted(s.buildings.keys())), tuple(sorted(queued_keys)), inside_sig)
         worker_flags = tuple(sorted(
             b["uid"] for b in s.buildings.values()
             if BUILDINGS[b["kind"]].get("jobs")
             and any(p.get("job") == b["uid"] for p in s.population)))
         struct_sig = (
-            view_sig,
+            rect_now,
             tuple(sorted((k, b["kind"], int(round(b["hp"] * 2.0)), b["uid"]) for k, b in s.buildings.items())),
             tuple(sorted(cell_key(it["r"], it["c"]) + ":" + it["kind"] for it in s.wall_queue)),
-            tuple(sorted(inside)), worker_flags,
+            inside_sig, worker_flags,
         )
-        if struct_sig != self._drawn_struct_sig:
-            self._redraw_struct_layer(inside, struct_sig)
-        # 2) 云海：背景在 base 里，边界厚云墙 + 零散浮云跟着镜头走
-        if view_sig != self._drawn_fog_sig:
-            self._draw_fog_layer(view_sig)
-        # 3) 每帧重绘的动态层：排队进度、施工小人、山匪、拆墙条、建造预览、选中框、按钮角标
+        fog_sig = rect_now
+        # 1) 静态图层缓存：
+        #    - 镜头在锚点 ±PAN_CACHE 内：只 cv.move 平移整组 scene items，一次重建后可连续平移数十帧；
+        #    - 超出余量 / 解锁区域变化 / 首次绘制：在缓存窗口（视口+余量）内重建；
+        #    - 建造、拆墙、耐久等局部变化：只重画对应图层，其余层保持缓存。
+        need_rebuild = (self._scene_anchor_cam is None or self._scene_applied_cam is None
+                        or self._scene_rect != rect_now)
+        if not need_rebuild:
+            ax, ay = self._scene_anchor_cam
+            if abs(self.cam_x - ax) > PAN_CACHE_X + 1e-6 or abs(self.cam_y - ay) > PAN_CACHE_Y + 1e-6:
+                need_rebuild = True
+        if need_rebuild:
+            self._rebuild_static_scene(rect_now, inside, queued_keys, decor_sig, struct_sig, fog_sig)
+        else:
+            px, py = self._scene_applied_cam
+            dx = px - self.cam_x
+            dy = py - self.cam_y
+            if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                cv.move("scene", dx, dy)
+                self._scene_applied_cam = (self.cam_x, self.cam_y)
+                self._drawn_view_sig = (round(self.cam_x, 1), round(self.cam_y, 1), rect_now)
+            if decor_sig != self._drawn_decor_sig:
+                self._refresh_static_layer("decor", lambda: self._redraw_decor_layer(decor_sig, inside, queued_keys))
+            if struct_sig != self._drawn_struct_sig:
+                self._refresh_static_layer("struct", lambda: self._redraw_struct_layer(inside, struct_sig))
+            if fog_sig != self._drawn_fog_sig:
+                self._refresh_static_layer("fog", lambda: self._draw_fog_layer(fog_sig))
+        # 2) 每帧重绘的动态层：排队进度、施工小人、山匪、拆墙条、建造预览、选中框、按钮角标
+        cv.delete("dyn")
         self._layer_tag = "dyn"
         for item in s.wall_queue:
             if item.get("hours_total", 0) > 0:
@@ -4368,20 +4513,34 @@ class XiaoguoGame:
                 pts = self._iso_diamond(r, c, scale=0.97, lift=1.0)
                 cv.create_polygon(self._iso_poly(pts), fill="", outline=P["gold"],
                                   width=2, tags="dyn")
-        if inside:
-            txt = f"城墙内 {len(inside)} 格 · 受保护"
-            self._draw_pill(cv, 8, MAP_H - 27, txt, bg="#3d5a3a", fg=P["cream"])
-        pill = self._status_pill()
-        if pill:
-            txt, bg = pill
-            w = max(120, 14 + len(txt) * 11)
-            self._draw_pill(cv, MAP_W - 8 - w, MAP_H - 27, txt, bg=bg, fg=P["cream"], fixed_w=w)
-        self._draw_hud(cv)
-        # 固定层级：base < decor < struct < fog < dyn（云在建筑之上，但 HUD 永远最上层）
-        cv.tag_raise("decor")
-        cv.tag_raise("struct")
-        cv.tag_raise("fog")
-        cv.tag_raise("dyn")
+        # 3) HUD + 底部状态胶囊：屏幕固定元素走独立 hud 标签，按内容签名缓存，不随动态层每帧重建
+        self._render_hud_layers(cv, inside)
+
+    def _hud_layer_sig_value(self):
+        s = self.sim
+        r0, r1, c0, c1 = s.unlocked_rect
+        info = s.next_expansion_info()
+        return (r1 - r0 + 1, c1 - c0 + 1, info["threshold"] if info else None)
+
+    def _render_hud_layers(self, cv, inside):
+        s = self.sim
+        P = PALETTE
+        status = self._status_pill()
+        sig = (self._hud_layer_sig_value(), len(inside) if inside else 0, status)
+        if sig != self._hud_layer_sig or not cv.find_withtag("hud"):
+            cv.delete("hud")
+            if inside:
+                txt = f"城墙内 {len(inside)} 格 · 受保护"
+                self._draw_pill(cv, 8, MAP_H - 27, txt, bg="#3d5a3a", fg=P["cream"])
+            if status:
+                txt, bg = status
+                w = max(120, 14 + len(txt) * 11)
+                self._draw_pill(cv, MAP_W - 8 - w, MAP_H - 27, txt, bg=bg, fg=P["cream"], fixed_w=w)
+            self._draw_hud(cv)
+            self._hud_layer_sig = sig
+        # dyn 每帧新建会在最上层；只有确实存在 dyn items 时才把 hud 提到最上面
+        if cv.find_withtag("dyn"):
+            cv.tag_raise("hud")
 
     def _decor_kind(self, r, c, inside):
         if getattr(self.sim, "start_mode", "scratch") == "ruins":
@@ -5271,9 +5430,9 @@ class XiaoguoGame:
 
     def _draw_pill(self, cv, x, y, text, bg="#3d2e20", fg="#f6ecd2", fixed_w=None):
         w = fixed_w if fixed_w is not None else max(80, 16 + len(text) * 11)
-        draw_round_rect(cv, x, y, x + w, y + 20, r=8, fill=bg, outline="", tags="dyn")
+        draw_round_rect(cv, x, y, x + w, y + 20, r=8, fill=bg, outline="", tags="hud")
         cv.create_text(x + w / 2, y + 10, text=text, fill=fg,
-                       font=(UI_FONT, 7, "bold"), tags="dyn")
+                       font=(UI_FONT, 7, "bold"), tags="hud")
 
     def _status_pill(self):
         s = self.sim
@@ -5395,7 +5554,9 @@ class XiaoguoGame:
                         self._open_dialog(top)
             self._frame += 1
             self._refresh_vars()
-            self._render_map()
+            # 正在拖动且已排好下一帧：让节流器接管；没有待执行帧时（拖动停止/状态异常）照常刷新，避免卡住
+            if self._pan_render_job is None:
+                self._render_map()
             if self._frame % 3 == 0:
                 self._refresh_side()
             if now - self._last_autosave > AUTOSAVE_REAL_SECONDS:
@@ -5473,6 +5634,7 @@ class XiaoguoGame:
     def _on_destroy(self, ev):
         if ev.widget is self.win:
             self._alive = False
+            self._cancel_pan_render()
             if self._job:
                 try:
                     self.win.after_cancel(self._job)
@@ -5483,6 +5645,7 @@ class XiaoguoGame:
         if not self._alive:
             return
         self._alive = False
+        self._cancel_pan_render()
         try:
             if self._job:
                 self.win.after_cancel(self._job)
@@ -5526,6 +5689,9 @@ class XiaoguoGame:
         flow.setdefault("from_ending", False)
         self._mode_flow = flow
         self._close_overlay()
+        self._cancel_pan_render()
+        self._panning = False
+        self._pan_candidate = None
         self.build_mode = None
         self.selected_key = None
         self._dragging = False
@@ -5771,13 +5937,11 @@ class XiaoguoGame:
         self._mouse_cell = None
         self._last_log_sig = None
         self._info_sig = None
-        self._drawn_decor_sig = None
-        self._drawn_struct_sig = None
+        self._cancel_pan_render()
+        self._reset_render_cache()
         self._last_autosave = time.perf_counter()
         self.cam_x = 0.0
         self.cam_y = 0.0
-        self._drawn_view_sig = None
-        self._drawn_fog_sig = None
         self._shown_unlocked_rect = tuple(self.sim.unlocked_rect)
         self._pan_candidate = None
         self._panning = False
@@ -5808,6 +5972,10 @@ class XiaoguoGame:
     def _open_dialog(self, dlg):
         P = PALETTE
         settings = {}
+        self._cancel_pan_render()
+        self._panning = False
+        self._pan_candidate = None
+        self._dragging = False
         self._dialog_open = True
         self._dialog_id = dlg["id"]
         self._nation_entry = None
@@ -6019,10 +6187,8 @@ class XiaoguoGame:
         self._mouse_cell = None
         self._last_log_sig = None
         self._info_sig = None
-        self._drawn_decor_sig = None
-        self._drawn_struct_sig = None
-        self._drawn_view_sig = None
-        self._drawn_fog_sig = None
+        self._cancel_pan_render()
+        self._reset_render_cache()
         self.cam_x = 0.0
         self.cam_y = 0.0
         self._pan_candidate = None
