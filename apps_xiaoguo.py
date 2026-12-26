@@ -2,7 +2,7 @@
 """《小国寡民》—— MiniOS Lite 内置休闲建造国家类小游戏。
 
 纯逻辑（VillageSim）与 Tkinter 界面（XiaoguoGame）分层：
-  * 20×20 斜 45° 2.5D 等距沙盘，手绘立体村庄视角；
+  * 45×45 大世界斜 45° 2.5D 等距沙盘：村外是云海，人口壮大逐块解锁新土地；
   * 开局两种模式：从零开始 / 旧村残骸（残破旧城墙、旧井与旧屋基）；
   * 采集 → 建造 → 人口增长 → 满意度 → 解锁建筑 → 继续采集；
   * 山匪小人在图上可见，走到墙边自动暂停并弹决策卡；
@@ -15,6 +15,7 @@ import json
 import math
 import os
 import random
+import re
 import time
 import traceback
 from collections import deque
@@ -27,13 +28,21 @@ from minios_ui import UI_FONT, fit_window, draw_round_rect, shade, mix
 
 
 APP_TITLE = "小国寡民"
-SAVE_VERSION = 1
+SAVE_VERSION = 2
+OLD_GRID = 20                 # v4.3.2 及以前的 20×20 地图，读旧存档时迁移坐标
 
 # ------------------------------ 时间尺度 ------------------------------
 # 1× 下：1 天 = 30 秒，1 季 = 3 天，1 年 = 12 天 ≈ 6 分钟；4× 时 1 年 ≈ 1.5 分钟
-GRID = 20
+GRID = 45                     # 45×45 大世界：初始只见中心 9×9，其余藏在云海里
+HOME_C = GRID // 2            # 22：村子中心（老版本的 10,10 迁到这里）
+START_RECT = (HOME_C - 4, HOME_C + 4, HOME_C - 4, HOME_C + 4)   # 初始可见 9×9
+EXPANSION_SIDE_NAMES = {"E": "东边", "N": "北边", "W": "西边", "S": "南边"}
+EXPANSION_SIDES = ("E", "N", "W", "S") * 3
+EXPANSION_BAND = 5            # 每解锁一块，向外多 5 格
+EXPANSION_CLOUD_MARGIN = 3    # 世界最外圈 3 格永远留在云海里，当远景
+EXPANSION_POP_THRESHOLDS = (4, 6, 8, 10, 13, 16, 20, 24, 28, 32, 36, 40)
 CELL = 28
-MAP_PX = GRID * CELL          # 560 × 560
+MAP_PX = GRID * CELL          # 兼容旧别名（现在画布 796×606，地图靠相机平移）
 START_HOUR = 6.0              # 开局时刻：06:00
 HOURS_PER_DAY = 24
 DAYS_PER_SEASON = 3
@@ -50,7 +59,7 @@ AUTOSAVE_REAL_SECONDS = 8.0
 SEASON_NAMES = ("春", "夏", "秋", "冬")
 RES_KEYS = ("wood", "stone", "grain", "coin")
 RES_NAMES = {"wood": "木材", "stone": "石料", "grain": "粮食", "coin": "铜钱"}
-RES_ICONS = {"wood": "🪵", "stone": "🪨", "grain": "🌾", "coin": "🪙"}
+RES_ICONS = {"wood": "wood", "stone": "stone", "grain": "grain", "coin": "coin"}
 RES_UNITS = {"wood": "木", "stone": "石", "grain": "粮", "coin": "钱"}
 RES_CAPS_BASE = 200
 WAREHOUSE_CAP_BONUS = 300
@@ -71,7 +80,7 @@ LONGEVITY_STEP = 50
 WALL_KINDS = ("wood_wall", "stone_wall", "gate")
 BARRICADE_KINDS = ("wood_wall", "stone_wall", "gate")
 ADAPT_NAMES = {"fire": "火把", "ram": "攻城锤", "detour": "绕路"}
-ADAPT_ICONS = {"fire": "🔥", "ram": "🪵", "detour": "🌀"}
+ADAPT_ICONS = {"fire": "fire", "ram": "ram", "detour": "detour"}
 RAID_DIRECTIONS = ("东边", "南边", "西边", "北边")
 
 # ------------------------------ 建筑定义 ------------------------------
@@ -82,103 +91,103 @@ RAID_DIRECTIONS = ("东边", "南边", "西边", "北边")
 BUILDINGS = {
     # —— 居所 ——
     "hut": {
-        "name": "茅屋", "icon": "🛖", "category": "居所", "cost": {"wood": 8},
+        "name": "茅屋", "icon": "hut", "category": "居所", "cost": {"wood": 8},
         "cap": 2, "mood_doc": 0, "desc": "木架茅顶的小屋，能住 2 口人。",
         "tip": "人口增长需要空床位。",
     },
     "wood_house": {
-        "name": "木屋", "icon": "🏠", "category": "居所", "cost": {"wood": 14, "stone": 6},
+        "name": "木屋", "icon": "wood_house", "category": "居所", "cost": {"wood": 14, "stone": 6},
         "cap": 4, "mood_doc": 1, "desc": "能住 4 口人，满意度 +1。",
         "tip": "比茅屋宽敞，住得也踏实。",
     },
     "brick_house": {
-        "name": "砖房", "icon": "🏡", "category": "居所", "cost": {"stone": 12, "coin": 8},
+        "name": "砖房", "icon": "brick_house", "category": "居所", "cost": {"stone": 12, "coin": 8},
         "cap": 6, "mood_doc": 2, "desc": "能住 6 口人，满意度 +2。",
         "tip": "冬暖夏凉，是村里最体面的屋子。",
     },
     # —— 生产 ——
     "lumber": {
-        "name": "伐木场", "icon": "🪵", "category": "生产", "cost": {"wood": 10},
+        "name": "伐木场", "icon": "lumber", "category": "生产", "cost": {"wood": 10},
         "output": "wood", "rate": 0.16, "jobs": 1,
         "desc": "每小时产木材，春天 +50%。需要 1 名工人。",
         "tip": "靠近林子，砍伐晾晒都在这里。",
     },
     "quarry": {
-        "name": "采石场", "icon": "⛏️", "category": "生产", "cost": {"wood": 8, "stone": 6},
+        "name": "采石场", "icon": "quarry", "category": "生产", "cost": {"wood": 8, "stone": 6},
         "output": "stone", "rate": 0.11, "jobs": 1,
         "desc": "每小时产石料。需要 1 名工人。",
         "tip": "凿石砌墙，全靠这一处。",
     },
     "farm": {
-        "name": "农田", "icon": "🌾", "category": "生产", "cost": {"wood": 6},
+        "name": "农田", "icon": "farm", "category": "生产", "cost": {"wood": 6},
         "output": "grain", "rate": 0.14, "jobs": 1,
         "desc": "每小时产粮食。春耕 +50%，秋收 +100%。需要 1 名工人。",
         "tip": "放在城里受保护，放在城外要多留个心眼。",
     },
     "market": {
-        "name": "集市", "icon": "🏪", "category": "生产", "cost": {"wood": 12, "coin": 8},
+        "name": "集市", "icon": "market", "category": "生产", "cost": {"wood": 12, "coin": 8},
         "output": "coin", "rate": 0.08, "jobs": 1,
         "desc": "每小时产铜钱。建成后可粮钱互市。需要 1 名工人。",
         "tip": "红纸年铜钱换粮比率 1.5 倍。",
     },
     "warehouse": {
-        "name": "仓库", "icon": "📦", "category": "生产", "cost": {"wood": 8, "stone": 4},
+        "name": "仓库", "icon": "warehouse", "category": "生产", "cost": {"wood": 8, "stone": 4},
         "cap_bonus": WAREHOUSE_CAP_BONUS,
         "desc": "四种资源上限各 +300（初始各 200）。",
         "tip": "产出超出上限的部分会被浪费。",
     },
     # —— 公共 ——
     "well": {
-        "name": "水井", "icon": "💧", "category": "公共", "cost": {"stone": 10},
+        "name": "水井", "icon": "well", "category": "公共", "cost": {"stone": 10},
         "mood_doc": WELL_MOOD_DOC,
         "desc": "满意度 +1。暑热时水井效果翻倍，旱年减灾。",
         "tip": "一口井，半个村子的闲话都在这里。",
     },
     "school": {
-        "name": "学堂", "icon": "📚", "category": "公共", "cost": {"wood": 12, "coin": 8},
+        "name": "学堂", "icon": "school", "category": "公共", "cost": {"wood": 12, "coin": 8},
         "mood_doc": 1,
         "desc": "满意度 +1，人口增长概率提高。",
         "tip": "先生敲着戒尺，窗里传出念书声。",
     },
     "stage": {
-        "name": "戏台", "icon": "🎭", "category": "公共", "cost": {"wood": 16, "coin": 12},
+        "name": "戏台", "icon": "stage", "category": "公共", "cost": {"wood": 16, "coin": 12},
         "mood_doc": 2,
         "desc": "满意度 +2。每年开春全村落座看一场戏。",
         "tip": "台子一搭，四乡八里都听得见锣鼓。",
     },
     "ancestral": {
-        "name": "祠堂", "icon": "🏯", "category": "公共", "cost": {"stone": 12, "coin": 10},
+        "name": "祠堂", "icon": "ancestral", "category": "公共", "cost": {"stone": 12, "coin": 10},
         "mood_doc": 1,
         "desc": "满意度 +1。冬寒口粮只增至 1.5 倍；被抢时粮食铜钱损失 -25%。",
         "tip": "香火不断，村里人心里就有底。",
     },
     # —— 防御 ——
     "wood_wall": {
-        "name": "木墙", "icon": "🪵", "category": "防御", "cost": {"wood": 4},
+        "name": "木墙", "icon": "wood_wall", "category": "防御", "cost": {"wood": 4},
         "hp": 100, "wall": True, "barrier": True, "build_hours": 4,
         "desc": "HP 100，占 1 格。可拖拽成线逐格建造；山匪火把对它 ×2。",
         "tip": "省木料，撑不了几回。",
     },
     "stone_wall": {
-        "name": "石墙", "icon": "🧱", "category": "防御", "cost": {"stone": 6},
+        "name": "石墙", "icon": "stone_wall", "category": "防御", "cost": {"stone": 6},
         "hp": 240, "wall": True, "barrier": True, "build_hours": 4,
         "desc": "HP 240，占 1 格。可拖拽成线逐格建造；山匪攻城锤对它 ×2.5。",
         "tip": "贵是贵些，能多顶几回。",
     },
     "gate": {
-        "name": "城门", "icon": "🚪", "category": "防御", "cost": {"wood": 4, "stone": 4},
+        "name": "城门", "icon": "gate", "category": "防御", "cost": {"wood": 4, "stone": 4},
         "hp": 160, "wall": True, "barrier": True, "build_hours": 6,
         "desc": "HP 160，建在城墙上。山匪优先攻城门；有城门时城外损失从 50% 降到 25%。",
         "tip": "一扇门，护住半个村子的收成。",
     },
     "watchtower": {
-        "name": "望楼", "icon": "🗼", "category": "防御", "cost": {"wood": 6, "stone": 4},
+        "name": "望楼", "icon": "watchtower", "category": "防御", "cost": {"wood": 6, "stone": 4},
         "hp": 80,
         "desc": "HP 80。山匪预警从提前 1 年变 2 年；山匪会绕到离望楼最远的山边。",
         "tip": "登高望远，山那边的动静看得清楚。",
     },
     "school_yard": {
-        "name": "校场", "icon": "🏹", "category": "防御", "cost": {"wood": 8, "stone": 6, "coin": 10},
+        "name": "校场", "icon": "school_yard", "category": "防御", "cost": {"wood": 8, "stone": 6, "coin": 10},
         "hp": 120,
         "desc": "HP 120。提供 3 名民兵；每名民兵抵消 1 名山匪，不占生产人手。",
         "tip": "民兵受伤后要养一年，但不会死。",
@@ -236,14 +245,317 @@ MILESTONE_INFO = {
 }
 
 RANDOM_EVENT_TITLES = {
-    "harvest": "🌦 丰收年",
-    "drought": "☀ 旱年",
-    "migrants": "🚶 流民来投",
-    "caravan": "🐫 商队路过",
-    "blessing": "🕯 祠堂显灵",
-    "child": "🌙 孩童晚归",
-    "scout": "👀 山匪探子",
+    "harvest": "丰收年",
+    "drought": "旱年",
+    "migrants": "流民来投",
+    "caravan": "商队路过",
+    "blessing": "祠堂显灵",
+    "child": "孩童晚归",
+    "scout": "山匪探子",
 }
+
+
+# ------------------------------ 文本与彩色图标 ------------------------------
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]"
+)
+
+
+def plain_text(text):
+    """去掉 emoji / 符号图标，只留下文字（Linux 下 emoji 会变成黑白，对话框统一用纯文字）。"""
+    t = _EMOJI_RE.sub("", str(text))
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    return t.strip()
+
+
+def _rounded(d, box, r, fill=None, outline=None, width=1):
+    d.rounded_rectangle([int(round(v)) for v in box], radius=max(0, int(round(r))),
+                        fill=fill, outline=outline, width=max(1, int(round(width))))
+
+
+def make_icon_image(name, size=18):
+    """用 Pillow 手绘一个彩色小图标（抗锯齿），跨平台不再依赖黑白 emoji 字体。"""
+    try:
+        from PIL import Image, ImageDraw
+    except Exception:
+        return None
+    try:
+        S = max(48, int(size) * 4)
+        im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+
+        def pt(x, y):
+            return (x * S, y * S)
+
+        def box(x0, y0, x1, y1):
+            return [x0 * S, y0 * S, x1 * S, y1 * S]
+
+        def ell(x0, y0, x1, y1, fill, outline=None, width=0.02):
+            d.ellipse(box(x0, y0, x1, y1), fill=fill, outline=outline,
+                      width=max(1, int(round(width * S))) if outline else 0)
+
+        def poly(points, fill, outline=None, width=0.02):
+            d.polygon([pt(x, y) for x, y in points], fill=fill)
+            if outline:
+                d.line([pt(x, y) for x, y in points + [points[0]]], fill=outline,
+                       width=max(1, int(round(width * S))), joint="curve")
+
+        def line(points, fill, width=0.06):
+            d.line([pt(x, y) for x, y in points], fill=fill,
+                   width=max(1, int(round(width * S))), joint="curve")
+
+        def rrect(x0, y0, x1, y1, r, fill, outline=None, width=0.025):
+            _rounded(d, box(x0, y0, x1, y1), r * S, fill=fill, outline=outline,
+                     width=max(1, int(round(width * S))) if outline else 1)
+
+        def arc(x0, y0, x1, y1, start, end, fill, width=0.06):
+            d.arc(box(x0, y0, x1, y1), start=start, end=end, fill=fill,
+                  width=max(1, int(round(width * S))))
+
+        if name == "wood":
+            rrect(.06, .30, .94, .58, .14, "#8f5d33", "#623d1f", .035)
+            ell(.08, .31, .30, .57, "#ddb47e", "#623d1f", .03)
+            ell(.14, .37, .24, .51, "#c69660", None)
+            rrect(.14, .57, .96, .85, .14, "#a46d3b", "#623d1f", .035)
+            ell(.16, .58, .38, .84, "#e3bc87", "#623d1f", .03)
+            ell(.22, .64, .32, .78, "#c69660", None)
+            poly([(.66, .30), (.78, .08), (.92, .24), (.80, .36)], "#6fa85a", "#3f7238", .025)
+            line([(.78, .32), (.80, .20)], "#3f7238", .03)
+        elif name == "stone":
+            poly([(.08, .76), (.16, .42), (.36, .24), (.64, .22), (.84, .42), (.92, .74), (.72, .86), (.25, .86)],
+                 "#6f8b9c", "#435b6a", .035)
+            poly([(.16, .42), (.36, .24), (.64, .22), (.52, .44), (.28, .52)], "#b8d0da")
+            poly([(.52, .44), (.64, .22), (.84, .42), (.70, .60)], "#8faebe")
+            ell(.68, .66, .92, .90, "#9fb6be", "#4e6670", .03)
+            ell(.26, .36, .36, .43, "#e8f4f6", None)
+            ell(.12, .80, .28, .92, "#7fae5b", "#4b7537", .02)
+        elif name == "grain":
+            line([(.50, .94), (.50, .30)], "#4f8a45", .06)
+            poly([(.48, .74), (.20, .56), (.34, .82), (.48, .82)], "#78a955", "#3d6d3a", .025)
+            poly([(.52, .66), (.80, .46), (.68, .74), (.52, .76)], "#8cb760", "#3d6d3a", .025)
+            for cx, cy in ((.50, .18), (.34, .28), (.66, .28), (.30, .44), (.70, .44), (.42, .34), (.58, .34)):
+                ell(cx - .085, cy - .12, cx + .085, cy + .12, "#f0bd45", "#a56f1d", .025)
+                line([(cx, cy - .05), (cx, cy + .05)], "#c88d28", .025)
+        elif name == "coin":
+            ell(.08, .08, .92, .92, "#f2c23f", "#9a6a14", .045)
+            ell(.20, .17, .80, .82, "#f9d95f", None)
+            rrect(.34, .34, .66, .66, .04, "#b98322", "#80600f", .03)
+            rrect(.42, .42, .58, .58, .01, "#fff0b0", None)
+            ell(.26, .22, .44, .34, "#fff5c9", None)
+        elif name in ("hut", "wood_house", "brick_house"):
+            door = "#5a3a22"
+            if name == "hut":
+                wall, roof, roof2, trim, door = "#e7d3a8", "#d59a41", "#bd7e2f", "#7d5a35", "#5a3a22"
+                poly([(.18, .94), (.82, .94), (.78, .52), (.22, .52)], wall, trim, .035)
+                poly([(.06, .54), (.50, .10), (.94, .54)], roof, "#7c4f27", .04)
+                poly([(.50, .10), (.94, .54), (.50, .50)], roof2)
+                line([(.18, .52), (.82, .52)], "#ecc984", .025)
+            elif name == "wood_house":
+                wall, roof, roof2, trim = "#ecd5b0", "#9a5a3a", "#7f452c", "#5e3a22"
+                rrect(.18, .46, .82, .94, .03, wall, trim, .035)
+                poly([(.06, .50), (.26, .16), (.74, .16), (.94, .50)], roof, "#5e3824", .04)
+                poly([(.26, .16), (.74, .16), (.50, .08), (.06, .50)], roof2)
+            else:
+                wall, roof, roof2, trim = "#c9d1d0", "#a34f40", "#813a31", "#5b3830"
+                rrect(.16, .44, .84, .94, .02, wall, trim, .035)
+                for yy in (.58, .72, .86):
+                    line([(.18, yy), (.82, yy)], "#8d9998", .025)
+                poly([(.05, .48), (.24, .14), (.76, .14), (.95, .48)], roof, "#5c2a24", .04)
+            rrect(.34, .66, .63, .94, .02, door, "#3d2718", .025)
+            rrect(.68, .62, .79, .74, .015, "#f6dc86", "#8c6b34", .02)
+        elif name == "lumber":
+            rrect(.08, .56, .86, .82, .12, "#9a6637", "#5e3d21", .035)
+            ell(.08, .56, .28, .82, "#dfb47d", "#5e3d21", .03)
+            rrect(.18, .28, .94, .54, .12, "#b07a45", "#5e3d21", .035)
+            ell(.74, .28, .94, .54, "#e7c08b", "#5e3d21", .03)
+            poly([(.30, .28), (.38, .06), (.64, .08), (.66, .30)], "#9aa5a8", "#4f5a5e", .03)
+            line([(.48, .28), (.48, .08)], "#6d797c", .03)
+        elif name == "quarry":
+            poly([(.08, .86), (.16, .52), (.38, .34), (.64, .42), (.82, .68), (.76, .88)], "#929a9c", "#51595b", .035)
+            poly([(.16, .52), (.38, .34), (.64, .42), (.46, .58)], "#c4ccca")
+            line([(.34, .78), (.80, .20)], "#8b5c33", .07)
+            arc(.36, .06, .94, .56, 195, 330, "#566166", .09)
+            arc(.40, .10, .90, .52, 195, 330, "#b7c1c4", .05)
+        elif name == "farm":
+            rrect(.08, .56, .92, .90, .06, "#86a853", "#4e6d35", .035)
+            for yy in (.64, .74, .84):
+                line([(.14, yy), (.86, yy)], "#b9874d", .035)
+            line([(.50, .58), (.50, .16)], "#4a7c3d", .05)
+            for cx, cy in ((.50, .12), (.38, .24), (.62, .24), (.42, .36), (.58, .36)):
+                ell(cx - .075, cy - .1, cx + .075, cy + .1, "#f0bd45", "#9c6a1c", .02)
+        elif name == "market":
+            rrect(.14, .40, .86, .90, .03, "#d8b684", "#6d4a2d", .035)
+            for x in (.20, .50, .80):
+                line([(x, .42), (x, .92)], "#7c5435", .055)
+            poly([(.08, .42), (.22, .14), (.78, .14), (.92, .42)], "#c64a3c", "#7c2b22", .035)
+            for x0, x1 in ((.22, .36), (.50, .64)):
+                poly([(x0, .20), (x1, .20), (x1 + .04, .41), (x0 + .04, .41)], "#f5ead2")
+            rrect(.28, .58, .72, .74, .04, "#e7c26f", "#8a6524", .025)
+        elif name == "warehouse":
+            rrect(.14, .42, .86, .92, .03, "#c8a77a", "#695035", .035)
+            poly([(.06, .46), (.24, .14), (.76, .14), (.94, .46)], "#8c5d3f", "#563622", .04)
+            rrect(.34, .58, .66, .92, .02, "#6c4a2f", "#422b1a", .03)
+            line([(.50, .60), (.50, .90)], "#d8b37f", .035)
+            line([(.36, .76), (.64, .76)], "#d8b37f", .035)
+        elif name == "well":
+            ell(.16, .48, .84, .88, "#9a958a", "#5e594f", .035)
+            ell(.22, .38, .78, .66, "#d1cabe", "#5e594f", .03)
+            ell(.30, .42, .70, .60, "#4f98b5", "#2e6a82", .03)
+            line([(.22, .42), (.22, .18)], "#7a5435", .055)
+            line([(.78, .42), (.78, .18)], "#7a5435", .055)
+            poly([(.10, .20), (.50, .04), (.90, .20)], "#b95d3b", "#6f3624", .035)
+            line([(.22, .30), (.78, .30)], "#6a472d", .035)
+        elif name == "school":
+            poly([(.06, .32), (.46, .40), (.50, .88), (.10, .78)], "#f6f1e4", "#7d6c50", .03)
+            poly([(.94, .32), (.54, .40), (.50, .88), (.90, .78)], "#e7dfcf", "#7d6c50", .03)
+            line([(.50, .40), (.50, .88)], "#8f7a58", .035)
+            for i, y in enumerate((.46, .58, .70)):
+                line([(.15, y), (.40, y + .055)], "#9aa7b1", .025)
+                line([(.60, y + .055), (.85, y)], "#9aa7b1", .025)
+            poly([(.46, .16), (.58, .16), (.58, .54), (.52, .46), (.46, .54)], "#cf4e40", "#7e2b24", .025)
+        elif name == "stage":
+            rrect(.08, .12, .92, .90, .03, "#8f332c", "#571d1a", .035)
+            poly([(.08, .12), (.42, .12), (.30, .42), (.16, .48), (.08, .42)], "#c74238")
+            poly([(.92, .12), (.58, .12), (.70, .42), (.84, .48), (.92, .42)], "#c74238")
+            ell(.34, .38, .66, .76, "#f2cf7a", "#7c5a20", .03)
+            ell(.30, .46, .42, .58, "#2f2622", None)
+            ell(.58, .46, .70, .58, "#2f2622", None)
+            arc(.38, .50, .62, .70, 20, 160, "#6d3b24", .05)
+            line([(.10, .88), (.90, .88)], "#5e2a22", .05)
+        elif name == "ancestral":
+            poly([(.06, .40), (.18, .24), (.50, .10), (.82, .24), (.94, .40), (.76, .36), (.50, .26), (.24, .36)],
+                 "#5f8265", "#344e3a", .035)
+            rrect(.20, .42, .80, .86, .02, "#e2d2b2", "#6e573d", .03)
+            for x in (.30, .50, .70):
+                line([(x, .44), (x, .84)], "#a84436", .06)
+            rrect(.06, .84, .94, .94, .03, "#bfa77f", "#6e573d", .03)
+            ell(.46, .64, .54, .74, "#d69a3a", None)
+            line([(.50, .48), (.50, .62)], "#8d6a3c", .03)
+        elif name == "wood_wall":
+            for x in (.20, .50, .80):
+                rrect(x - .10, .12, x + .10, .92, .03, "#b98049", "#5e3d22", .03)
+                line([(x - .03, .22), (x - .03, .82)], "#d7a56d", .022)
+            for y in (.34, .72):
+                rrect(.06, y - .07, .94, y + .07, .025, "#8e5e33", "#54351d", .03)
+        elif name == "stone_wall":
+            rrect(.06, .16, .94, .92, .03, "#7f99a9", "#435b69", .035)
+            for row, y in enumerate((.36, .56, .76)):
+                line([(.08, y), (.92, y)], "#46606f", .025)
+                xs = (.30, .66) if row % 2 == 0 else (.18, .52, .82)
+                for x in xs:
+                    line([(x, y - .18), (x, y)], "#46606f", .025)
+            line([(.10, .22), (.88, .22)], "#c6dbe3", .03)
+            # 墙根青苔，避免石墙图标看起来像黑白
+            ell(.10, .78, .34, .94, "#78a957", "#466f36", .025)
+            ell(.66, .80, .90, .94, "#86b562", "#466f36", .025)
+            line([(.20, .80), (.28, .86)], "#c1e09f", .025)
+        elif name == "gate":
+            rrect(.08, .24, .92, .94, .03, "#a7a39b", "#55514a", .035)
+            poly([(.18, .90), (.18, .52), (.50, .32), (.82, .52), (.82, .90)], "#4d3322", "#2c1c11", .035)
+            for x in (.14, .86):
+                line([(x, .28), (x, .90)], "#777268", .03)
+            for x, y in ((.38, .60), (.62, .60), (.50, .74)):
+                ell(x - .045, y - .045, x + .045, y + .045, "#e7bd4d", "#8d6a1d", .02)
+        elif name == "watchtower":
+            poly([(.32, .94), (.40, .30), (.60, .30), (.68, .94)], "#b27e4b", "#5e3e22", .035)
+            for y in (.46, .62, .78):
+                line([(.38, y), (.62, y)], "#7a532d", .03)
+            poly([(.24, .32), (.50, .08), (.76, .32)], "#7a4c34", "#462919", .035)
+            line([(.50, .08), (.50, .01)], "#5c3d24", .025)
+            poly([(.52, .04), (.86, .12), (.52, .20)], "#cf463a", "#7d241c", .025)
+            line([(.40, .50), (.60, .50)], "#e7bd6c", .03)
+        elif name == "school_yard":
+            ell(.10, .10, .90, .90, "#f4e8cf", "#7c4a35", .035)
+            ell(.24, .24, .76, .76, "#cf4a3d", None)
+            ell(.36, .36, .64, .64, "#f4e8cf", None)
+            ell(.44, .44, .56, .56, "#cf4a3d", None)
+            line([(.78, .78), (.96, .96)], "#7b5a38", .045)
+            poly([(.74, .80), (.86, .82), (.82, .96), (.72, .90)], "#7fa45a")
+        elif name == "village":
+            poly([(.02, .78), (.28, .48), (.98, .48), (.72, .78)], "#7ea55e", None)
+            rrect(.20, .44, .48, .80, .03, "#f1ddb8", "#6c4a2e", .035)
+            poly([(.12, .48), (.34, .20), (.56, .48)], "#d69a43", "#774b26", .035)
+            rrect(.56, .52, .82, .82, .03, "#e8d6bd", "#6c4a2e", .03)
+            poly([(.48, .56), (.69, .28), (.90, .56)], "#a95842", "#5e2f23", .035)
+            rrect(.30, .62, .40, .80, .01, "#5c3a22", None)
+        elif name == "people":
+            ell(.08, .28, .44, .64, "#f2c9a2", "#8c5a3c", .03)
+            ell(.14, .16, .38, .40, "#5b4638", None)
+            rrect(.04, .56, .48, .94, .12, "#5f8a9c", "#365a69", .03)
+            ell(.54, .26, .90, .62, "#f2c9a2", "#8c5a3c", .03)
+            ell(.60, .14, .84, .38, "#6c4a32", None)
+            rrect(.50, .54, .94, .94, .12, "#b46b4f", "#6e3b2b", .03)
+        elif name in ("happy", "ok", "bad"):
+            face = {"happy": "#f4c84d", "ok": "#e8c97d", "bad": "#d98d74"}[name]
+            ell(.08, .08, .92, .92, face, "#7a5a22", .04)
+            ell(.30, .36, .40, .48, "#4a3520", None)
+            ell(.60, .36, .70, .48, "#4a3520", None)
+            if name == "happy":
+                arc(.28, .40, .72, .78, 20, 160, "#5a3a20", .055)
+            elif name == "ok":
+                line([(.34, .66), (.66, .66)], "#5a3a20", .055)
+            else:
+                arc(.28, .64, .72, .94, 200, 340, "#5a3a20", .055)
+            ell(.24, .54, .34, .60, "#e68b78" if name != "bad" else "#bd6a58", None)
+            ell(.66, .54, .76, .60, "#e68b78" if name != "bad" else "#bd6a58", None)
+        elif name == "scroll":
+            rrect(.14, .12, .86, .90, .06, "#f0e0bb", "#8c6d45", .035)
+            rrect(.06, .12, .94, .26, .07, "#c9a46c", "#7e5d38", .03)
+            rrect(.06, .76, .94, .90, .07, "#c9a46c", "#7e5d38", .03)
+            for yy in (.38, .50, .62):
+                line([(.26, yy), (.74, yy)], "#a58960", .03)
+            line([(.50, .14), (.50, .88)], "#bf4e3e", .05)
+        elif name == "repair":
+            line([(.26, .76), (.72, .28)], "#8b5a2f", .13)
+            line([(.26, .76), (.72, .28)], "#c28a4d", .08)
+            arc(.42, .04, .96, .58, 185, 335, "#7e8a8f", .11)
+            arc(.46, .09, .90, .52, 195, 325, "#c3ced2", .06)
+        elif name == "demolish":
+            line([(.22, .84), (.72, .26)], "#8b5a2f", .10)
+            arc(.22, .08, .94, .60, 195, 340, "#5c676c", .10)
+            arc(.28, .13, .88, .54, 200, 332, "#c6d1d5", .055)
+            poly([(.16, .80), (.30, .92), (.22, .98), (.08, .90)], "#6f4a2e")
+        elif name == "fire":
+            poly([(.50, .04), (.72, .34), (.84, .60), (.72, .86), (.50, .96), (.26, .86), (.14, .58), (.30, .40)],
+                 "#d9532f", "#8c2d1a", .035)
+            poly([(.50, .30), (.64, .52), (.62, .74), (.50, .86), (.36, .74), (.38, .52)],
+                 "#f5b93e", None)
+            poly([(.50, .50), (.56, .64), (.50, .78), (.44, .64)], "#fff0a8", None)
+        elif name == "ram":
+            rrect(.10, .36, .82, .66, .10, "#8c5b32", "#58391e", .035)
+            ell(.68, .26, .96, .76, "#8b969b", "#4b555a", .035)
+            ell(.76, .36, .92, .66, "#c2ccd0", "#59646a", .025)
+            for x in (.24, .44, .64):
+                line([(x, .38), (x, .64)], "#4f3320", .035)
+        elif name == "detour":
+            arc(.10, .12, .90, .88, 35, 300, "#4f8fb0", .115)
+            poly([(.22, .18), (.42, .20), (.27, .36)], "#3f7794")
+            ell(.34, .34, .50, .50, "#f1c84f", "#8f6a1c", .03)
+        elif name == "sprout":
+            ell(.16, .72, .84, .92, "#9c7a52", None)
+            line([(.50, .80), (.50, .40)], "#4f8d44", .065)
+            poly([(.48, .56), (.12, .36), (.28, .64), (.48, .68)], "#6ca453", "#386b36", .03)
+            poly([(.52, .48), (.88, .24), (.74, .56), (.52, .62)], "#84b85b", "#386b36", .03)
+            ell(.42, .26, .62, .44, "#a7cd6b", "#4f7e3f", .03)
+        elif name == "ruin":
+            rrect(.10, .36, .42, .90, .02, "#cdbb9c", "#6b563d", .035)
+            rrect(.42, .22, .62, .90, .02, "#b39d7b", "#6b563d", .035)
+            poly([(.58, .58), (.80, .46), (.92, .90), (.58, .90)], "#c2aa84", "#6b563d", .035)
+            poly([(.26, .66), (.34, .40), (.42, .62)], "#eadcc0", None)
+            # 断墙上的青苔与小草，让旧村残骸图标带一点生气
+            line([(.16, .92), (.86, .92)], "#6f9a4e", .06)
+            ell(.56, .24, .72, .36, "#7fb05a", "#4d763a", .025)
+            line([(.22, .38), (.26, .30)], "#6c9a4a", .04)
+            line([(.26, .40), (.32, .33)], "#6c9a4a", .04)
+            rrect(.68, .68, .80, .86, .02, "#d99a4e", "#7a4d24", .03)
+        elif name == "pause":
+            rrect(.24, .18, .42, .82, .04, "#f0e2c2", None)
+            rrect(.58, .18, .76, .82, .04, "#f0e2c2", None)
+        else:
+            ell(.18, .18, .82, .82, "#c9a46c", "#6d4e2c", .04)
+        return im.resize((int(size), int(size)), Image.LANCZOS)
+    except Exception:
+        return None
 
 
 def _cn_digit(n):
@@ -357,10 +669,10 @@ class VillageSim:
                     for k in RES_KEYS:
                         g = self.last_offline_gain.get(k, 0.0)
                         if g >= 0.5:
-                            lines.append(f"{RES_ICONS[k]} {RES_NAMES[k]} +{int(g)}")
+                            lines.append(f"{RES_NAMES[k]} +{int(g)}")
                     if lines:
                         lines.append("（离线最多累计 8 小时，且不会超过仓库上限；不扣口粮、不推进年份、不触发山匪。）")
-                        self._push_dialog("info", "🌾 离线收成", lines, tone="parchment",
+                        self._push_dialog("info", "离线收成", lines, tone="parchment",
                                           options=[{"id": "ok", "label": "收下"}])
                 return
         self.new_game(keep_archive=False, push_intro=push_intro)
@@ -368,6 +680,10 @@ class VillageSim:
     # ------------------------- 初始状态 / 存档 -------------------------
     def _init_defaults(self):
         self.version = SAVE_VERSION
+        self.grid_size = GRID
+        self.unlocked_rect = list(START_RECT)   # [r0, r1, c0, c1] 当前云海散开的土地
+        self.expansion_step = 0                 # 已解锁块数
+        self.last_unlock = None
         self.total_hours = START_HOUR
         self.saved_real_ts = float(self.now_func())
         self._next_uid = 1
@@ -425,8 +741,8 @@ class VillageSim:
         if mode not in GAME_MODES:
             mode = "scratch"
         self.start_mode = mode
-        # 初始：王二、李婶和村里第一间茅屋
-        hut = self._make_building("hut", 10, 10)
+        # 初始：王二、李婶和村里第一间茅屋（地图中心）
+        hut = self._make_building("hut", HOME_C, HOME_C)
         self.next_raid_year = RAID_FIRST_YEAR
         self.injured_militia = []
         for nm in ("王二", "李婶"):
@@ -449,20 +765,25 @@ class VillageSim:
     def _apply_ruins_start(self):
         """旧村残骸开局：旧石墙 / 旧城门 / 断壁 / 旧井，以及少量旧屋基装饰。"""
         self.resources = {"wood": 46.0, "stone": 26.0, "grain": 46.0, "coin": 12.0}
+        off = HOME_C - 10
         for r, c, kind, frac in RUIN_WALLS:
+            r, c = r + off, c + off
             if self.building_at(r, c) is not None:
                 continue
             b = self._make_building(kind, r, c)
             b["hp"] = float(b["max_hp"]) * float(frac)
             b["from_ruin"] = True
         # 一口还冒着水的旧井
-        if self.building_at(9, 9) is None:
-            old_well = self._make_building("well", 9, 9)
+        if self.building_at(HOME_C - 1, HOME_C - 1) is None:
+            old_well = self._make_building("well", HOME_C - 1, HOME_C - 1)
             old_well["from_ruin"] = True
         self._inside_cache = None
 
     def _load_state(self, data):
         self._init_defaults()
+        old_ver = int(data.get("version", 1) or 1)
+        old_grid = int(data.get("grid_size", OLD_GRID) or OLD_GRID)
+        old_map = (old_ver < 2) or (old_grid != GRID) or ("unlocked_rect" not in data)
         transient = {"version", "loaded_from_save"}
         for k, v in data.items():
             if k in transient:
@@ -475,13 +796,61 @@ class VillageSim:
             self.paths.setdefault(p, {"streak": 0, "level": 0})
         self.goal_buffs = dict({"growth": False, "winter": False, "wall": False},
                                **(self.goal_buffs or {}))
-        # v4.3 之前存的旧村残骸没有 from_ruin 标记：按原残骸坐标补上，避免拆旧墙白拿石料
+        # v4.4 大世界迁移：把老 20×20 存档整体平移到 45×45 地图中心，
+        # 老地图 20×20 全部保留为已解锁土地（12..31），村子、墙、山匪都不丢。
+        if old_map and old_grid == OLD_GRID:
+            sh = HOME_C - (OLD_GRID // 2)   # 22 - 10 = 12
+            new_buildings = {}
+            for b in self.buildings.values():
+                b["r"] = int(b["r"]) + sh
+                b["c"] = int(b["c"]) + sh
+                new_buildings[cell_key(b["r"], b["c"])] = b
+            self.buildings = new_buildings
+            for item in self.wall_queue:
+                item["r"] = int(item["r"]) + sh
+                item["c"] = int(item["c"]) + sh
+                item["key"] = cell_key(item["r"], item["c"])
+            rp = getattr(self, "raid", None)
+            if isinstance(rp, dict):
+                if isinstance(rp.get("spawn"), (list, tuple)):
+                    rp["spawn"] = [int(rp["spawn"][0]) + sh, int(rp["spawn"][1]) + sh]
+                if isinstance(rp.get("path"), list):
+                    rp["path"] = [[int(p[0]) + sh, int(p[1]) + sh] for p in rp["path"]]
+                if rp.get("target_key"):
+                    tr, tc = key_cell(rp["target_key"])
+                    rp["target_key"] = cell_key(tr + sh, tc + sh)
+            self.unlocked_rect = [sh, sh + OLD_GRID - 1, sh, sh + OLD_GRID - 1]
+            self.expansion_step = 0
+            self.grid_size = GRID
+            self._log("村外云雾翻涌，老村子搬进了更大的天地（旧地图 20×20 完整保留）。", tag="村务")
+        else:
+            # 新存档：校正解锁矩形，至少包住所有已建建筑
+            ur = getattr(self, "unlocked_rect", None)
+            try:
+                r0, r1, c0, c1 = [int(v) for v in ur]
+            except Exception:
+                r0, r1, c0, c1 = list(START_RECT)
+            r0 = max(0, min(r0, GRID - 1)); r1 = max(0, min(r1, GRID - 1))
+            c0 = max(0, min(c0, GRID - 1)); c1 = max(0, min(c1, GRID - 1))
+            if r0 > r1: r0, r1 = r1, r0
+            if c0 > c1: c0, c1 = c1, c0
+            for b in self.buildings.values():
+                r0 = min(r0, int(b["r"])); r1 = max(r1, int(b["r"]))
+                c0 = min(c0, int(b["c"])); c1 = max(c1, int(b["c"]))
+            for item in self.wall_queue:
+                r0 = min(r0, int(item["r"])); r1 = max(r1, int(item["r"]))
+                c0 = min(c0, int(item["c"])); c1 = max(c1, int(item["c"]))
+            self.unlocked_rect = [r0, r1, c0, c1]
+            self.expansion_step = int(getattr(self, "expansion_step", 0) or 0)
+            self.grid_size = GRID
+        # v4.3 之前存的旧村残骸没有 from_ruin 标记：按残骸坐标补上，避免拆旧墙白拿石料
         if getattr(self, "start_mode", "scratch") == "ruins":
+            off = HOME_C - 10
             for rr, cc, kd, _frac in RUIN_WALLS:
-                rb = self.building_at(rr, cc)
+                rb = self.building_at(rr + off, cc + off)
                 if rb is not None and rb.get("kind") == kd and "from_ruin" not in rb:
                     rb["from_ruin"] = True
-            ob = self.building_at(9, 9)
+            ob = self.building_at(HOME_C - 1, HOME_C - 1)
             if ob is not None and ob.get("kind") == "well" and "from_ruin" not in ob:
                 ob["from_ruin"] = True
         self._inside_cache = None
@@ -648,6 +1017,89 @@ class VillageSim:
         after = max(0.0, after)
         self.resources[key] = after
         return after - before
+
+    # ------------------------- 云海与外扩土地 -------------------------
+    def is_unlocked(self, r, c):
+        r0, r1, c0, c1 = self.unlocked_rect
+        return r0 <= r <= r1 and c0 <= c <= c1
+
+    def _next_expansion_plan(self):
+        """算出下一块要解锁的土地；方向按 东→北→西→南 轮转，已到云海边缘就跳过。"""
+        if getattr(self, "expansion_step", 0) >= len(EXPANSION_POP_THRESHOLDS):
+            return None
+        r0, r1, c0, c1 = self.unlocked_rect
+        lo, hi = EXPANSION_CLOUD_MARGIN, GRID - 1 - EXPANSION_CLOUD_MARGIN
+        side = None
+        nr0, nr1, nc0, nc1 = r0, r1, c0, c1
+        for off in range(4):
+            cand = EXPANSION_SIDES[(self.expansion_step + off) % 4]
+            a0, a1, b0, b1 = r0, r1, c0, c1
+            if cand == "E" and b1 < hi:
+                b1 = min(hi, b1 + EXPANSION_BAND)
+            elif cand == "W" and b0 > lo:
+                b0 = max(lo, b0 - EXPANSION_BAND)
+            elif cand == "N" and a0 > lo:
+                a0 = max(lo, a0 - EXPANSION_BAND)
+            elif cand == "S" and a1 < hi:
+                a1 = min(hi, a1 + EXPANSION_BAND)
+            else:
+                continue
+            side, nr0, nr1, nc0, nc1 = cand, a0, a1, b0, b1
+            break
+        if side is None:
+            return None
+        step = int(getattr(self, "expansion_step", 0))
+        threshold = EXPANSION_POP_THRESHOLDS[min(step, len(EXPANSION_POP_THRESHOLDS) - 1)]
+        new_cells = (nr1 - nr0 + 1) * (nc1 - nc0 + 1) - (r1 - r0 + 1) * (c1 - c0 + 1)
+        # 新地块中心：用于解锁后镜头看向新开的土地
+        fr, fc = (nr0 + nr1) / 2.0, (nc0 + nc1) / 2.0
+        if side == "E":
+            fr, fc = (r0 + r1) / 2.0, (c1 + nc1) / 2.0
+        elif side == "W":
+            fr, fc = (r0 + r1) / 2.0, (c0 + nc0) / 2.0
+        elif side == "N":
+            fr, fc = (r0 + nr0) / 2.0, (c0 + c1) / 2.0
+        elif side == "S":
+            fr, fc = (r1 + nr1) / 2.0, (c0 + c1) / 2.0
+        return {
+            "step": step, "threshold": int(threshold), "side": side,
+            "dir": EXPANSION_SIDE_NAMES[side], "rect": [nr0, nr1, nc0, nc1],
+            "added": int(new_cells), "focus": (fr, fc),
+            "size": (nr1 - nr0 + 1, nc1 - nc0 + 1),
+        }
+
+    def next_expansion_info(self):
+        plan = self._next_expansion_plan()
+        if plan is None:
+            return None
+        r0, r1, c0, c1 = self.unlocked_rect
+        return {
+            "step": plan["step"] + 1, "threshold": plan["threshold"],
+            "side": plan["side"], "dir": plan["dir"], "added": plan["added"],
+            "size": plan["size"],
+        }
+
+    def _check_expansions(self):
+        """人口达到阈值就解锁下一块土地；可能一次跨过多个阈值（读旧档时）。"""
+        unlocked = []
+        while not self.game_over:
+            plan = self._next_expansion_plan()
+            if plan is None:
+                break
+            if len(self.population) < plan["threshold"]:
+                break
+            self.unlocked_rect = list(plan["rect"])
+            self.expansion_step = int(self.expansion_step) + 1
+            self._inside_cache = None
+            info = dict(plan)
+            info["step"] = self.expansion_step
+            info["size"] = (plan["rect"][1] - plan["rect"][0] + 1,
+                            plan["rect"][3] - plan["rect"][2] + 1)
+            self.last_unlock = info
+            self._log(f"村外{info['dir']}的云雾散开，解锁了一块新土地（+{info['added']} 格，已探明 {info['size'][0]}×{info['size'][1]}）。",
+                      tag="里")
+            unlocked.append(info)
+        return unlocked
 
     # ------------------------- 建筑 / 地图 -------------------------
     def _make_building(self, kind, r, c):
@@ -965,9 +1417,9 @@ class VillageSim:
         if pv["kind"] == "school_yard" and self.count_kind("school_yard") == 1:
             lines.append("这是最后一座校场，拆掉后民兵会解散。")
         self._push_dialog(
-            "confirm_demolish", f"⛏ 拆除{pv['name']}？", lines, tone="parchment",
+            "confirm_demolish", f"拆除{pv['name']}？", lines, tone="parchment",
             options=[
-                {"id": "confirm", "label": "⛏ 拆掉", "desc": "确认拆除这块地上的建筑。"},
+                {"id": "confirm", "label": "拆掉", "desc": "确认拆除这块地上的建筑。"},
                 {"id": "cancel", "label": "留着", "desc": "先不拆，回去想想。"},
             ],
             meta={"r": int(r), "c": int(c)},
@@ -985,6 +1437,8 @@ class VillageSim:
             return False, "城墙需要排队建造。"
         if not in_grid(r, c):
             return False, "这里出了地图边界。"
+        if not self.is_unlocked(r, c):
+            return False, "云雾还没散开，这块地还没解锁。"
         if self.building_at(r, c) is not None:
             return False, "这格已经盖了房子。"
         if self.queued_at(r, c) is not None:
@@ -994,7 +1448,7 @@ class VillageSim:
         self._pay(info["cost"])
         self._make_building(kind, r, c)
         self._on_building_completed(kind, r, c)
-        return True, f"{info['icon']} {info['name']}建好了。"
+        return True, f"{info['name']}建好了。"
 
     def queue_wall(self, r, c, kind):
         info = BUILDINGS.get(kind)
@@ -1002,6 +1456,8 @@ class VillageSim:
             return False, "这不是城墙建筑。"
         if not in_grid(r, c):
             return False, "这里出了地图边界。"
+        if not self.is_unlocked(r, c):
+            return False, "云雾还没散开，这块地还没解锁。"
         if self.building_at(r, c) is not None:
             return False, "这格已经有建筑了。"
         if self.queued_at(r, c) is not None:
@@ -1076,11 +1532,11 @@ class VillageSim:
         self.milestone_ids.append(mid)
         self._log(f"【{tag}】{title}——{body}", tag=tag)
         if mid == "longevity":
-            self._push_dialog("longevity", "✦ 长乐未央", [text], tone="parchment",
+            self._push_dialog("longevity", "长乐未央", [text], tone="parchment",
                               options=[{"id": "ok", "label": "继续走下去"}],
                               meta={"years": self.year})
         else:
-            self._push_dialog("milestone", f"📜 {title}", [text], tone="parchment",
+            self._push_dialog("milestone", f"{title}", [text], tone="parchment",
                               options=[{"id": "ok", "label": "收进史册"}],
                               meta={"id": mid})
         return True
@@ -1224,10 +1680,10 @@ class VillageSim:
     def mood_tier(self):
         s = self.satisfaction_score()
         if s >= MOOD_TIER_HAPPY:
-            return "happy", "😊", "欢喜"
+            return "happy", "happy", "欢喜"
         if s >= MOOD_TIER_OK:
-            return "ok", "🙂", "尚可"
-        return "bad", "😟", "不满"
+            return "ok", "ok", "尚可"
+        return "bad", "bad", "不满"
 
     def healthy_militia(self):
         total = self.count_kind("school_yard") * HEALTHY_CAP_PER_YARD
@@ -1330,6 +1786,8 @@ class VillageSim:
                 self._after_day_boundary()
             if self.pending_dialogs:
                 break
+        if not self.game_over:
+            self._check_expansions()
 
     def _tick_wall_queue(self, dt):
         remaining = dt
@@ -1567,8 +2025,8 @@ class VillageSim:
         self._push_dialog(
             "ending", title, [text], tone="ending",
             options=[
-                {"id": "restart", "label": "🔄 重开", "desc": "新开一局，从第一年开始"},
-                {"id": "archive", "label": "📜 翻看史册", "desc": "这一局的编年史和里程碑都在里面"},
+                {"id": "restart", "label": "重开", "desc": "新开一局，从第一年开始"},
+                {"id": "archive", "label": "翻看史册", "desc": "这一局的编年史和里程碑都在里面"},
             ],
             meta={"path": path, "tag": "终"}, persistent=True,
         )
@@ -1602,7 +2060,7 @@ class VillageSim:
                 lines.insert(1, "望楼上的后生说，他远远看见山道上有烟尘，比往年早了一年看见。")
             else:
                 lines.append("（建望楼可以提前两年预警，还能让山匪绕路。）")
-            self._push_dialog("info", "📣 山匪预警", lines, tone="parchment",
+            self._push_dialog("info", "山匪预警", lines, tone="parchment",
                               options=[{"id": "ok", "label": "知道了"}])
             self._log(f"【预警】山匪可能在{self.nation}{cn_year(self.next_raid_year)}年秋天来袭。", tag="匪讯")
 
@@ -1644,7 +2102,7 @@ class VillageSim:
                 "detour": "山匪在打听望楼的位置，怕是要绕路——下次会从离望楼最远的山边来。",
             }[new]
             lines = [f"斥候远远看见：{desc}", "他们每次只会学一种新适应，最多同时生效 3 种。"]
-            self._push_dialog("info", "🔭 斥候回报", lines, tone="ink",
+            self._push_dialog("info", "斥候回报", lines, tone="ink",
                               options=[{"id": "ok", "label": "记下了"}])
             self._log(f"【匪讯】山匪学会了新适应：{ADAPT_NAMES[new]}。{desc}", tag="匪讯")
 
@@ -1655,13 +2113,15 @@ class VillageSim:
             avg_r = sum(r for r, _ in towers) / len(towers)
             avg_c = sum(c for _, c in towers) / len(towers)
             far = max(towers, key=lambda p: abs(p[0] - avg_r) + abs(p[1] - avg_c))
-        # 四个方向的边缘中点 + 随机偏移 ±4
+        # 四个方向的外围 + 随机偏移 ±4：离村中心 10 格，延续老 20×20 地图边缘到村子的脚程；
+        # 小村子时这圈还在云海里，山匪像从云边摸出来；村子长大后就是从城外远处压来。
+        ring = OLD_GRID // 2
         off = self.rng.randint(-4, 4)
         candidates = [
-            (0, max(1, min(GRID - 2, 10 + off))),
-            (GRID - 1, max(1, min(GRID - 2, 10 - off))),
-            (max(1, min(GRID - 2, 10 - off)), 0),
-            (max(1, min(GRID - 2, 10 + off)), GRID - 1),
+            (HOME_C - ring, max(1, min(GRID - 2, HOME_C + off))),
+            (HOME_C + ring, max(1, min(GRID - 2, HOME_C - off))),
+            (max(1, min(GRID - 2, HOME_C - off)), HOME_C - ring),
+            (max(1, min(GRID - 2, HOME_C + off)), HOME_C + ring),
         ]
         if far is None:
             spawn = self.rng.choice(candidates)
@@ -1670,7 +2130,7 @@ class VillageSim:
             best_d = max(abs(p[0] - far[0]) + abs(p[1] - far[1]) for p in candidates)
             spawn = self.rng.choice([p for p in candidates
                                      if abs(p[0] - far[0]) + abs(p[1] - far[1]) == best_d])
-        center = (10, 10)
+        center = (HOME_C, HOME_C)
         target_key = None
         path = None
         for cand in self._raiding_targets():
@@ -1691,7 +2151,7 @@ class VillageSim:
         walls = []
         for key, b in self.buildings.items():
             if b["kind"] in BARRICADE_KINDS and b["hp"] > 1e-6:
-                d = abs(b["r"] - 10) + abs(b["c"] - 10)
+                d = abs(b["r"] - HOME_C) + abs(b["c"] - HOME_C)
                 if b["kind"] == "gate":
                     gates.append((d, key))
                 else:
@@ -1896,9 +2356,7 @@ class VillageSim:
         red = self.red_active
         militia = self.healthy_militia()
         tools = self.raid_tools_active()
-        tool_txt = "、".join(f"{i}{ADAPT_NAMES[a]}" for i, a in zip(tools, [x for x in ("fire", "ram", "detour")
-                                                                             if (x == "fire" and r.get("target_kind") == "wood_wall") or
-                                                                             (x == "ram" and r.get("target_kind") in ("stone_wall", "gate")) or x == "detour"])) or "无特殊工具"
+        tool_txt = "、".join(ADAPT_NAMES.get(a, a) for a in tools) or "无特殊工具"
         if r.get("has_wall_target") and r.get("target_key"):
             label = self._target_label()
             b = self.buildings.get(r["target_key"])
@@ -1915,16 +2373,16 @@ class VillageSim:
             "不送不守：山匪会拆墙；墙被拆开就会进村抢粮抢钱。",
         ]
         options = [
-            {"id": "appease", "label": f"🌾 送粮求和（{demand} 粮）",
+            {"id": "appease", "label": f"送粮求和（{demand} 粮）",
              "desc": "山匪立刻离开，不拆墙。" + ("（贪心不涨）" if red else "（贪心 +25%）"),
              "disabled": not self.can_afford({"grain": demand})},
-            {"id": "fight", "label": f"⚔ 迎战（民兵 {militia} 人）" if militia else "⚔ 迎战（没有民兵）",
+            {"id": "fight", "label": f"迎战（民兵 {militia} 人）" if militia else "迎战（没有民兵）",
              "desc": "自动结算：民兵抵消同数山匪；若没全灭，剩下的继续拆墙。民兵受伤一年后恢复。",
              "disabled": militia <= 0},
-            {"id": "endure", "label": "🛡 不送，硬扛",
+            {"id": "endure", "label": "不送，硬扛",
              "desc": "山匪开始拆墙；拆开后进村抢 40% 存粮和 15% 铜钱（至少留 10 粮）。", "disabled": False},
         ]
-        self._push_dialog("raid_decision", "⚔ 山匪已到墙边！", lines, tone="red" if red else "parchment",
+        self._push_dialog("raid_decision", "山匪已到墙边！", lines, tone="red" if red else "parchment",
                           options=options, meta={})
 
     def _resolve_raid_decision(self, dlg, choice):
@@ -2050,19 +2508,19 @@ class VillageSim:
         losses = {}
         outer_losses = {}
         if outcome == "breach":
-            lines.append(f"💥 {target_name}被拆开了！山匪涌进村里。")
+            lines.append(f"{target_name}被拆开了！山匪涌进村里。")
             outer_losses = self._apply_outer_losses()
             losses = self._apply_inside_loot()
         elif outcome == "no_wall_loot":
             lines.append("山匪没有遇到像样的墙，直接进了村。")
             losses = self._apply_inside_loot()
         elif outcome == "held_outer_loot":
-            lines.append(f"🧱 {target_name}撑住了，山匪没拆开，抢了城外就退走了。")
+            lines.append(f"{target_name}撑住了，山匪没拆开，抢了城外就退走了。")
             outer_losses = self._apply_outer_losses()
         elif outcome == "repelled":
-            lines.append("⚔ 山匪被打退了，村里没有损失。")
+            lines.append("山匪被打退了，村里没有损失。")
         elif outcome == "appeased":
-            lines.append("🌾 山匪收了粮，转身回山了。")
+            lines.append("山匪收了粮，转身回山了。")
         if battle_note:
             lines.append(battle_note)
         # 战损描述
@@ -2101,21 +2559,21 @@ class VillageSim:
             can = self.can_afford(rcost)
             lines.append(f"修墙：一键修满所有受损城墙，需 {cost_text(rcost)}。")
             options = [
-                {"id": "repair", "label": f"🧱 一键修墙（{cost_text(rcost)}）",
+                {"id": "repair", "label": f"一键修墙（{cost_text(rcost)}）",
                  "desc": "把受损的墙一次性修满。", "disabled": not can},
                 {"id": "later", "label": "稍后再说", "desc": "墙上还带着伤，下次来袭前可以再修。", "disabled": False},
             ]
         else:
             options = [{"id": "ok", "label": "知道了", "desc": ""}]
         title_map = {
-            "breach": "💥 墙被拆开了",
-            "no_wall_loot": "🪙 山匪进村抢了一回",
-            "held_outer_loot": "🧱 城墙守住了",
-            "repelled": "⚔ 山匪退却",
-            "appeased": "🌾 山匪收了粮",
+            "breach": "墙被拆开了",
+            "no_wall_loot": "山匪进村抢了一回",
+            "held_outer_loot": "城墙守住了",
+            "repelled": "山匪退却",
+            "appeased": "山匪收了粮",
         }
         # 先弹战报，再弹黄纸/橙纸/灭国卡（顺序对玩家更顺）
-        self._push_dialog("raid_summary", title_map.get(outcome, "⚔ 山匪退去"), lines,
+        self._push_dialog("raid_summary", title_map.get(outcome, "山匪退去"), lines,
                           tone="red" if outcome in ("breach", "no_wall_loot") else "parchment",
                           options=options, meta={"outcome": outcome})
         # 记录战损后立即写入编年史
@@ -2159,7 +2617,7 @@ class VillageSim:
             ok, msg = self.repair_all()
             self._log(msg, tag="村务")
             if not ok:
-                self._push_dialog("info", "🧱 修墙", [msg], tone="parchment",
+                self._push_dialog("info", "修墙", [msg], tone="parchment",
                                   options=[{"id": "ok", "label": "知道了"}])
 
     def _resolve_warning(self, dlg, choice):
@@ -2176,7 +2634,7 @@ class VillageSim:
             return
         ok, msg = self.demolish_building(meta.get("r"), meta.get("c"))
         if not ok:
-            self._push_dialog("info", "⛏ 拆不了", [msg], tone="parchment",
+            self._push_dialog("info", "拆不了", [msg], tone="parchment",
                               options=[{"id": "ok", "label": "知道了"}])
 
     def _resolve_milestone(self, dlg, choice):
@@ -2199,19 +2657,19 @@ class VillageSim:
         d_pop = cur["pop"] - ref["pop"]
         d_house = cur["houses"] - ref["houses"]
         lines = [
-            f"⏳ {y - 5}年 → {y}年：人口{'+' if d_pop >= 0 else ''}{d_pop} 口，居所{'+' if d_house >= 0 else ''}{d_house} 座。",
+            f"{y - 5}年 → {y}年：人口{'+' if d_pop >= 0 else ''}{d_pop} 口，居所{'+' if d_house >= 0 else ''}{d_house} 座。",
             f"眼下国中 {cur['pop']} 口人，居所 {cur['houses']} 座，城墙 {cur['walls']} 格；存粮 {cur['grain']} 石，铜钱 {cur['coin']} 贯。",
             f"民心：{cur['mood']}。",
             "可选一个五年目标（不选也行，跳过即可）：",
         ]
         options = [
-            {"id": "广厦", "label": "🏠 广厦", "desc": "五年内居所数量翻倍。达成：之后人口增长概率 +25%。"},
-            {"id": "积谷", "label": "🌾 积谷", "desc": "五年内存粮达到现在的两倍。达成：冬寒不再消耗双倍口粮。"},
-            {"id": "筑城", "label": "🧱 筑城", "desc": "五年内让城墙首尾合围。达成：山匪拆墙速度减半。"},
+            {"id": "广厦", "label": "广厦", "desc": "五年内居所数量翻倍。达成：之后人口增长概率 +25%。"},
+            {"id": "积谷", "label": "积谷", "desc": "五年内存粮达到现在的两倍。达成：冬寒不再消耗双倍口粮。"},
+            {"id": "筑城", "label": "筑城", "desc": "五年内让城墙首尾合围。达成：山匪拆墙速度减半。"},
             {"id": "skip", "label": "暂不设目标", "desc": "这五年先自由经营。", "disabled": False},
         ]
         self.meeting_ref = {"year": y, "pop": cur["pop"], "houses": cur["houses"]}
-        self._push_dialog("annual_small", f"🏛 {y}年 · 五年小会", lines, tone="ink",
+        self._push_dialog("annual_small", f"{y}年 · 五年小会", lines, tone="ink",
                           options=options, meta={"year": y, "stats": cur})
 
     def _resolve_annual_small(self, dlg, choice):
@@ -2240,14 +2698,14 @@ class VillageSim:
             "先定国号，再行大典（都可跳过）：",
         ]
         options = [
-            {"id": "祭天", "label": "🕯 祭天", "desc": "告慰天地，祈福一年：满意度 +3（持续一年）。"},
-            {"id": "大赦", "label": "🕊 大赦", "desc": "释放劳役、抚恤伤者：所有受伤民兵立刻康复；山匪好感提升，下次索粮少 15%。"},
-            {"id": "赐宴", "label": "🍚 赐宴", "desc": "办一场全村宴（耗粮 30）：来年人口增长概率提高，直到下一年。"},
+            {"id": "祭天", "label": "祭天", "desc": "告慰天地，祈福一年：满意度 +3（持续一年）。"},
+            {"id": "大赦", "label": "大赦", "desc": "释放劳役、抚恤伤者：所有受伤民兵立刻康复；山匪好感提升，下次索粮少 15%。"},
+            {"id": "赐宴", "label": "赐宴", "desc": "办一场全村宴（耗粮 30）：来年人口增长概率提高，直到下一年。"},
             {"id": "skip", "label": "跳过", "desc": "不办大典，国号暂不更改。", "disabled": False},
         ]
         if cur["grain"] < 30:
             options[2]["disabled"] = True
-        self._push_dialog("annual_big", f"🏛 {y}年 · 十年大会", lines, tone="ink",
+        self._push_dialog("annual_big", f"{y}年 · 十年大会", lines, tone="ink",
                           options=options, meta={"year": y, "chronicle": recent, "nation": self.nation})
         if y == 10:
             self._unlock_milestone("meeting_10")
@@ -2327,7 +2785,7 @@ class VillageSim:
         self._open_random_event(ev, red=False)
 
     def _open_random_event(self, ev, red=False):
-        title = RANDOM_EVENT_TITLES.get(ev, "🌦 村中见闻")
+        title = RANDOM_EVENT_TITLES.get(ev, "村中见闻")
         options = [{"id": "ok", "label": "知道了"}]
         lines = []
         if ev == "harvest":
@@ -2348,10 +2806,10 @@ class VillageSim:
                     "【红纸年 · 紧急招人】收留不扣满意度；每 2 人里只算 1 人口粮（口粮消耗减半）；按空床收留，不硬塞。",
                 ]
                 options = [
-                    {"id": "take", "label": f"🚶 收留（按空床收 {min(10, free)} 人）",
+                    {"id": "take", "label": f"收留（按空床收 {min(10, free)} 人）",
                      "desc": "红纸年：不扣满意度，口粮只算一半；只收到有空床为止。",
                      "disabled": free <= 0},
-                    {"id": "gift", "label": "🌾 送粮打发（50 粮）", "desc": "山匪好感 +1，下次索粮少 15%。",
+                    {"id": "gift", "label": "送粮打发（50 粮）", "desc": "山匪好感 +1，下次索粮少 15%。",
                      "disabled": self.resources.get("grain", 0.0) < 50},
                     {"id": "refuse", "label": "关门不纳", "desc": "不扣人，也不添麻烦。", "disabled": False},
                 ]
@@ -2361,9 +2819,9 @@ class VillageSim:
                     "收留：按空床收留，最多 10 人；满意度 -1（持续一年）。送粮打发：耗粮 50，山匪好感 +1。",
                 ]
                 options = [
-                    {"id": "take", "label": f"🚶 收留（最多收 {min(10, free)} 人）",
+                    {"id": "take", "label": f"收留（最多收 {min(10, free)} 人）",
                      "desc": "按空床收留；满意度 -1（持续一年）。", "disabled": free <= 0},
-                    {"id": "gift", "label": "🌾 送粮打发（50 粮）", "desc": "山匪好感 +1，下次索粮少 15%。",
+                    {"id": "gift", "label": "送粮打发（50 粮）", "desc": "山匪好感 +1，下次索粮少 15%。",
                      "disabled": self.resources.get("grain", 0.0) < 50},
                     {"id": "refuse", "label": "拒之门外", "desc": "他们骂骂咧咧走了，村里人心里不大舒服（满意度 +1）。",
                      "disabled": False},
@@ -2385,7 +2843,7 @@ class VillageSim:
         elif ev == "child":
             lines = ["天黑了，有个孩子还没回家。村里人举着火把找到很晚。", "好在孩子只是贪玩，最后平安回来了。"]
             options = [
-                {"id": "guard", "label": "🕯 加强看管", "desc": "以后不让小孩单独乱跑。满意度 -1（一年），之后不再触发孩童事件。", "disabled": False},
+                {"id": "guard", "label": "加强看管", "desc": "以后不让小孩单独乱跑。满意度 -1（一年），之后不再触发孩童事件。", "disabled": False},
                 {"id": "ignore", "label": "算了，孩子没事就好", "desc": "不多追究。", "disabled": False},
             ]
         elif ev == "scout":
@@ -2395,8 +2853,8 @@ class VillageSim:
                 f"他走后，村里人才想起来：可能是山匪探子。（下次山匪：{self.nation}{cn_year(ny) if ny else '—'}年）",
             ]
             options = [
-                {"id": "drive", "label": "👊 把人赶走", "desc": "山匪会恼，下次来袭提前一年。", "disabled": False},
-                {"id": "gift", "label": "🌾 塞点粮打发（30 粮）", "desc": "探子回去说好话，下次来袭推迟一年。",
+                {"id": "drive", "label": "把人赶走", "desc": "山匪会恼，下次来袭提前一年。", "disabled": False},
+                {"id": "gift", "label": "塞点粮打发（30 粮）", "desc": "探子回去说好话，下次来袭推迟一年。",
                  "disabled": self.resources.get("grain", 0.0) < 30.0},
                 {"id": "ignore", "label": "装作没看见", "desc": "什么也不做。", "disabled": False},
             ]
@@ -2592,6 +3050,9 @@ ISO_OY = 17.0
 ISO_HW = 19.0
 ISO_HH = 14.5
 ISO_SLAB = 14.0
+# v4.4 大世界：视口中心固定为沙盘中心，相机平移量 cam_x / cam_y 叠加在投影上
+VIEW_CX = MAP_W / 2.0
+VIEW_CY = MAP_H / 2.0 + 3.0
 
 CATEGORY_FILL = {
     "居所": "#e7c69f",
@@ -2632,11 +3093,11 @@ ISO_STYLE = {
 # 开局模式：从零开始 / 旧村残骸
 GAME_MODES = {
     "scratch": {
-        "name": "从零开始", "icon": "🌱", "short": "从零开始",
+        "name": "从零开始", "icon": "sprout", "short": "从零开始",
         "desc": "一片空地，王二和李婶搭起第一间茅屋，从第一块木料开始。",
     },
     "ruins": {
-        "name": "旧村残骸", "icon": "🏚", "short": "旧村残骸",
+        "name": "旧村残骸", "icon": "ruin", "short": "旧村残骸",
         "desc": "不知哪一年留下的旧村：断墙半圯、旧井还在。收拾收拾，还能住人。",
     },
 }
@@ -2670,7 +3131,7 @@ class XiaoguoGame:
             self.win = main_app.register_window(top)
         else:
             self.win = top
-        self.win.title(f"🏘 {APP_TITLE}")
+        self.win.title(f"{APP_TITLE} — MiniOS Lite")
         self.win.configure(bg=PALETTE["bg"])
         fit_window(self.win, WINDOW_W, WINDOW_H, min_w=1080, min_h=680)
         self.win.resizable(False, False)
@@ -2703,6 +3164,15 @@ class XiaoguoGame:
         self._layer_tag = "dyn"
         self._drawn_decor_sig = None
         self._drawn_struct_sig = None
+        self._icon_cache = {}
+        self._drawn_view_sig = None
+        self._shown_unlocked_rect = tuple(self.sim.unlocked_rect)
+        self.cam_x = 0.0
+        self.cam_y = 0.0
+        self._pan_candidate = None
+        self._panning = False
+        self._hud_rects = {}
+        self._drawn_fog_sig = None
 
         self.era_var = tk.StringVar()
         self.time_var = tk.StringVar()
@@ -2735,8 +3205,8 @@ class XiaoguoGame:
         head.pack_propagate(False)
         left = tk.Frame(head, bg=P["ink"])
         left.pack(side=tk.LEFT, padx=(10, 0))
-        tk.Label(left, text="🏘 小国寡民", font=(UI_FONT, 12, "bold"),
-                 bg=P["ink"], fg=P["cream"]).pack(side=tk.LEFT)
+        self._icon_label(left, "village", "小国寡民", font=(UI_FONT, 12, "bold"),
+                         bg=P["ink"], fg=P["cream"], size=22, gap=6).pack(side=tk.LEFT)
         tk.Label(left, textvariable=self.era_var, font=(HAND_FONT, 12, "bold"),
                  bg=P["ink"], fg="#e8ca86").pack(side=tk.LEFT, padx=(10, 0))
 
@@ -2745,7 +3215,7 @@ class XiaoguoGame:
         tk.Label(right, textvariable=self.time_var, font=(UI_FONT, 9, "bold"),
                  bg=P["ink"], fg=P["cream"]).pack(side=tk.LEFT, padx=(0, 8))
         self.speed_btns = {}
-        for sp, label in ((0, "⏸"), (1, "1×"), (2, "2×"), (4, "4×")):
+        for sp, label in ((0, "暂停"), (1, "1×"), (2, "2×"), (4, "4×")):
             btn = tk.Button(right, text=label, font=(UI_FONT, 9, "bold"),
                             command=lambda s=sp: self._set_speed(s),
                             relief=tk.FLAT, bd=0, padx=6, pady=2,
@@ -2778,8 +3248,8 @@ class XiaoguoGame:
             card.grid(row=0, column=i, sticky="nsew", padx=3, pady=2)
             top_row = tk.Frame(card, bg=P["panel2"])
             top_row.pack(fill=tk.X, padx=6, pady=(2, 0))
-            tk.Label(top_row, text=f"{RES_ICONS[k]} {RES_NAMES[k]}", font=(UI_FONT, 8, "bold"),
-                     bg=P["panel2"], fg=P["ink_soft"]).pack(side=tk.LEFT)
+            self._icon_label(top_row, RES_ICONS[k], RES_NAMES[k], font=(UI_FONT, 8, "bold"),
+                             bg=P["panel2"], fg=P["ink_soft"], size=15, gap=3).pack(side=tk.LEFT)
             rv = tk.StringVar(value="")
             self.res_rate_vars[k] = rv
             tk.Label(top_row, textvariable=rv, font=(UI_FONT, 7),
@@ -2796,8 +3266,12 @@ class XiaoguoGame:
         pop_card = tk.Frame(bar, bg=P["panel2"], highlightbackground=P["line_soft"],
                             highlightthickness=1)
         pop_card.grid(row=0, column=4, sticky="nsew", padx=3, pady=2)
-        tk.Label(pop_card, textvariable=self.pop_title_var, font=(UI_FONT, 8, "bold"),
-                 bg=P["panel2"], fg=P["ink_soft"], anchor="w").pack(fill=tk.X, padx=6, pady=(2, 0))
+        pop_head = tk.Frame(pop_card, bg=P["panel2"])
+        pop_head.pack(fill=tk.X, padx=6, pady=(2, 0))
+        self._icon_label(pop_head, "people", "", font=(UI_FONT, 8, "bold"),
+                         bg=P["panel2"], fg=P["ink_soft"], size=15).pack(side=tk.LEFT)
+        tk.Label(pop_head, textvariable=self.pop_title_var, font=(UI_FONT, 8, "bold"),
+                 bg=P["panel2"], fg=P["ink_soft"], anchor="w").pack(side=tk.LEFT, padx=(3, 0))
         pop_lbl = tk.Label(pop_card, textvariable=self.pop_val_var, font=(UI_FONT, 11, "bold"),
                            bg=P["panel2"], fg=P["ink"], anchor="w")
         pop_lbl.pack(fill=tk.X, padx=6, pady=(0, 2))
@@ -2805,14 +3279,20 @@ class XiaoguoGame:
         mood_card = tk.Frame(bar, bg=P["panel2"], highlightbackground=P["line_soft"],
                              highlightthickness=1)
         mood_card.grid(row=0, column=5, sticky="nsew", padx=3, pady=2)
-        tk.Label(mood_card, text="🙂 民心", font=(UI_FONT, 8, "bold"),
-                 bg=P["panel2"], fg=P["ink_soft"], anchor="w").pack(fill=tk.X, padx=6, pady=(2, 0))
-        self.mood_lbl = tk.Label(mood_card, textvariable=self.mood_val_var, font=(UI_FONT, 11, "bold"),
+        mood_head = tk.Frame(mood_card, bg=P["panel2"])
+        mood_head.pack(fill=tk.X, padx=6, pady=(2, 0))
+        self._icon_label(mood_head, "happy", "民心", font=(UI_FONT, 8, "bold"),
+                         bg=P["panel2"], fg=P["ink_soft"], size=15, gap=3).pack(side=tk.LEFT)
+        mood_val_row = tk.Frame(mood_card, bg=P["panel2"])
+        mood_val_row.pack(fill=tk.X, padx=6, pady=(0, 2))
+        self.mood_val_icon = tk.Label(mood_val_row, bg=P["panel2"], bd=0)
+        self.mood_val_icon.pack(side=tk.LEFT)
+        self.mood_lbl = tk.Label(mood_val_row, textvariable=self.mood_val_var, font=(UI_FONT, 11, "bold"),
                                  bg=P["panel2"], fg=P["ink"], anchor="w")
-        self.mood_lbl.pack(fill=tk.X, padx=6, pady=(0, 2))
+        self.mood_lbl.pack(side=tk.LEFT, padx=(3, 0))
         bar.grid_columnconfigure(4, weight=1, uniform="popmood")
         bar.grid_columnconfigure(5, weight=1, uniform="popmood")
-        for w in (pop_card, pop_lbl, mood_card, self.mood_lbl):
+        for w in (pop_card, pop_lbl, pop_head, mood_card, mood_head, mood_val_row, self.mood_val_icon, self.mood_lbl):
             w.bind("<Button-1>", lambda e: self._open_villagers())
             try:
                 w.configure(cursor="hand2")
@@ -2866,8 +3346,8 @@ class XiaoguoGame:
 
         log_head = tk.Frame(self.side, bg=P["bg"])
         log_head.pack(fill=tk.X, pady=(5, 1))
-        tk.Label(log_head, text="📜 村中纪事", font=(UI_FONT, 8, "bold"),
-                 bg=P["bg"], fg=P["ink_soft"]).pack(side=tk.LEFT)
+        self._icon_label(log_head, "scroll", "村中纪事", font=(UI_FONT, 8, "bold"),
+                         bg=P["bg"], fg=P["ink_soft"], size=15, gap=3).pack(side=tk.LEFT)
         self.raid_lbl_var = tk.StringVar(value="")
         tk.Label(log_head, textvariable=self.raid_lbl_var, font=(UI_FONT, 8, "bold"),
                  bg=P["bg"], fg=P["accent"]).pack(side=tk.RIGHT)
@@ -2880,9 +3360,48 @@ class XiaoguoGame:
         self._style_cat_tabs()
         self._style_build_buttons()
 
+    # ------------------------------ 彩色图标辅助 ------------------------------
+    def _icon_photo(self, name, size=18):
+        key = (str(name), int(size))
+        if key in self._icon_cache:
+            return self._icon_cache[key]
+        photo = None
+        try:
+            from PIL import ImageTk
+            img = make_icon_image(name, int(size))
+            if img is not None:
+                photo = ImageTk.PhotoImage(img)
+        except Exception:
+            photo = None
+        self._icon_cache[key] = photo
+        return photo
+
+    def _icon_label(self, parent, name, text, font=None, bg=None, fg=None,
+                    size=18, gap=4, **kw):
+        wrap = tk.Frame(parent, bg=bg or parent.cget("bg"))
+        photo = self._icon_photo(name, size)
+        if photo is not None:
+            tk.Label(wrap, image=photo, bg=bg, bd=0, highlightthickness=0).pack(side=tk.LEFT)
+        if text != "":
+            tk.Label(wrap, text=text, font=font, bg=bg, fg=fg, **kw).pack(
+                side=tk.LEFT, padx=(gap if photo is not None else 0, 0))
+        return wrap
+
+    def _icon_button(self, parent, text, command, icon=None, size=16, **kw):
+        photo = self._icon_photo(icon, size) if icon else None
+        if photo is not None:
+            return tk.Button(parent, text=" " + str(text), image=photo, compound=tk.LEFT,
+                             command=command, **kw)
+        return tk.Button(parent, text=str(text), command=command, **kw)
+
     # ------------------------------ 2.5D 等距投影工具 / 地图静态底图 ------------------------------
+    def _iso_default(self, r, c):
+        """未加相机平移的默认屏幕坐标（用于相机边界与回村）。"""
+        return (VIEW_CX + (c - r) * ISO_HW, VIEW_CY + (c + r - 2 * HOME_C) * ISO_HH)
+
     def _iso_center(self, r, c):
-        return (ISO_OX + (c - r) * ISO_HW, ISO_OY + (c + r) * ISO_HH)
+        return (VIEW_CX + (c - r) * ISO_HW - self.cam_x,
+                VIEW_CY + (c + r - 2 * HOME_C) * ISO_HH - self.cam_y)
 
     def _iso_diamond(self, r, c, scale=1.0, lift=0.0):
         cx, cy = self._iso_center(r, c)
@@ -2896,20 +3415,204 @@ class XiaoguoGame:
             out.extend((x, y))
         return out
 
+    # ------------------------------ 相机平移 ------------------------------
+    def _land_bbox_default(self):
+        """解锁土地在默认坐标里的外接矩形（含沙盘边、不含投影偏移）。"""
+        r0, r1, c0, c1 = self.sim.unlocked_rect
+        pts = [self._iso_default(r0, c0), self._iso_default(r0, c1),
+               self._iso_default(r1, c1), self._iso_default(r1, c0)]
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return (min(xs) - ISO_HW, max(xs) + ISO_HW,
+                min(ys) - ISO_HH, max(ys) + ISO_HH)
+
+    def _clamp_camera(self):
+        x0, x1, y0, y1 = self._land_bbox_default()
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+        tx = cx - self.cam_x     # 当前镜头中心对应的默认坐标
+        ty = cy - self.cam_y
+        # 镜头中心可以在解锁土地的外接框里自由移动，再向外多留 48px 看云海边缘
+        tx = max(x0 - 48.0, min(x1 + 48.0, tx))
+        ty = max(y0 - 48.0, min(y1 + 48.0, ty))
+        tx = max(90.0, min(MAP_W - 90.0, tx))
+        ty = max(80.0, min(MAP_H - 80.0, ty))
+        self.cam_x = cx - tx
+        self.cam_y = cy - ty
+
+    def _focus_cell(self, r, c, clamp=True):
+        px, py = self._iso_default(r, c)
+        self.cam_x = px - VIEW_CX
+        self.cam_y = py - VIEW_CY
+        if clamp:
+            self._clamp_camera()
+        self._drawn_view_sig = None
+
+    def _center_camera_home(self):
+        r0, r1, c0, c1 = self.sim.unlocked_rect
+        px, py = self._iso_default(HOME_C, HOME_C)
+        self.cam_x = px - VIEW_CX
+        self.cam_y = py - VIEW_CY
+        self._clamp_camera()
+        self._drawn_view_sig = None
+        self._flash("回到村子中心。", True, 1.6)
+
+    def _focus_new_land(self):
+        s = self.sim
+        lu = getattr(s, "last_unlock", None)
+        if lu:
+            fr, fc = lu["focus"]
+            self._focus_cell(fr, fc)
+            w, h = lu["size"]
+            self._flash(f"镜头看向{lu['dir']}边新解锁的土地（已探明 {w}×{h}）。", True, 2.4)
+            return
+        info = s.next_expansion_info()
+        if info:
+            # 还没解锁过：把镜头挪到云海边上，让玩家看见下一块地大概在哪个方向
+            r0, r1, c0, c1 = s.unlocked_rect
+            side = info["side"]
+            if side == "E":
+                fr, fc = (r0 + r1) / 2.0, c1 + 2.5
+            elif side == "W":
+                fr, fc = (r0 + r1) / 2.0, c0 - 2.5
+            elif side == "N":
+                fr, fc = r0 - 2.5, (c0 + c1) / 2.0
+            else:
+                fr, fc = r1 + 2.5, (c0 + c1) / 2.0
+            self._focus_cell(fr, fc)
+            self._flash(f"{info['dir']}边还是云海：人口到 {info['threshold']} 口，云雾会散开一块新土地（现在 {len(s.population)} 口）。",
+                        True, 3.4)
+        else:
+            self._flash("整片天地都已探明，再没有云海挡路了。", True, 2.4)
+
+    def _move_camera_keys(self, dx, dy):
+        self.cam_x += dx
+        self.cam_y += dy
+        self._clamp_camera()
+        self._drawn_view_sig = None
+        self._render_map()
+
+    # ------------------------------ 云海与沙盘底图 ------------------------------
+    def _draw_cloud_puff(self, cv, cx, cy, scale=1.0, far=False):
+        s = float(scale)
+        if far:
+            shadow, mid, light, hi, line = "#d2e0e0", "#e8efea", "#f2f3ea", "#f8f7ee", "#c6d6d8"
+        else:
+            shadow, mid, light, hi, line = "#c3d4d7", "#dfeae7", "#eef2e9", "#f9f8ef", "#adc4ca"
+        cv.create_oval(cx - 34 * s, cy - 5 * s, cx + 34 * s, cy + 17 * s,
+                       fill=shadow, outline=line, width=1, tags="fog")
+        cv.create_oval(cx - 31 * s, cy - 14 * s, cx + 12 * s, cy + 12 * s,
+                       fill=mid, outline="", tags="fog")
+        cv.create_oval(cx - 8 * s, cy - 23 * s, cx + 26 * s, cy + 8 * s,
+                       fill=light, outline="", tags="fog")
+        cv.create_oval(cx - 18 * s, cy - 19 * s, cx + 6 * s, cy - 1 * s,
+                       fill=hi, outline="", tags="fog")
+        if not far:
+            cv.create_arc(cx - 17 * s, cy - 17 * s, cx + 5 * s, cy - 2 * s,
+                          start=20, extent=115, style=tk.ARC, outline=line, width=1.2, tags="fog")
+
+    def _draw_fog_layer(self, view_sig):
+        cv = self.cv
+        s = self.sim
+        cv.delete("fog")
+        r0, r1, c0, c1 = s.unlocked_rect
+        # 1) 远处零星漂浮的薄云（世界坐标锚定，随镜头移动，不闪烁）
+        for i in range(28):
+            rr = (i * 13 + 4) % GRID
+            cc = (i * 29 + 7) % GRID
+            if s.is_unlocked(rr, cc):
+                continue
+            cx, cy = self._iso_center(rr, cc)
+            if cx < -70 or cx > MAP_W + 70 or cy < -60 or cy > MAP_H + 60:
+                continue
+            self._draw_cloud_puff(cv, cx, cy + 4, 0.62 + (i % 3) * 0.16, far=True)
+        # 2) 贴着解锁土地四边的厚云墙：没去过的地方都被云盖住
+        #    先铺一层更远、更淡的大云团做云海纵深，再铺贴边的清晰云团
+        outer = []
+        outer += [(r0 - 2, c) for c in range(c0 - 2, c1 + 3)]
+        outer += [(r1 + 2, c) for c in range(c0 - 2, c1 + 3)]
+        outer += [(r, c0 - 2) for r in range(r0 - 1, r1 + 2)]
+        outer += [(r, c1 + 2) for r in range(r0 - 1, r1 + 2)]
+        for i, (rr, cc) in enumerate(outer):
+            if rr < 0 or rr >= GRID or cc < 0 or cc >= GRID:
+                continue
+            cx, cy = self._iso_center(rr, cc)
+            if rr < r0:
+                cy -= 6
+            elif rr > r1:
+                cy += 6
+            if cc < c0:
+                cx -= 6
+            elif cc > c1:
+                cx += 6
+            if cx < -76 or cx > MAP_W + 76 or cy < -56 or cy > MAP_H + 56:
+                continue
+            sc = 1.08 + ((rr * 7 + cc * 11 + i) % 4) * 0.10
+            self._draw_cloud_puff(cv, cx, cy + 4, sc, far=True)
+        border = []
+        border += [(r0 - 1, c) for c in range(c0 - 1, c1 + 2)]
+        border += [(r1 + 1, c) for c in range(c0 - 1, c1 + 2)]
+        border += [(r, c0 - 1) for r in range(r0, r1 + 1)]
+        border += [(r, c1 + 1) for r in range(r0, r1 + 1)]
+        for i, (rr, cc) in enumerate(border):
+            if rr < 0 or rr >= GRID or cc < 0 or cc >= GRID:
+                continue
+            cx, cy = self._iso_center(rr, cc)
+            # 云团整体往云海方向偏一点，让土地边缘还看得清；每团略微错落，不排成机械直线
+            jitter = ((rr * 13 + cc * 29 + i * 7) % 5) - 2
+            if rr < r0:
+                cy -= 8 + jitter
+            elif rr > r1:
+                cy += 6 + jitter
+            if cc < c0:
+                cx -= 7 + jitter
+            elif cc > c1:
+                cx += 7 + jitter
+            if cx < -58 or cx > MAP_W + 58 or cy < -46 or cy > MAP_H + 46:
+                continue
+            sc = 0.86 + ((rr * 17 + cc * 31) % 6) * 0.065
+            self._draw_cloud_puff(cv, cx, cy, sc, far=False)
+        self._drawn_fog_sig = view_sig
+
+    def _draw_cloud_sea_bg(self, cv):
+        # 整片背景是柔和的云海：几条横向色带 + 轻柔的雾团，不再是一块死米色
+        bands = ((0.00, 0.14, "#d4e3e5"), (0.14, 0.28, "#d9e6e6"),
+                 (0.28, 0.44, "#dfeae7"), (0.44, 0.60, "#e4ede7"),
+                 (0.60, 0.76, "#e8efe6"), (0.76, 0.90, "#ecf1e5"),
+                 (0.90, 1.00, "#eef2e4"))
+        for a, b, col in bands:
+            cv.create_rectangle(0, MAP_H * a, MAP_W, MAP_H * b + 1,
+                                fill=col, outline="", tags="base")
+        for i in range(12):
+            gx = (i * 173 + 80) % (MAP_W + 140) - 70
+            gy = (i * 97 + 60) % (MAP_H + 60) - 30
+            rr = 58 + (i % 4) * 20
+            cv.create_oval(gx - rr, gy - rr * 0.32, gx + rr, gy + rr * 0.32,
+                           fill="#e9f0ec" if i % 2 else "#e6eee9", outline="", tags="base")
+
     def _draw_map_base(self):
         cv = self.cv
-        cv.delete("all")
-        cv.configure(bg="#e9dfc6")
-        G = GRID - 1
-        top = (ISO_OX, ISO_OY - ISO_HH)
-        right = (ISO_OX + (G + 1) * ISO_HW, ISO_OY + G * ISO_HH)
-        bottom = (ISO_OX, ISO_OY + (2 * G + 1) * ISO_HH)
-        left = (ISO_OX - (G + 1) * ISO_HW, ISO_OY + G * ISO_HH)
+        s = self.sim
+        cv.delete("base")
+        cv.configure(bg="#dfeae7")
+        self._draw_cloud_sea_bg(cv)
+        r0, r1, c0, c1 = s.unlocked_rect
+        # 解锁土地菱形的四个角（随相机平移）
+        ct = self._iso_center(r0, c0); cr = self._iso_center(r0, c1)
+        cb = self._iso_center(r1, c1); cl = self._iso_center(r1, c0)
+        top = (ct[0], ct[1] - ISO_HH)
+        right = (cr[0] + ISO_HW, cr[1])
+        bottom = (cb[0], cb[1] + ISO_HH)
+        left = (cl[0] - ISO_HW, cl[1])
         T = ISO_SLAB
-        # 1) 沙盘下的两层台面投影（实色，干净不脏）
-        ccx, ccy = ISO_OX, (top[1] + bottom[1]) / 2.0
-        for grow, dy, col in ((1.028, 24.0, "#dacdad"), (1.015, 15.0, "#cdbc98")):
-            pts = [(ccx + (p[0] - ccx) * grow, ccy + (p[1] - ccy) * grow + dy)
+        # 1) 沙盘下的两层云影 / 台面投影，让浮在云海上的土地有厚度
+        cx0 = (left[0] + right[0]) / 2.0
+        cy0 = (top[1] + bottom[1]) / 2.0
+        hw = max(1.0, (right[0] - left[0]) / 2.0)
+        hh = max(1.0, (bottom[1] - top[1]) / 2.0)
+        for pad, dy, col in ((26.0, 24.0, "#c3d4d6"), (17.0, 15.0, "#cbd9d7")):
+            sx, sy = (hw + pad) / hw, (hh + pad * 0.72) / hh
+            pts = [(cx0 + (p[0] - cx0) * sx, cy0 + (p[1] - cy0) * sy + dy)
                    for p in (top, right, bottom, left)]
             cv.create_polygon(self._iso_poly(pts), fill=col, outline="", tags="base")
         # 2) 地形底座：草皮唇边 + 土层侧壁（左前亮 / 右前暗）
@@ -2925,31 +3628,24 @@ class XiaoguoGame:
         cv.create_polygon(self._iso_poly([(bottom[0], bottom[1] + 4.5), (right[0], right[1] + 4.5),
                                           (right[0], right[1] + T), (bottom[0], bottom[1] + T)]),
                           fill="#8d7350", outline="#685338", width=1, tags="base")
-        # 土层线与侧面小石子
         for dy, col_l, col_r in ((9.0, "#b2966c", "#9c8160"), (12.0, "#97805c", "#866d4e")):
             cv.create_line(left[0] + 2, left[1] + dy, bottom[0] - 2, bottom[1] + dy,
                            fill=col_l, width=1, tags="base")
             cv.create_line(bottom[0] + 2, bottom[1] + dy, right[0] - 2, right[1] + dy,
                            fill=col_r, width=1, tags="base")
-        for t in (0.22, 0.44, 0.63, 0.81):
-            px = left[0] + (bottom[0] - left[0]) * t
-            py = left[1] + (bottom[1] - left[1]) * t + 7.6
-            cv.create_oval(px - 2.2, py, px + 2.2, py + 2.6, fill="#c0a67c", outline="", tags="base")
-            px2 = bottom[0] + (right[0] - bottom[0]) * t
-            py2 = bottom[1] + (right[1] - bottom[1]) * t + 7.6
-            cv.create_oval(px2 - 2.0, py2, px2 + 2.0, py2 + 2.4, fill="#a98f6a", outline="", tags="base")
-        # 3) 菱形地格：中央泥土地 / 过渡草 / 外围草地 / 边缘深草
-        for r in range(GRID):
-            for c in range(GRID):
+        # 3) 菱形地格：只画已解锁土地，并且做视口裁剪（45×45 全图也不卡）
+        for r in range(r0, r1 + 1):
+            for c in range(c0, c1 + 1):
                 cx, cy = self._iso_center(r, c)
-                edge = (r in (0, GRID - 1) or c in (0, GRID - 1))
-                dist = max(abs(r - 10), abs(c - 10))
-                if edge:
-                    fill = "#bdc885" if (r + c) % 2 == 0 else "#b6c17d"
-                elif dist <= 3:
+                if cx < -ISO_HW - 8 or cx > MAP_W + ISO_HW + 8 or cy < -40 or cy > MAP_H + 40:
+                    continue
+                dist = max(abs(r - HOME_C), abs(c - HOME_C))
+                if dist <= 3:
                     fill = "#e3d0a9" if (r + c) % 2 == 0 else "#dcc8a0"
                 elif dist == 4:
                     fill = "#d2cf95" if (r + c) % 2 == 0 else "#cbca8d"
+                elif dist >= 9:
+                    fill = "#c8d089" if (r + c) % 2 == 0 else "#c0c882"
                 else:
                     fill = "#d0d691" if (r + c) % 2 == 0 else "#c8ce87"
                 cv.create_polygon(self._iso_poly(self._iso_diamond(r, c)),
@@ -2960,29 +3656,29 @@ class XiaoguoGame:
                         py = cy - 1 + ((r * 3 + c * 7) % 4)
                         cv.create_oval(px - 1.8, py - 1.0, px + 1.8, py + 1.2,
                                        fill="#cdb88f", outline="", tags="base")
-                elif not edge or (r + c) % 2 == 0:
-                    if (r * 11 + c * 7) % 4 == 0:
-                        gx = cx - 6 + ((r * 5 + c * 3) % 11)
-                        gy = cy + 2 + ((r * 3 + c * 7) % 3)
-                        for dx, dy, col in ((-2.4, 0.0, "#9ca968"), (0.2, -1.5, "#93a061"),
-                                            (2.6, 0.4, "#9ca968")):
-                            cv.create_line(gx + dx, gy, gx + dx + dx * 0.4, gy + dy - 3.0,
-                                           fill=col, width=1, tags="base")
-                if not edge and dist > 4 and (r * 13 + c * 5 + 3) % 17 == 0:
+                elif (r * 11 + c * 7) % 4 == 0:
+                    gx = cx - 6 + ((r * 5 + c * 3) % 11)
+                    gy = cy + 2 + ((r * 3 + c * 7) % 3)
+                    for dx, dy, col in ((-2.4, 0.0, "#9ca968"), (0.2, -1.5, "#93a061"),
+                                        (2.6, 0.4, "#9ca968")):
+                        cv.create_line(gx + dx, gy, gx + dx + dx * 0.4, gy + dy - 3.0,
+                                       fill=col, width=1, tags="base")
+                if dist > 4 and (r * 13 + c * 5 + 3) % 17 == 0:
                     fx = cx - 3 + ((r * 7 + c * 2) % 7)
                     fy = cy - 2 + ((r * 3 + c * 5) % 4)
                     for dx, dy, col in ((-2.5, 1.0, "#f5edd6"), (1.8, 0.6, "#f2d778"),
                                         (0.0, -2.0, "#e9b3aa")):
                         cv.create_oval(fx + dx - 1.3, fy + dy - 1.3, fx + dx + 1.3, fy + dy + 1.3,
                                        fill=col, outline="", tags="base")
-        # 整块沙盘外沿描边
+        # 整块土地外沿描边（淡淡的浅色草沿）
         cv.create_polygon(self._iso_poly([top, right, bottom, left]),
                           fill="", outline="#897a59", width=1, tags="base")
+        cv.tag_lower("base")
 
     # ------------------------------ 鼠标命中（屏幕 → 2.5D 地格） ------------------------------
     def _cell_from_screen(self, x, y):
-        a = (x - ISO_OX) / ISO_HW
-        b = (y - ISO_OY) / ISO_HH
+        a = (x + self.cam_x - VIEW_CX) / ISO_HW
+        b = (y + self.cam_y - VIEW_CY + 2 * HOME_C * ISO_HH) / ISO_HH
         r = int(math.floor((b - a) / 2.0 + 0.5))
         c = int(math.floor((a + b) / 2.0 + 0.5))
         if not in_grid(r, c):
@@ -3037,12 +3733,13 @@ class XiaoguoGame:
         kinds = QUICK_KINDS[self.category]
         for idx, kind in enumerate(kinds):
             info = BUILDINGS[kind]
-            text = f"{info['icon']} {info['name']}\n{cost_text(info['cost'])}"
+            text = f" {info['name']}\n{cost_text(info['cost'])}"
             btn = tk.Button(self.build_grid, text=text, command=lambda k=kind: self._select_build(k),
+                            image=self._icon_photo(kind, 22), compound=tk.LEFT,
                             font=(UI_FONT, 9), justify=tk.LEFT, anchor="w",
                             relief=tk.FLAT, bd=0, highlightthickness=2,
-                            highlightbackground=PALETTE["panel"], padx=6, pady=3,
-                            height=2, cursor="hand2")
+                            highlightbackground=PALETTE["panel"], padx=5, pady=3,
+                            cursor="hand2")
             rr, cc = divmod(idx, 2)
             btn.grid(row=rr, column=cc, sticky="nsew", padx=2, pady=2)
             self.build_btns[kind] = btn
@@ -3123,15 +3820,18 @@ class XiaoguoGame:
     def _on_map_press(self, ev):
         if self._dialog_open or self.sim.game_over:
             return
+        hud = self._hud_button_at(ev.x, ev.y)
+        if hud:
+            self._on_hud_button(hud)
+            return
+        self._pan_candidate = None
+        self._panning = False
         if self.build_mode:
             cell = self._event_cell(ev)
-        else:
-            cell = self._pick_cell(ev.x, ev.y)
-        if cell is None:
-            return
-        r, c = cell
-        self._mouse_cell = cell
-        if self.build_mode:
+            if cell is None:
+                return
+            r, c = cell
+            self._mouse_cell = cell
             if BUILDINGS[self.build_mode].get("wall"):
                 self._dragging = True
                 self._drag_last = cell
@@ -3143,12 +3843,26 @@ class XiaoguoGame:
                     self._last_autosave = 0.0
                 self._render_info_panel(force=True)
             return
+        cell = self._pick_cell(ev.x, ev.y)
+        self._mouse_cell = cell
+        if cell is None:
+            # 点在云海 / 空地外：先取消选中，按住拖动就能平移镜头
+            if self.selected_key:
+                self.selected_key = None
+                self._render_info_panel(force=True)
+            self._pan_candidate = (ev.x, ev.y, self.cam_x, self.cam_y)
+            return
+        r, c = cell
         key = cell_key(r, c)
-        if self.sim.building_at(r, c) is not None or self.sim.queued_at(r, c) is not None:
+        has_obj = self.sim.building_at(r, c) is not None or self.sim.queued_at(r, c) is not None
+        if has_obj:
             self.selected_key = key
         else:
             self.selected_key = None
         self._render_info_panel(force=True)
+        if not has_obj:
+            # 点在空地：不拖动=取消选中；按住拖动=平移镜头
+            self._pan_candidate = (ev.x, ev.y, self.cam_x, self.cam_y)
 
     def _paint_wall_cell(self, r, c):
         if not self.build_mode:
@@ -3160,7 +3874,22 @@ class XiaoguoGame:
         return True
 
     def _on_map_drag(self, ev):
-        if not self._dragging or self._dialog_open or not self.build_mode:
+        if self._dialog_open:
+            return
+        if self._pan_candidate is not None and not self.build_mode:
+            x0, y0, cx0, cy0 = self._pan_candidate
+            dx, dy = ev.x - x0, ev.y - y0
+            if not self._panning:
+                if max(abs(dx), abs(dy)) < 6:
+                    return
+                self._panning = True
+                self._mouse_cell = None
+            self.cam_x = cx0 - dx
+            self.cam_y = cy0 - dy
+            self._clamp_camera()
+            self._render_map()
+            return
+        if not self._dragging or not self.build_mode:
             return
         cell = self._event_cell(ev)
         if cell is None or cell == self._drag_last:
@@ -3180,6 +3909,10 @@ class XiaoguoGame:
     def _on_map_release(self, ev):
         self._dragging = False
         self._drag_last = None
+        self._pan_candidate = None
+        if self._panning:
+            self._panning = False
+            self._render_map()
 
     def _on_map_right(self, ev):
         if self._dialog_open:
@@ -3191,10 +3924,14 @@ class XiaoguoGame:
             self._render_info_panel(force=True)
 
     def _on_map_motion(self, ev):
+        if self._panning:
+            self._mouse_cell = None
+            return
         self._mouse_cell = self._event_cell(ev)
 
     def _on_map_leave(self, ev):
-        self._mouse_cell = None
+        if not self._panning:
+            self._mouse_cell = None
 
     # ------------------------------ 侧栏：信息卡 ------------------------------
     def _render_info_panel(self, force=False):
@@ -3227,8 +3964,8 @@ class XiaoguoGame:
         def title(icon, name, extra=""):
             row = tk.Frame(self.info_inner, bg=panel)
             row.pack(fill=tk.X, padx=10, pady=(8, 1))
-            tk.Label(row, text=f"{icon} {name}", font=(UI_FONT, 11, "bold"),
-                     bg=panel, fg=P["ink"]).pack(side=tk.LEFT)
+            self._icon_label(row, icon, plain_text(name), font=(UI_FONT, 11, "bold"),
+                             bg=panel, fg=P["ink"], size=20, gap=5).pack(side=tk.LEFT)
             if extra:
                 tk.Label(row, text=extra, font=(UI_FONT, 8, "bold"),
                          bg=panel, fg=P["dim"]).pack(side=tk.RIGHT)
@@ -3241,7 +3978,15 @@ class XiaoguoGame:
         def button_row(buttons):
             row = tk.Frame(self.info_inner, bg=panel)
             row.pack(fill=tk.X, padx=10, pady=(5, 0))
-            for label, cmd, enabled, tip in buttons:
+            for item in buttons:
+                label, cmd, enabled, tip = item[:4]
+                icon = item[4] if len(item) > 4 else None
+                photo = self._icon_photo(icon, 15) if icon else None
+                kw = {}
+                if photo is not None:
+                    kw["image"] = photo
+                    kw["compound"] = tk.LEFT
+                    label = " " + plain_text(label)
                 btn = tk.Button(row, text=label, command=cmd, font=(UI_FONT, 8, "bold"),
                                 bg=P["accent"] if enabled else P["panel2"],
                                 fg=P["cream"] if enabled else P["faint"],
@@ -3249,7 +3994,7 @@ class XiaoguoGame:
                                 relief=tk.FLAT, bd=0, padx=8, pady=3,
                                 cursor="hand2" if enabled else "",
                                 state=tk.NORMAL if enabled else tk.DISABLED,
-                                highlightthickness=0)
+                                highlightthickness=0, **kw)
                 btn.pack(side=tk.LEFT, padx=(0, 5))
                 if not enabled:
                     tip_lbl = tk.Label(row, text=tip, font=(UI_FONT, 7), bg=panel, fg=P["faint"])
@@ -3269,7 +4014,9 @@ class XiaoguoGame:
             row = tk.Frame(self.info_inner, bg=panel)
             row.pack(fill=tk.X, padx=10, pady=(3, 2))
             ok = bool(pv["ok"])
-            btn = tk.Button(row, text="⛏ 拆除这座建筑", command=self._ask_demolish_selected,
+            photo = self._icon_photo("demolish", 16)
+            btn = tk.Button(row, text=" 拆除这座建筑", image=photo, compound=tk.LEFT,
+                            command=self._ask_demolish_selected,
                             font=(UI_FONT, 8, "bold"),
                             bg=P["accent"] if ok else P["panel2"],
                             fg=P["cream"] if ok else P["faint"],
@@ -3302,7 +4049,7 @@ class XiaoguoGame:
             info = BUILDINGS[self.build_mode]
             afford = s.can_afford(info["cost"])
             title(info["icon"], info["name"], info["category"])
-            text(cost_text(info["cost"]) + ("　✅ 资源足够" if afford else "　⚠ 资源不足"),
+            text(cost_text(info["cost"]) + ("　资源足够" if afford else "　资源不足"),
                  fg=P["good"] if afford else P["accent"], font=(UI_FONT, 9, "bold"))
             text(info["desc"])
             text(info["tip"], fg=P["dim"])
@@ -3342,15 +4089,15 @@ class XiaoguoGame:
                 afford = s.can_afford(cost)
                 text(f"修好需：{cost_text(cost)}" + ("" if afford else "（资源不足）"),
                      fg=P["good"] if afford else P["bad"], font=(UI_FONT, 8, "bold"))
-                button_row([(f"🔧 修好这面墙", self._repair_selected, afford,
-                             f"还差一点：{cost_text(cost)}")])
+                button_row([("修好这面墙", self._repair_selected, afford,
+                             f"还差一点：{cost_text(cost)}", "repair")])
             elif kind in WALL_KINDS:
                 text("完好无损。" if b["hp"] >= b["max_hp"] - 1e-6 else "已经拆毁，需要修补。",
                      fg=P["good"] if b["hp"] >= b["max_hp"] - 1e-6 else P["bad"])
                 if b["hp"] <= 1e-6:
                     cost = s.repair_cost_for(b)
                     afford = s.can_afford(cost)
-                    button_row([("🔧 重砌这面墙", self._repair_selected, afford, cost_text(cost))])
+                    button_row([("重砌这面墙", self._repair_selected, afford, cost_text(cost), "repair")])
             elif kind == "market":
                 rate = s.trade_rate()
                 text(f"今日牌价：1 铜钱 = {rate} 粮" + ("（红纸年 1.5 倍）" if s.red_active else ""),
@@ -3358,8 +4105,8 @@ class XiaoguoGame:
                 can_buy = s.resources.get("coin", 0.0) >= 10 and s.resources.get("grain", 0.0) < s.storage_cap() - 1e-6
                 can_sell = s.resources.get("grain", 0.0) >= 40
                 button_row([
-                    ("🪙 花 10 钱买粮", lambda: self._do_trade("buy", 10), can_buy, "缺钱或粮仓已满"),
-                    ("🌾 卖 40 石粮", lambda: self._do_trade("sell", 40), can_sell, "粮不够 40 石"),
+                    ("花 10 钱买粮", lambda: self._do_trade("buy", 10), can_buy, "缺钱或粮仓已满", "coin"),
+                    ("卖 40 石粮", lambda: self._do_trade("sell", 40), can_sell, "粮不够 40 石", "grain"),
                 ])
             elif info.get("jobs"):
                 worker = next((p["name"] for p in s.population if p.get("job") == b["uid"]), "")
@@ -3380,7 +4127,7 @@ class XiaoguoGame:
         tier_key, tier_icon, tier_name = s.mood_tier()
         mode_short = GAME_MODES.get(getattr(s, "start_mode", "scratch"),
                                     GAME_MODES["scratch"])["short"]
-        title("🏘", s.era_str, mode_short)
+        title("village", s.era_str, mode_short)
         pop = len(s.population)
         text(f"国中 {pop} 口 · 床位 {s.housing_capacity()} 张 · 民心{tier_name}（{int(s.satisfaction_score())}/100）。",
              fg=P["ink"], font=(UI_FONT, 9, "bold"))
@@ -3399,7 +4146,7 @@ class XiaoguoGame:
             text(f"下次山匪：预计{s.nation}{cn_year(s.next_raid_year)}年秋。", fg=P["dim"])
         if s.red_active:
             names = "、".join({"grain": "粮尽", "people": "人散", "walls": "城破"}[p] for p in s.red_paths)
-            text(f"🔴 红纸年（{names}）：紧急优惠生效中。", fg=P["accent"], font=(UI_FONT, 8, "bold"))
+            text(f"红纸年（{names}）：紧急优惠生效中。", fg=P["accent"], font=(UI_FONT, 8, "bold"))
         elif s.goal:
             text(f"五年目标：{s.goal['type']}（{s.goal['deadline']}年结算）。", fg=P["ink_soft"])
         text("点地图上的建筑看详情；下方选建筑后点空地建造。", fg=P["dim"], font=(UI_FONT, 7))
@@ -3444,14 +4191,21 @@ class XiaoguoGame:
         self._render_info_panel(force=True)
 
     # ------------------------------ 地图动态渲染（2.5D） ------------------------------
+    def _cell_visible(self, r, c, margin=70):
+        cx, cy = self._iso_center(r, c)
+        return -margin <= cx <= MAP_W + margin and -margin <= cy <= MAP_H + margin
+
     def _redraw_decor_layer(self, decor_sig, inside, queued_keys):
         cv = self.cv
         s = self.sim
         self._layer_tag = "decor"
         cv.delete("decor")
         if not s.game_over:
-            for r in range(GRID):
-                for c in range(GRID):
+            r0, r1, c0, c1 = s.unlocked_rect
+            for r in range(r0, r1 + 1):
+                for c in range(c0, c1 + 1):
+                    if not self._cell_visible(r, c, 80):
+                        continue
                     k = cell_key(r, c)
                     if k in s.buildings or k in queued_keys:
                         continue
@@ -3465,15 +4219,19 @@ class XiaoguoGame:
         s = self.sim
         self._layer_tag = "struct"
         cv.delete("struct")
-        # 城内格子铺一层淡淡的暖金色，像被城墙罩住一样
+        # 城内格子铺一层淡淡的暖金色，像被城墙罩住一样（只画视口内的）
         for key in inside:
             r, c = key_cell(key)
+            if not self._cell_visible(r, c, 60):
+                continue
             pts = self._iso_diamond(r, c, scale=0.95)
             cv.create_polygon(self._iso_poly(pts), fill="#eedc9f",
                               outline="", tags="struct")
-        items = [(it["r"] + it["c"], 1, "queued", it) for it in s.wall_queue]
+        items = [(it["r"] + it["c"], 1, "queued", it) for it in s.wall_queue
+                 if self._cell_visible(it["r"], it["c"], 130)]
         for key, b in s.buildings.items():
-            items.append((b["r"] + b["c"], 0, "building", b))
+            if self._cell_visible(b["r"], b["c"], 130):
+                items.append((b["r"] + b["c"], 0, "building", b))
         # 画家算法：r+c 越大越靠前，后画的盖住先画的
         items.sort(key=lambda it: (it[0], it[1]))
         for depth, order, typ, payload in items:
@@ -3483,18 +4241,86 @@ class XiaoguoGame:
                 self._draw_building(cv, payload)
         self._drawn_struct_sig = struct_sig
 
+    def _draw_hud(self, cv):
+        P = PALETTE
+        s = self.sim
+        self._hud_rects = {}
+        for key, x0, x1, label, icon in (
+            ("home", 10, 68, "回村", "village"),
+            ("new", 73, 131, "新地", "sprout"),
+        ):
+            draw_round_rect(cv, x0, 10, x1, 35, r=10, fill="#3d2e20",
+                            outline="#e7d5ae", width=1, tags="dyn")
+            photo = self._icon_photo(icon, 14)
+            tx = x0 + 8
+            if photo is not None:
+                cv.create_image(tx + 7, 22, image=photo, tags="dyn")
+                tx += 17
+            cv.create_text((tx + x1) / 2.0, 22, text=label, fill=P["cream"],
+                           font=(UI_FONT, 8, "bold"), tags="dyn")
+            self._hud_rects[key] = (x0, 10, x1, 35)
+        r0, r1, c0, c1 = s.unlocked_rect
+        w, h = r1 - r0 + 1, c1 - c0 + 1
+        info = s.next_expansion_info()
+        if info:
+            txt = f"已探明 {w}×{h} · 下一块 {info['threshold']} 口"
+        else:
+            txt = f"已探明 {w}×{h} · 全境已开"
+        bw = max(132, 20 + len(txt) * 10)
+        x1 = MAP_W - 8
+        x0 = x1 - bw
+        draw_round_rect(cv, x0, 10, x1, 31, r=9, fill="#f3ead4",
+                        outline="#bfae8c", width=1, tags="dyn")
+        cv.create_text((x0 + x1) / 2.0, 20.5, text=txt, fill=P["ink_soft"],
+                       font=(UI_FONT, 8, "bold"), tags="dyn")
+
+    def _hud_button_at(self, x, y):
+        for key, (x0, y0, x1, y1) in getattr(self, "_hud_rects", {}).items():
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return key
+        return None
+
+    def _on_hud_button(self, key):
+        if key == "home":
+            self._center_camera_home()
+        elif key == "new":
+            self._focus_new_land()
+        self._render_map()
+
     def _render_map(self):
         cv = self.cv
         s = self.sim
         P = PALETTE
-        cv.delete("dyn")
         if self._dialog_open:
             self._layer_tag = "dyn"
             return
+        # 云海解锁了：镜头自动飞向新土地，并提示玩家
+        rect_now = tuple(s.unlocked_rect)
+        if rect_now != self._shown_unlocked_rect:
+            old_rect = self._shown_unlocked_rect
+            self._shown_unlocked_rect = rect_now
+            lu = getattr(s, "last_unlock", None)
+            old_area = ((old_rect[1] - old_rect[0] + 1) * (old_rect[3] - old_rect[2] + 1)) if old_rect else 0
+            new_area = (rect_now[1] - rect_now[0] + 1) * (rect_now[3] - rect_now[2] + 1)
+            # 只有土地变大才算「云开雾散」；整局被替换成较小开局时不弹解锁提示
+            if lu and new_area > old_area:
+                self._focus_cell(lu["focus"][0], lu["focus"][1])
+                self._drawn_view_sig = None
+                r0, r1, c0, c1 = rect_now
+                self._flash(f"云开雾散：{lu['dir']}边解锁了一块新土地（已探明 {r1 - r0 + 1}×{c1 - c0 + 1}），可以继续建造了。",
+                            True, 4.5)
+        cv.delete("dyn")
+        view_sig = (round(self.cam_x, 1), round(self.cam_y, 1), rect_now)
+        if view_sig != self._drawn_view_sig:
+            self._draw_map_base()
+            self._drawn_view_sig = view_sig
+            self._drawn_decor_sig = None
+            self._drawn_struct_sig = None
+            self._drawn_fog_sig = None
         inside = s.inside_set
         queued_keys = {cell_key(it["r"], it["c"]) for it in s.wall_queue}
-        # 1) 装饰层 / 建筑层只在布局或状态变化时重绘；静止时缓存住，不每帧重画
-        decor_sig = (tuple(sorted(s.buildings.keys())), tuple(sorted(queued_keys)))
+        # 1) 装饰层 / 建筑层只在布局、状态或镜头变化时重绘；静止时缓存住，不每帧重画
+        decor_sig = (view_sig, tuple(sorted(s.buildings.keys())), tuple(sorted(queued_keys)))
         if decor_sig != self._drawn_decor_sig:
             self._redraw_decor_layer(decor_sig, inside, queued_keys)
         worker_flags = tuple(sorted(
@@ -3502,13 +4328,17 @@ class XiaoguoGame:
             if BUILDINGS[b["kind"]].get("jobs")
             and any(p.get("job") == b["uid"] for p in s.population)))
         struct_sig = (
+            view_sig,
             tuple(sorted((k, b["kind"], int(round(b["hp"] * 2.0)), b["uid"]) for k, b in s.buildings.items())),
             tuple(sorted(cell_key(it["r"], it["c"]) + ":" + it["kind"] for it in s.wall_queue)),
             tuple(sorted(inside)), worker_flags,
         )
         if struct_sig != self._drawn_struct_sig:
             self._redraw_struct_layer(inside, struct_sig)
-        # 2) 每帧重绘的动态层：排队进度、施工小人、山匪、拆墙条、建造预览、选中框、角标
+        # 2) 云海：背景在 base 里，边界厚云墙 + 零散浮云跟着镜头走
+        if view_sig != self._drawn_fog_sig:
+            self._draw_fog_layer(view_sig)
+        # 3) 每帧重绘的动态层：排队进度、施工小人、山匪、拆墙条、建造预览、选中框、按钮角标
         self._layer_tag = "dyn"
         for item in s.wall_queue:
             if item.get("hours_total", 0) > 0:
@@ -3519,7 +4349,7 @@ class XiaoguoGame:
         if s.wall_queue:
             item = s.wall_queue[0]
             frac = max(0.0, min(1.0, 1.0 - item["hours_left"] / max(0.01, item["hours_total"])))
-            x0, y0 = self._iso_center(10, 10)
+            x0, y0 = self._iso_center(HOME_C, HOME_C)
             x1, y1 = self._iso_center(item["r"], item["c"])
             f = min(1.0, frac * 1.35)
             px = x0 + (x1 - x0) * f
@@ -3539,18 +4369,27 @@ class XiaoguoGame:
                 cv.create_polygon(self._iso_poly(pts), fill="", outline=P["gold"],
                                   width=2, tags="dyn")
         if inside:
-            txt = f"⛨ 城墙内 {len(inside)} 格 · 受保护"
+            txt = f"城墙内 {len(inside)} 格 · 受保护"
             self._draw_pill(cv, 8, MAP_H - 27, txt, bg="#3d5a3a", fg=P["cream"])
         pill = self._status_pill()
         if pill:
             txt, bg = pill
             w = max(120, 14 + len(txt) * 11)
             self._draw_pill(cv, MAP_W - 8 - w, MAP_H - 27, txt, bg=bg, fg=P["cream"], fixed_w=w)
+        self._draw_hud(cv)
+        # 固定层级：base < decor < struct < fog < dyn（云在建筑之上，但 HUD 永远最上层）
+        cv.tag_raise("decor")
+        cv.tag_raise("struct")
+        cv.tag_raise("fog")
+        cv.tag_raise("dyn")
 
     def _decor_kind(self, r, c, inside):
-        if getattr(self.sim, "start_mode", "scratch") == "ruins" and (r, c) in RUIN_DECOR:
-            return RUIN_DECOR[(r, c)]
-        dist = max(abs(r - 10), abs(c - 10))
+        if getattr(self.sim, "start_mode", "scratch") == "ruins":
+            off = HOME_C - 10
+            rk = (r - off, c - off)
+            if rk in RUIN_DECOR:
+                return RUIN_DECOR[rk]
+        dist = max(abs(r - HOME_C), abs(c - HOME_C))
         if dist <= 3 or cell_key(r, c) in inside:
             return None
         h = (r * 37 + c * 19 + 11) % 34
@@ -3569,7 +4408,7 @@ class XiaoguoGame:
     def _draw_decor(self, cv, r, c, kind):
         cx, cy = self._iso_center(r, c)
         tag = self._layer_tag
-        ground_shadow = "#c7b58f" if max(abs(r - 10), abs(c - 10)) <= 3 else "#b4b685"
+        ground_shadow = "#c7b58f" if max(abs(r - HOME_C), abs(c - HOME_C)) <= 3 else "#b4b685"
         if kind == "ruin_floor":
             # 旧屋基：碎成几块的青石地基
             for dx, dy, pts, col in (
@@ -3678,9 +4517,9 @@ class XiaoguoGame:
                           outline=P["accent"], dash=(2, 2), width=1, tags=self._layer_tag)
         cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill="#c7b28c",
                           outline=P["accent"], dash=(2, 2), width=1, tags=self._layer_tag)
-        info = BUILDINGS[item["kind"]]
-        cv.create_text(cx, Tt[1] - 8, text=info["icon"], font=("Segoe UI Emoji", 11),
-                       tags=self._layer_tag)
+        photo = self._icon_photo(item["kind"], 18)
+        if photo is not None:
+            cv.create_image(cx, Tt[1] - 10, image=photo, tags=self._layer_tag)
 
     def _draw_build_preview(self, cv):
         s = self.sim
@@ -3688,7 +4527,7 @@ class XiaoguoGame:
         info = BUILDINGS[self.build_mode]
         P = PALETTE
         pts = self._iso_diamond(r, c, scale=0.97)
-        valid = (in_grid(r, c) and s.building_at(r, c) is None
+        valid = (in_grid(r, c) and s.is_unlocked(r, c) and s.building_at(r, c) is None
                  and s.queued_at(r, c) is None and s.can_afford(info["cost"]))
         if not valid:
             cv.create_polygon(self._iso_poly(pts), fill="#e7c3b8",
@@ -3713,8 +4552,9 @@ class XiaoguoGame:
         cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill="#f7eed7",
                           outline="#3d7a3d", dash=(3, 2), width=1, tags=self._layer_tag)
         top_y = Tt[1] - st.get("roof_h", 0) - 9
-        cv.create_text(cx, max(12.0, top_y), text=info["icon"], font=("Segoe UI Emoji", 13),
-                       tags=self._layer_tag)
+        photo = self._icon_photo(self.build_mode, 20)
+        if photo is not None:
+            cv.create_image(cx, max(14.0, top_y), image=photo, tags=self._layer_tag)
 
     def _raid_visuals(self):
         """返回 (山匪屏幕位置列表, 拆墙进度覆盖层信息)；供画家算法与覆盖层使用。"""
@@ -3739,17 +4579,18 @@ class XiaoguoGame:
             r1, c1 = path[i + 1]
             return r0 + (r1 - r0) * frac, c0 + (c1 - c0) * frac
 
-        tool_txt = "".join(ADAPT_ICONS.get(a, "") for a in s.adaptations
-                           if (a == "detour") or (a == "fire" and r.get("target_kind") == "wood_wall")
-                           or (a == "ram" and r.get("target_kind") in ("stone_wall", "gate")))
+        tool_txt = "+".join(ADAPT_ICONS.get(a, a) for a in s.adaptations
+                            if (a == "detour") or (a == "fire" and r.get("target_kind") == "wood_wall")
+                            or (a == "ram" and r.get("target_kind") in ("stone_wall", "gate")))
         out = []
         if r["phase"] in ("walking", "arrived", "deciding"):
             for idx, bd in enumerate(r["bandits"]):
                 rr, cc = pos_at(bd.get("prog", 0.0))
-                px = ISO_OX + (cc - rr) * ISO_HW + ((idx % 2) * 7.0) - 3.5
-                py = ISO_OY + (cc + rr) * ISO_HH + ((idx // 2) * 3.0) - 1.0
-                px = max(10.0, min(MAP_W - 10.0, px))
-                py = max(24.0, min(MAP_H - 16.0, py))
+                bx, by = self._iso_center(rr, cc)
+                px = bx + ((idx % 2) * 7.0) - 3.5
+                py = by + ((idx // 2) * 3.0) - 1.0
+                if px < -20 or px > MAP_W + 20 or py < 12 or py > MAP_H + 20:
+                    continue
                 out.append((rr + cc + 0.01, px, py, tool_txt if idx == 0 else ""))
             return out, None
         if r["phase"] == "siege":
@@ -3762,7 +4603,7 @@ class XiaoguoGame:
                 tr, tc = key_cell(key)
                 st = ISO_STYLE.get(r.get("target_kind"), {})
             else:
-                tr, tc = 10, 10
+                tr, tc = HOME_C, HOME_C
                 st = ISO_STYLE.get(r.get("target_kind"), {})
             tx, ty = self._iso_center(tr, tc)
             sr, sc = r["spawn"]
@@ -3776,8 +4617,8 @@ class XiaoguoGame:
                 depth_off = (idx // 3) * 4.0
                 px = tx + dx * (ISO_HW * 1.02 + depth_off) + ppx * along
                 py = ty + dy * (ISO_HH * 1.02 + depth_off * 0.6) + ppy * along + 3.5
-                px = max(10.0, min(MAP_W - 10.0, px))
-                py = max(24.0, min(MAP_H - 16.0, py))
+                if px < -20 or px > MAP_W + 20 or py < 12 or py > MAP_H + 20:
+                    continue
                 out.append((tr + tc + 0.55 + depth_off * 0.01, px, py,
                             tool_txt if idx == 0 else ""))
             frac = max(0.0, min(1.0, r.get("siege_elapsed", 0.0) / max(0.01, r.get("siege_hours", 12.0))))
@@ -3791,7 +4632,7 @@ class XiaoguoGame:
         P = PALETTE
         y = max(22.0, info["cy"] - info["wall_top"] - 16)
         self._draw_bar(cv, info["cx"] - 12, y, 24, 3.5, info["frac"], P["accent"], tags=self._layer_tag)
-        cv.create_text(info["cx"], y - 8, text="🪓 拆墙", font=(UI_FONT, 7, "bold"),
+        cv.create_text(info["cx"], y - 8, text="拆墙", font=(UI_FONT, 7, "bold"),
                        fill=P["accent"], tags=self._layer_tag)
 
     def _draw_bar(self, cv, x, y, w, h, ratio, fill, tags=None):
@@ -4398,7 +5239,16 @@ class XiaoguoGame:
                                           (px + 2.8, py - 11.2), (px - 2.8, py - 11.2)]),
                           fill="#3d2e20", outline="", tags=tag)
         if tool_txt:
-            cv.create_text(px, py - 24, text=tool_txt, font=("Segoe UI Emoji", 9), tags=tag)
+            keys = [k for k in str(tool_txt).split("+") if k]
+            n = len(keys)
+            for i, key in enumerate(keys):
+                ix = px + (i - (n - 1) / 2.0) * 15.0
+                photo = self._icon_photo(key, 14)
+                if photo is not None:
+                    cv.create_image(ix, py - 25, image=photo, tags=tag)
+                else:
+                    cv.create_text(ix, py - 25, text=key, font=(UI_FONT, 8, "bold"),
+                                   fill="#7e2b20", tags=tag)
 
     def _draw_worker(self, cv, px, py):
         tag = self._layer_tag
@@ -4431,17 +5281,17 @@ class XiaoguoGame:
         if s.raid:
             r = s.raid
             if r["phase"] == "siege":
-                return (f"⚔ 山匪 {r['count']} 人 · 拆墙中", "#7e2b20")
-            return (f"⚔ 山匪 {r['count']} 人 · 逼近中", "#7e2b20")
+                return (f"山匪 {r['count']} 人 · 拆墙中", "#7e2b20")
+            return (f"山匪 {r['count']} 人 · 逼近中", "#7e2b20")
         if s.red_active:
-            return ("🔴 红纸年 · 紧急优惠生效", "#8f3325")
+            return ("红纸年 · 紧急优惠生效", "#8f3325")
         lvl = max(s.paths[p]["level"] for p in ("grain", "people", "walls"))
         if lvl == 2:
-            return ("🟠 橙纸预警", "#8f5a22")
+            return ("橙纸预警", "#8f5a22")
         if lvl == 1:
-            return ("🟡 黄纸预警", "#7d6420")
+            return ("黄纸预警", "#7d6420")
         if s.next_raid_year is not None:
-            return (f"⚔ 山匪预计{cn_year(s.next_raid_year)}年秋来", "#3d2e20")
+            return (f"山匪预计{cn_year(s.next_raid_year)}年秋来", "#3d2e20")
         return None
 
     # ------------------------------ 状态刷新 ------------------------------
@@ -4460,16 +5310,19 @@ class XiaoguoGame:
             self.res_rate_vars[k].set(f"+{r:.2f}/时" if r > 1e-9 else "无产出")
             self.res_val_lbl[k].config(fg=P["accent"] if v >= cap - 0.5 else P["ink"])
         workers = sum(1 for p in s.population if p.get("job"))
-        self.pop_title_var.set(f"👥 人口 · 工人 {workers}")
+        self.pop_title_var.set(f"人口 · 工人 {workers}")
         self.pop_val_var.set(f"{len(s.population)} / {s.housing_capacity()} 床")
         tier_key, icon, name = s.mood_tier()
-        self.mood_val_var.set(f"{icon} {name} {int(s.satisfaction_score())}")
+        self.mood_val_var.set(f"{name} {int(s.satisfaction_score())}")
         self.mood_lbl.config(fg=P["good"] if tier_key == "happy" else
                              (P["ink"] if tier_key == "ok" else P["bad"]))
+        photo = self._icon_photo(tier_key, 17)
+        if photo is not None:
+            self.mood_val_icon.config(image=photo)
         if s.red_active:
-            self.raid_lbl_var.set("🔴 红纸年")
+            self.raid_lbl_var.set("红纸年")
         elif s.raid:
-            self.raid_lbl_var.set(f"⚔ 山匪 {s.raid['count']} 人")
+            self.raid_lbl_var.set(f"山匪 {s.raid['count']} 人")
         else:
             self.raid_lbl_var.set("")
 
@@ -4579,6 +5432,23 @@ class XiaoguoGame:
                 # 决策/预警/年会都必须点选项，不允许 Esc 关掉；这里只清建造模式
                 self.build_mode = None
             return
+        pan_step = 74.0
+        if ev.keysym in ("Left", "a", "A"):
+            self._move_camera_keys(-pan_step, 0.0)
+            return
+        if ev.keysym in ("Right", "d", "D"):
+            self._move_camera_keys(pan_step, 0.0)
+            return
+        if ev.keysym in ("Up", "w", "W"):
+            self._move_camera_keys(0.0, -pan_step)
+            return
+        if ev.keysym in ("Down", "s", "S"):
+            self._move_camera_keys(0.0, pan_step)
+            return
+        if ev.keysym == "Home":
+            self._center_camera_home()
+            self._render_map()
+            return
         if ev.keysym == "Escape":
             if self.build_mode:
                 self._cancel_build_mode()
@@ -4668,24 +5538,25 @@ class XiaoguoGame:
         inner.pack(padx=26, pady=14)
         top_row = tk.Frame(inner, bg="#f7efdb")
         top_row.pack(fill=tk.X)
-        tk.Label(top_row, text="🏘 小国寡民 · 选一种开局", font=(HAND_FONT, 20, "bold"),
-                 bg="#f7efdb", fg="#3d2e20").pack(side=tk.LEFT)
+        self._icon_label(top_row, "village", "小国寡民 · 选一种开局",
+                         font=(HAND_FONT, 20, "bold"), bg="#f7efdb", fg="#3d2e20",
+                         size=30, gap=8).pack(side=tk.LEFT)
         if flow.get("cancelable"):
             tk.Button(top_row, text="取消", command=self._cancel_mode_select,
                       font=(UI_FONT, 9, "bold"), bg="#e6d9bd", fg="#5d4a36",
                       activebackground="#d6c6a6", activeforeground="#3d2e20",
                       relief=tk.FLAT, bd=0, padx=10, pady=3, cursor="hand2",
                       highlightthickness=0).pack(side=tk.RIGHT)
-        tk.Label(inner, text="同样是二十亩地：可以白手起家，也可以收拾前人留下的旧村残骸。",
+        tk.Label(inner, text="一片被云海围住的天地：可以白手起家，也可以收拾旧村残骸；人口壮大，云雾会一块块散开。",
                  font=(UI_FONT, 9), bg="#f7efdb", fg="#6b5744").pack(anchor="w", pady=(2, 4))
         tk.Frame(inner, bg="#c9b88f", height=1).pack(fill=tk.X, pady=(0, 8))
         row = tk.Frame(inner, bg="#f7efdb")
         row.pack()
         details = {
             "scratch": ("初始：木 60 · 石 30 · 粮 50 · 钱 15",
-                        "一片空草地，只有王二、李婶和第一间茅屋。每一步都从零搭起。"),
+                        "云海中央 9×9 空地，只有一间茅屋和两口人。人口到 4 口，东边先散开一块新地。"),
             "ruins": ("初始：木 46 · 石 26 · 粮 46 · 钱 12",
-                      "旧石墙只剩半圈（7×7）：三处断壁、一扇旧城门、一口旧井。还没合围，得自己补。"),
+                      "旧石墙只剩半圈（7×7）：三处断壁、一扇旧城门、一口旧井。村外是云海大世界。"),
         }
         for mode in ("scratch", "ruins"):
             info = GAME_MODES[mode]
@@ -4701,10 +5572,8 @@ class XiaoguoGame:
             self._draw_mode_preview(pv, mode)
             hrow = tk.Frame(content, bg="#fbf5e6")
             hrow.pack(fill=tk.X, pady=(8, 0))
-            tk.Label(hrow, text=info["icon"], font=("Segoe UI Emoji", 15),
-                     bg="#fbf5e6").pack(side=tk.LEFT)
-            tk.Label(hrow, text=info["name"], font=(HAND_FONT, 16, "bold"),
-                     bg="#fbf5e6", fg="#3d2e20").pack(side=tk.LEFT, padx=(4, 0))
+            self._icon_label(hrow, info["icon"], info["name"], font=(HAND_FONT, 16, "bold"),
+                             bg="#fbf5e6", fg="#3d2e20", size=28, gap=5).pack(side=tk.LEFT)
             tk.Label(content, text=info["desc"], font=(UI_FONT, 8), bg="#fbf5e6",
                      fg="#5d4a36", justify=tk.LEFT, anchor="w",
                      wraplength=238).pack(fill=tk.X, pady=(3, 2))
@@ -4732,8 +5601,13 @@ class XiaoguoGame:
                  fg="#8a7359").pack(pady=(10, 0))
 
     def _draw_mode_preview(self, cv, mode):
-        """模式卡片里的迷你 2.5D 场景插画。"""
-        cx, cy, hw, hh = 124.0, 86.0, 96.0, 44.0
+        """模式卡片里的迷你 2.5D 场景插画（外面一圈云海）。"""
+        cv.configure(bg="#dfeae7")
+        for gx, gy, rx, ry, col in ((26, 25, 23, 11, "#f4f5ec"), (224, 122, 25, 12, "#eef2e9"),
+                                    (224, 28, 19, 9, "#f7f6ee"), (20, 122, 23, 11, "#eaf0ea"),
+                                    (126, 16, 36, 8, "#edf2eb"), (130, 138, 42, 8, "#e9f0ea")):
+            cv.create_oval(gx - rx, gy - ry, gx + rx, gy + ry, fill=col, outline="#cfdedf")
+        cx, cy, hw, hh = 124.0, 86.0, 86.0, 40.0
         top = (cx, cy - hh); right = (cx + hw, cy); bottom = (cx, cy + hh); left = (cx - hw, cy)
         cv.create_polygon(left[0], left[1], bottom[0], bottom[1],
                           bottom[0], bottom[1] + 9, left[0], left[1] + 9,
@@ -4900,7 +5774,19 @@ class XiaoguoGame:
         self._drawn_decor_sig = None
         self._drawn_struct_sig = None
         self._last_autosave = time.perf_counter()
-        self._flash(f"开局：{GAME_MODES[mode]['name']}", True)
+        self.cam_x = 0.0
+        self.cam_y = 0.0
+        self._drawn_view_sig = None
+        self._drawn_fog_sig = None
+        self._shown_unlocked_rect = tuple(self.sim.unlocked_rect)
+        self._pan_candidate = None
+        self._panning = False
+        self._hud_rects = {}
+        nxt = self.sim.next_expansion_info()
+        tip = f"开局：{GAME_MODES[mode]['name']}"
+        if nxt:
+            tip += f" · 人口到 {nxt['threshold']} 口会解锁第一块新地"
+        self._flash(tip, True, 4.5)
         self._refresh_vars()
         self._refresh_side(force_info=True)
         self._render_map()
@@ -4936,12 +5822,37 @@ class XiaoguoGame:
         inner.pack(fill=tk.BOTH, expand=True, padx=22, pady=14)
 
         kind = dlg.get("kind")
-        title_text = dlg.get("title", "")
+        title_text = plain_text(dlg.get("title", ""))
         title_font = (HAND_FONT, 20, "bold") if kind in ("ending", "longevity") or tone in ("yellow", "orange", "red") else (UI_FONT, 14, "bold")
         if kind == "raid_decision":
             title_font = (UI_FONT, 15, "bold")
         head_row = tk.Frame(inner, bg=card_bg)
         head_row.pack(fill=tk.X, pady=(0, 4))
+        icon_map = {
+            "ending": "ruin", "longevity": "scroll", "milestone": "scroll",
+            "annual_small": "village", "annual_big": "village",
+            "confirm_demolish": "demolish", "raid_decision": "fire",
+            "raid_summary": "fire", "offline": "grain",
+        }
+        icon_key = icon_map.get(kind)
+        if icon_key is None:
+            raw_title = str(dlg.get("title", ""))
+            if "修墙" in raw_title:
+                icon_key = "repair"
+            elif "红纸" in raw_title or "灭国" in raw_title or "终" in raw_title:
+                icon_key = "bad"
+            elif "山匪" in raw_title or "斥候" in raw_title:
+                icon_key = "fire"
+            elif "流民" in raw_title or "村民" in raw_title:
+                icon_key = "people"
+            elif "粮" in raw_title or "收成" in raw_title:
+                icon_key = "grain"
+            else:
+                icon_key = "scroll"
+        photo = self._icon_photo(icon_key, 26 if kind in ("ending", "longevity") else 21)
+        if photo is not None:
+            tk.Label(head_row, image=photo, bg=card_bg, bd=0, highlightthickness=0).pack(
+                side=tk.LEFT, padx=(0, 7), anchor="n")
         title_lbl = tk.Label(head_row, text=title_text, font=title_font, bg=card_bg,
                              fg=("#8f3325" if tone in ("red", "ending") else ink),
                              anchor="w", justify=tk.LEFT, wraplength=500)
@@ -4954,7 +5865,7 @@ class XiaoguoGame:
         tk.Frame(inner, bg=border, height=1).pack(fill=tk.X, pady=(2, 6))
         # 正文
         for line in dlg.get("body", []):
-            lbl = tk.Label(inner, text=line,
+            lbl = tk.Label(inner, text=plain_text(line),
                            font=(HAND_FONT, 12) if kind == "ending" else (UI_FONT, 9),
                            bg=card_bg, fg=ink, justify=tk.LEFT, anchor="w",
                            wraplength=510)
@@ -4988,6 +5899,14 @@ class XiaoguoGame:
         opts = dlg.get("options") or []
         opt_wrap = tk.Frame(inner, bg=card_bg)
         opt_wrap.pack(fill=tk.X, pady=(8, 0))
+        opt_icons = {
+            "confirm": "demolish", "restart": "sprout", "archive": "scroll",
+            "take": "people", "gift": "grain", "guard": "people", "drive": "bad",
+            "appease": "grain", "fight": "fire", "endure": "stone_wall",
+            "repair": "repair", "skip": "scroll", "广厦": "hut",
+            "积谷": "grain", "筑城": "stone_wall", "祭天": "ancestral",
+            "大赦": "ok", "赐宴": "grain",
+        }
         for opt in opts:
             dis = bool(opt.get("disabled"))
             row_bg = "#d8cbb0" if dis else P["button"]
@@ -4996,12 +5915,19 @@ class XiaoguoGame:
             row.pack(fill=tk.X, pady=3)
             left = tk.Frame(row, bg=row_bg)
             left.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10, pady=5)
-            lbl1 = tk.Label(left, text=opt.get("label", ""), font=(UI_FONT, 10, "bold"),
+            lbl1_row = tk.Frame(left, bg=row_bg)
+            lbl1_row.pack(fill=tk.X)
+            opt_icon = opt_icons.get(opt.get("id")) or opt_icons.get(str(opt.get("label", ""))[:2] if str(opt.get("label", ""))[:2] in opt_icons else "")
+            o_photo = self._icon_photo(opt_icon, 16) if opt_icon else None
+            if o_photo is not None:
+                tk.Label(lbl1_row, image=o_photo, bg=row_bg, bd=0, highlightthickness=0).pack(
+                    side=tk.LEFT, padx=(0, 6))
+            lbl1 = tk.Label(lbl1_row, text=plain_text(opt.get("label", "")), font=(UI_FONT, 10, "bold"),
                             bg=row_bg, fg=(P["faint"] if dis else ink), anchor="w",
                             justify=tk.LEFT, wraplength=400)
-            lbl1.pack(fill=tk.X)
-            desc = opt.get("desc") or ""
-            widgets_to_bind = [row, left, lbl1]
+            lbl1.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            desc = plain_text(opt.get("desc") or "")
+            widgets_to_bind = [row, left, lbl1_row, lbl1]
             if desc:
                 lbl2 = tk.Label(left, text=desc, font=(UI_FONT, 8),
                                 bg=row_bg, fg=(P["faint"] if dis else "#6b5744"),
@@ -5095,6 +6021,14 @@ class XiaoguoGame:
         self._info_sig = None
         self._drawn_decor_sig = None
         self._drawn_struct_sig = None
+        self._drawn_view_sig = None
+        self._drawn_fog_sig = None
+        self.cam_x = 0.0
+        self.cam_y = 0.0
+        self._pan_candidate = None
+        self._panning = False
+        self._shown_unlocked_rect = tuple(self.sim.unlocked_rect)
+        self._hud_rects = {}
         self._last_autosave = time.perf_counter()
         self._refresh_vars()
         self._refresh_side(force_info=True)
@@ -5123,7 +6057,7 @@ class XiaoguoGame:
         except Exception:
             pass
         top = tk.Toplevel(self.win)
-        top.title(title)
+        top.title(plain_text(title))
         top.configure(bg=PALETTE["panel"])
         top.transient(self.win)
         fit_window(top, width, height, min_w=480, min_h=360)
@@ -5149,7 +6083,7 @@ class XiaoguoGame:
         return top, txt
 
     def _open_archive(self):
-        top, txt = self._make_scroll_window("archive", "📜 史册 — 小国寡民", 680, 640)
+        top, txt = self._make_scroll_window("archive", "史册 — 小国寡民", 680, 640)
         if txt is None:
             return
         s = self.sim
@@ -5194,16 +6128,24 @@ class XiaoguoGame:
         txt.config(state=tk.DISABLED)
 
     def _open_villagers(self):
-        top, txt = self._make_scroll_window("villagers", "👥 村民名册 — 小国寡民", 620, 560)
+        top, txt = self._make_scroll_window("villagers", "村民名册 — 小国寡民", 620, 560)
         if txt is None:
             return
         s = self.sim
-        tier_key, icon, name = s.mood_tier()
+        tier_key, _icon, name = s.mood_tier()
         workers = [p for p in s.population if p.get("job")]
         idle = [p for p in s.population if not p.get("job")]
         txt.insert(tk.END, f"{s.era_str}\n", "h1")
         txt.insert(tk.END, f"人口 {len(s.population)} / 床位 {s.housing_capacity()}；工人 {len(workers)}，闲置 {len(idle)}；"
-                           f"民心 {icon} {name}（{int(s.satisfaction_score())}/100）。\n", "b")
+                           f"民心 {name}（{int(s.satisfaction_score())}/100）。\n", "b")
+        r0, r1, c0, c1 = s.unlocked_rect
+        land_txt = f"已探明土地 {r1 - r0 + 1}×{c1 - c0 + 1}"
+        nxt = s.next_expansion_info()
+        if nxt:
+            land_txt += f"；下一块云雾会在人口达到 {nxt['threshold']} 口时从{('东','北','西','南')['ENWS'.index(nxt['side'])]}边散开。"
+        else:
+            land_txt += "；整片 45×45 天地都已探明。"
+        txt.insert(tk.END, land_txt + "\n", "body")
         txt.insert(tk.END, f"民兵：健康 {s.healthy_militia()} 人，受伤 {len([u for u in s.injured_militia if u > s.total_hours])} 人（3 人/校场，不占生产；受伤一年归队）。\n\n", "body")
         if not s.population:
             txt.insert(tk.END, "村里一个人也没有。\n", "dim")
@@ -5217,7 +6159,7 @@ class XiaoguoGame:
         txt.config(state=tk.DISABLED)
 
     def _open_help(self):
-        top, txt = self._make_scroll_window("help", "？ 玩法说明 — 小国寡民", 680, 640)
+        top, txt = self._make_scroll_window("help", "玩法说明 — 小国寡民", 680, 640)
         if txt is None:
             return
         def h2(t): txt.insert(tk.END, t + "\n", "h2")
@@ -5227,9 +6169,12 @@ class XiaoguoGame:
         b("· 新开局时（首次进入、顶栏「重开」或灭国后「重开」）先选开局模式：「从零开始」是一片空草地和第一间茅屋（木 60 / 石 30 / 粮 50 / 钱 15）；「旧村残骸」接手 7×7 的半圈旧石墙（三处断壁、一扇旧城门、一口旧井）和旧屋基（木 46 / 石 26 / 粮 46 / 钱 12），城墙还没合围，要自己补口子。")
         b("· 下方选建筑，再点地图上的空格子建造；木墙/石墙/城门可在地图上按住左键拖成一条线，逐格排队（每格 4 游戏小时，城门 6 小时）。")
         b("· 排队中的墙在地图上显示进度条和小工；点击它可以取消并全额退款。右键或 Esc 取消当前建造模式。")
-        b("· 顶栏：⏸ 暂停、1× / 2× / 4× 调速；空格暂停/继续，数字键 1/2/4 调速，0 暂停。1× 下 1 天 30 秒，1 季 3 天，1 年 12 天（约 6 分钟）。")
+        b("· 顶栏：暂停、1× / 2× / 4× 调速；空格暂停/继续，数字键 1/2/4 调速，0 暂停。1× 下 1 天 30 秒，1 季 3 天，1 年 12 天（约 6 分钟）。")
+        b("· 云海大世界：整张地图 45×45 格，初始只有村子周围 9×9 土地露在云外；人口达到 4 / 6 / 8 / 10 / 13 / 16 / 20 / 24 / 28 / 32 / 36 / 40 口时，云雾依次向东、北、西、南散开一块新土地（每次约 5 格宽），最多可探明 39×39，最外圈永远留给云海。")
+        b("· 看四周：在空地或云海上按住左键拖动，或按方向键 / WASD 平移镜头；地图左上角「回村」立刻回到村子中心，「新地」看向刚解锁的土地（还没解锁时会提示下一块需要多少口人）。右上角显示当前已探明尺寸和下一块所需人口。云雾遮住的格子不能建造或排队城墙。")
+        b("· 旧存档会自动搬到 45×45 新世界中心：原来的 20×20 土地完整保留为已解锁区域，村子、城墙、库存、人口、史册都不会丢。")
         b("· 点地图上的建筑可看详情：修墙、集市买卖、查看工人与居住人数。点顶栏「名册」看每个村民的住所和工作。")
-        b("· 选中已建成的建筑，面板下方有「⛏ 拆除这座建筑」：确认后拆掉并腾出格子；普通建筑返还五成建材（城墙按剩余耐久折算），旧村残骸不返还，仓满时多出的回收料会浪费。拆仓库会降低仓储上限、超出库存会散失；拆居所前要确保原住户在其他屋子有空床位；山匪来袭时不能拆。")
+        b("· 选中已建成的建筑，面板下方有「拆除这座建筑」：确认后拆掉并腾出格子；普通建筑返还五成建材（城墙按剩余耐久折算），旧村残骸不返还，仓满时多出的回收料会浪费。拆仓库会降低仓储上限、超出库存会散失；拆居所前要确保原住户在其他屋子有空床位；山匪来袭时不能拆。")
         h2("二、资源与建筑")
         b("· 四种资源：木材、石料、粮食、铜钱；初始各自上限 200，每座仓库 +300，超出上限的产出会浪费。")
         b("· 生产建筑需要 1 名工人（有闲置村民会自动上工）。伐木场、采石场、农田、集市、仓库归生产；居所、公共、防御各有用处。")
