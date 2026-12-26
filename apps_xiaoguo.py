@@ -2,7 +2,8 @@
 """《小国寡民》—— MiniOS Lite 内置休闲建造国家类小游戏。
 
 纯逻辑（VillageSim）与 Tkinter 界面（XiaoguoGame）分层：
-  * 20×20 俯视格子地图，2D 手绘羊皮纸风；
+  * 20×20 斜 45° 2.5D 等距沙盘，手绘立体村庄视角；
+  * 开局两种模式：从零开始 / 旧村残骸（残破旧城墙、旧井与旧屋基）；
   * 采集 → 建造 → 人口增长 → 满意度 → 解锁建筑 → 继续采集；
   * 山匪小人在图上可见，走到墙边自动暂停并弹决策卡；
   * 三条灭国路径（粮尽 / 人散 / 城破）各自独立计时，黄纸→橙纸→红纸；
@@ -330,6 +331,7 @@ class VillageSim:
         self.save_path = Path(save_path) if save_path else Path(SAVE_PATH)
         self.now_func = now_func if now_func is not None else time.time
         self._inside_cache = None
+        self.loaded_from_save = False
         self.last_offline_gain = {k: 0.0 for k in RES_KEYS}
         self.archive = []
         self._init_defaults()
@@ -341,6 +343,7 @@ class VillageSim:
                         data = json.load(f)
                     self._load_state(data)
                     loaded = True
+                    self.loaded_from_save = True
             except Exception:
                 loaded = False
             if loaded:
@@ -378,6 +381,7 @@ class VillageSim:
         self.milestones = []
         self.milestone_ids = []
         self.archive = list(getattr(self, "archive", []) or [])
+        self.start_mode = "scratch"
         self.grain_prod_year = 0.0
         self.grain_need_year = 0.0
         self.pop_year_start = 0
@@ -412,29 +416,51 @@ class VillageSim:
         self.game_over = False
         self.ending_path = None
 
-    def new_game(self, keep_archive=True, push_intro=True):
+    def new_game(self, keep_archive=True, push_intro=True, mode="scratch"):
         archive = [dict(r) for r in self.archive] if keep_archive else []
         self._init_defaults()
         self.archive = archive
         self._inside_cache = None
+        if mode not in GAME_MODES:
+            mode = "scratch"
+        self.start_mode = mode
         # 初始：王二、李婶和村里第一间茅屋
         hut = self._make_building("hut", 10, 10)
         self.next_raid_year = RAID_FIRST_YEAR
         self.injured_militia = []
         for nm in ("王二", "李婶"):
             self.population.append({"name": nm, "home": hut["uid"], "job": None})
+        if mode == "ruins":
+            self._apply_ruins_start()
         self._assign_jobs()
         self.peak_pop = len(self.population)
         self.pop_year_start = len(self.population)
-        self._log(f"{self.nation}{cn_year(self.year)}年，春。王二和李婶在村中搭起第一间茅屋，算是落了脚。",
-                  tag="开篇")
+        if mode == "ruins":
+            self._log("旧村的石墙还歪歪斜斜立着，王二和李婶清出一间茅屋，在残垣里重新落了脚。",
+                      tag="开篇")
+        else:
+            self._log(f"{self.nation}{cn_year(self.year)}年，春。王二和李婶在村中搭起第一间茅屋，算是落了脚。",
+                      tag="开篇")
         if push_intro:
             self._unlock_milestone("first_hut")
         self.frozen = bool(self.pending_dialogs)
 
+    def _apply_ruins_start(self):
+        """旧村残骸开局：旧石墙 / 旧城门 / 断壁 / 旧井，以及少量旧屋基装饰。"""
+        self.resources = {"wood": 46.0, "stone": 26.0, "grain": 46.0, "coin": 12.0}
+        for r, c, kind, frac in RUIN_WALLS:
+            if self.building_at(r, c) is not None:
+                continue
+            b = self._make_building(kind, r, c)
+            b["hp"] = float(b["max_hp"]) * float(frac)
+        # 一口还冒着水的旧井
+        if self.building_at(9, 9) is None:
+            self._make_building("well", 9, 9)
+        self._inside_cache = None
+
     def _load_state(self, data):
         self._init_defaults()
-        transient = {"version"}
+        transient = {"version", "loaded_from_save"}
         for k, v in data.items():
             if k in transient:
                 continue
@@ -450,7 +476,8 @@ class VillageSim:
         self.frozen = bool(self.pending_dialogs) or bool(self.game_over)
 
     def to_dict(self):
-        skip = {"rng", "save_path", "now_func", "_inside_cache", "last_offline_gain"}
+        skip = {"rng", "save_path", "now_func", "_inside_cache", "last_offline_gain",
+                "loaded_from_save"}
         out = {k: v for k, v in self.__dict__.items() if k not in skip}
         out["version"] = SAVE_VERSION
         return out
@@ -489,11 +516,11 @@ class VillageSim:
                 gains[k] = after - before
         return gains
 
-    def restart_after_ending(self):
+    def restart_after_ending(self, mode="scratch"):
         arc = [dict(r) for r in self.archive]
         self._init_defaults()
         self.archive = arc
-        self.new_game(keep_archive=True, push_intro=True)
+        self.new_game(keep_archive=True, push_intro=True, mode=mode)
         self.save()
 
     # ------------------------- 时间 / 纪元 -------------------------
@@ -2348,19 +2375,22 @@ PALETTE = {
 SAVE_PATH = Path(__file__).resolve().parent / "data" / "xiaoguo_save.json"
 
 
-WINDOW_W = 948
-WINDOW_H = 690
-SIDE_W = 360
-INFO_H = 148
+WINDOW_W = 1200
+WINDOW_H = 720
+SIDE_W = 368
+INFO_H = 152
 HAND_FONT = "楷体"
+MAP_W = 796
+MAP_H = 606
+MAP_PX = MAP_W  # 旧代码兼容别名（原为正方形 560）
 
 # 2.5D 斜 45° 等距投影：格子 (r,c) 的中心 = (OX + (c-r)*HW, OY + (c+r)*HH)
-# 20×20 的整张地图呈菱形，宽 40*HW=540、高 40*HH=460，底下再加一层地形厚度。
-ISO_OX = 280.0
-ISO_OY = 80.0
-ISO_HW = 13.5
-ISO_HH = 11.5
-ISO_SLAB = 12.0
+# 20×20 的整张地图呈菱形：宽 40*HW=760、高 40*HH=580，底下再加一层地形厚度。
+ISO_OX = 398.0
+ISO_OY = 17.0
+ISO_HW = 19.0
+ISO_HH = 14.5
+ISO_SLAB = 14.0
 
 CATEGORY_FILL = {
     "居所": "#e7c69f",
@@ -2377,25 +2407,54 @@ TONE_STYLE = {
     "ending": ("#eadcc2", "#7e2b20", "#3d2e20"),
 }
 
-# 2.5D 建筑体块：h=墙体高度(px)，roof_h=屋顶高度(px)，样式 none=平顶、hip=攒尖屋顶、plot=田地
+# 2.5D 建筑体块：h=墙体高度(px)，roof_h=屋顶高度(px)
 ISO_STYLE = {
-    "hut": {"h": 10, "roof_h": 9, "style": "hip", "wall": "#dac59a", "roof": "#b6854b"},
-    "wood_house": {"h": 16, "roof_h": 11, "style": "hip", "wall": "#d2b183", "roof": "#8e5a3c"},
-    "brick_house": {"h": 20, "roof_h": 12, "style": "hip", "wall": "#d8ccba", "roof": "#7b4b41"},
-    "lumber": {"h": 12, "roof_h": 8, "style": "hip", "wall": "#c49b6b", "roof": "#7c5636"},
-    "quarry": {"h": 9, "roof_h": 0, "style": "quarry", "wall": "#b4ada1", "roof": "#c2bcb0"},
-    "farm": {"h": 3, "roof_h": 0, "style": "plot", "wall": "#c9ad5d", "roof": "#d8bd66"},
-    "market": {"h": 12, "roof_h": 8, "style": "hip", "wall": "#e0cda6", "roof": "#b95a40"},
-    "warehouse": {"h": 16, "roof_h": 7, "style": "hip", "wall": "#c8ae85", "roof": "#806b51"},
-    "well": {"h": 7, "roof_h": 0, "style": "well", "wall": "#b8b1a4", "roof": "#7fb2c4"},
-    "school": {"h": 16, "roof_h": 10, "style": "hip", "wall": "#ddcfae", "roof": "#6f808a"},
-    "stage": {"h": 10, "roof_h": 8, "style": "hip", "wall": "#b98255", "roof": "#9b3c32"},
-    "ancestral": {"h": 16, "roof_h": 11, "style": "hip", "wall": "#cebea5", "roof": "#5e6e5b"},
-    "wood_wall": {"h": 17, "roof_h": 0, "style": "wall", "wall": "#bd8c55", "roof": "#cd9d64"},
-    "stone_wall": {"h": 21, "roof_h": 0, "style": "wall", "wall": "#a49f95", "roof": "#b8b3a9"},
-    "gate": {"h": 23, "roof_h": 8, "style": "gate", "wall": "#9a7755", "roof": "#6d4b35"},
-    "watchtower": {"h": 40, "roof_h": 11, "style": "hipslim", "wall": "#b08453", "roof": "#6c4b31"},
-    "school_yard": {"h": 4, "roof_h": 0, "style": "plot", "wall": "#c2a678", "roof": "#b0905f"},
+    "hut": {"h": 15, "roof_h": 14, "style": "thatch", "wall": "#e6d4ae", "roof": "#cc9f58", "trim": "#8a6234"},
+    "wood_house": {"h": 21, "roof_h": 15, "style": "hip", "wall": "#dcbf93", "roof": "#9c6040", "trim": "#6b4224", "chimney": True},
+    "brick_house": {"h": 26, "roof_h": 16, "style": "hip", "wall": "#e2d6c2", "roof": "#8f5a4c", "trim": "#5c382e", "windows": 2, "chimney": True},
+    "lumber": {"h": 17, "roof_h": 11, "style": "hip", "wall": "#cfa474", "roof": "#7e5738", "trim": "#5b3a21"},
+    "quarry": {"h": 10, "roof_h": 0, "style": "quarry", "wall": "#b9b3a6", "roof": "#cbc5b9", "trim": "#777165"},
+    "farm": {"h": 4, "roof_h": 0, "style": "plot", "wall": "#cfb26a", "roof": "#dcc27a", "trim": "#8f753f"},
+    "market": {"h": 14, "roof_h": 10, "style": "market", "wall": "#e3d1ac", "roof": "#b8513d", "trim": "#7a4c30"},
+    "warehouse": {"h": 22, "roof_h": 11, "style": "barn", "wall": "#cdb58c", "roof": "#84705a", "trim": "#5c4935"},
+    "well": {"h": 9, "roof_h": 0, "style": "well", "wall": "#b9b2a4", "roof": "#8b5b3c", "trim": "#5f4a36"},
+    "school": {"h": 22, "roof_h": 14, "style": "hip", "wall": "#e5d8bb", "roof": "#6c7f8c", "trim": "#3f4f59", "windows": 2},
+    "stage": {"h": 15, "roof_h": 12, "style": "stage", "wall": "#a95a45", "roof": "#8f3931", "trim": "#6a2a24"},
+    "ancestral": {"h": 22, "roof_h": 15, "style": "temple", "wall": "#d6c7ab", "roof": "#5e7260", "trim": "#7c3a2c"},
+    "wood_wall": {"h": 20, "roof_h": 0, "style": "wall", "wall": "#bb8a52", "roof": "#d2a36a", "trim": "#7a5229"},
+    "stone_wall": {"h": 25, "roof_h": 0, "style": "wall", "wall": "#a8a295", "roof": "#c2bcb0", "trim": "#6d685e"},
+    "gate": {"h": 27, "roof_h": 11, "style": "gate", "wall": "#a1805d", "roof": "#6e4d36", "trim": "#4b3120"},
+    "watchtower": {"h": 46, "roof_h": 14, "style": "tower", "wall": "#b68756", "roof": "#6b4b32", "trim": "#4c3320"},
+    "school_yard": {"h": 5, "roof_h": 0, "style": "plot", "wall": "#c9ad7d", "roof": "#d7bd8c", "trim": "#8b6c42"},
+}
+
+# 开局模式：从零开始 / 旧村残骸
+GAME_MODES = {
+    "scratch": {
+        "name": "从零开始", "icon": "🌱", "short": "从零开始",
+        "desc": "一片空地，王二和李婶搭起第一间茅屋，从第一块木料开始。",
+    },
+    "ruins": {
+        "name": "旧村残骸", "icon": "🏚", "short": "旧村残骸",
+        "desc": "不知哪一年留下的旧村：断墙半圯、旧井还在。收拾收拾，还能住人。",
+    },
+}
+
+# 旧村残骸开局：7×7 旧墙圈（r,c ∈ 7..13）上的残存墙段 / 断壁。
+# 数值为耐久比例；0 表示只剩断壁残基（可以修，也可以留着当缺口）。
+RUIN_WALLS = (
+    (7, 7, "stone_wall", 0.55), (7, 8, "stone_wall", 0.42), (7, 9, "stone_wall", 0.60),
+    (7, 11, "stone_wall", 0.35), (7, 12, "stone_wall", 0.48), (7, 13, "stone_wall", 0.28),
+    (8, 13, "stone_wall", 0.0),
+    (9, 13, "stone_wall", 0.50), (10, 13, "stone_wall", 0.22), (11, 13, "wood_wall", 0.45),
+    (12, 13, "stone_wall", 0.45), (13, 12, "stone_wall", 0.32), (13, 11, "stone_wall", 0.58),
+    (13, 10, "gate", 0.40), (13, 9, "stone_wall", 0.0), (13, 8, "stone_wall", 0.40),
+    (13, 7, "stone_wall", 0.25), (12, 7, "stone_wall", 0.0), (11, 7, "stone_wall", 0.52),
+    (10, 7, "stone_wall", 0.36), (9, 7, "stone_wall", 0.58), (8, 7, "wood_wall", 0.55),
+)
+RUIN_DECOR = {
+    (8, 8): "ruin_pillar", (8, 11): "ruin_floor",
+    (11, 8): "ruin_floor", (11, 12): "ruin_pillar", (12, 11): "ruin_floor",
 }
 
 
@@ -2412,7 +2471,7 @@ class XiaoguoGame:
             self.win = top
         self.win.title(f"🏘 {APP_TITLE}")
         self.win.configure(bg=PALETTE["bg"])
-        fit_window(self.win, WINDOW_W, WINDOW_H, min_w=WINDOW_W, min_h=660)
+        fit_window(self.win, WINDOW_W, WINDOW_H, min_w=1080, min_h=680)
         self.win.resizable(False, False)
 
         self.sim = VillageSim(load_save=True)
@@ -2433,6 +2492,7 @@ class XiaoguoGame:
         self._dialog_id = None
         self._overlay = None
         self._nation_entry = None
+        self._mode_flow = None
         self._info_sig = None
         self._last_log_sig = None
         self._flash_msg = ""
@@ -2455,6 +2515,10 @@ class XiaoguoGame:
         self._update_hint()
         self._refresh_vars()
         self._refresh_side(force_info=True)
+        # 全新开局（没有读到旧存档）：先让玩家选开局模式
+        if not getattr(self.sim, "loaded_from_save", True):
+            self._open_mode_select({"kind": "startup", "from_ending": False,
+                                    "cancelable": False, "save_on_close": False})
 
         self.win.bind("<KeyPress>", self._on_key)
         self.win.bind("<Destroy>", self._on_destroy, add="+")
@@ -2557,7 +2621,7 @@ class XiaoguoGame:
         # 主体：地图 + 侧栏
         self.body = tk.Frame(self.win, bg=P["bg"])
         self.body.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
-        self.cv = tk.Canvas(self.body, width=MAP_PX, height=MAP_PX, bg="#e2d5b3",
+        self.cv = tk.Canvas(self.body, width=MAP_W, height=MAP_H, bg="#e9dfc6",
                             highlightthickness=2, highlightbackground=P["map_border"])
         self.cv.pack(side=tk.LEFT)
         self.cv.bind("<ButtonPress-1>", self._on_map_press)
@@ -2632,53 +2696,87 @@ class XiaoguoGame:
         return out
 
     def _draw_map_base(self):
-        P = PALETTE
         cv = self.cv
         cv.delete("all")
-        # 底景：暖色桌面 + 地图底座投影
-        cv.create_oval(ISO_OX - 262, ISO_OY + 64, ISO_OX + 262, ISO_OY + 512,
-                       fill="#d3c5a1", outline="", tags="base")
+        cv.configure(bg="#e9dfc6")
         G = GRID - 1
         top = (ISO_OX, ISO_OY - ISO_HH)
         right = (ISO_OX + (G + 1) * ISO_HW, ISO_OY + G * ISO_HH)
         bottom = (ISO_OX, ISO_OY + (2 * G + 1) * ISO_HH)
         left = (ISO_OX - (G + 1) * ISO_HW, ISO_OY + G * ISO_HH)
         T = ISO_SLAB
-        # 整块地形板的厚度（左前侧面亮、右前侧面暗），一上来就有“立体沙盘”的感觉
-        cv.create_polygon(self._iso_poly([left, bottom, (bottom[0], bottom[1] + T), (left[0], left[1] + T)]),
-                          fill="#8d7957", outline="#6f5d42", width=1, tags="base")
-        cv.create_polygon(self._iso_poly([bottom, right, (right[0], right[1] + T), (bottom[0], bottom[1] + T)]),
-                          fill="#766246", outline="#5d4c35", width=1, tags="base")
-        # 土层线
-        for dy, col_l, col_r in ((4.5, "#a18b66", "#8a7352"), (8.5, "#9a835f", "#83704f")):
-            cv.create_line(left[0], left[1] + dy, bottom[0], bottom[1] + dy, fill=col_l, width=1, tags="base")
-            cv.create_line(bottom[0], bottom[1] + dy, right[0], right[1] + dy, fill=col_r, width=1, tags="base")
-        # 菱形地格
+        # 1) 沙盘下的两层台面投影（实色，干净不脏）
+        ccx, ccy = ISO_OX, (top[1] + bottom[1]) / 2.0
+        for grow, dy, col in ((1.028, 24.0, "#dacdad"), (1.015, 15.0, "#cdbc98")):
+            pts = [(ccx + (p[0] - ccx) * grow, ccy + (p[1] - ccy) * grow + dy)
+                   for p in (top, right, bottom, left)]
+            cv.create_polygon(self._iso_poly(pts), fill=col, outline="", tags="base")
+        # 2) 地形底座：草皮唇边 + 土层侧壁（左前亮 / 右前暗）
+        cv.create_polygon(self._iso_poly([left, bottom,
+                                          (bottom[0], bottom[1] + 4.5), (left[0], left[1] + 4.5)]),
+                          fill="#8d9a62", outline="#6f7b4b", width=1, tags="base")
+        cv.create_polygon(self._iso_poly([bottom, right,
+                                          (right[0], right[1] + 4.5), (bottom[0], bottom[1] + 4.5)]),
+                          fill="#7e8b56", outline="#647044", width=1, tags="base")
+        cv.create_polygon(self._iso_poly([(left[0], left[1] + 4.5), (bottom[0], bottom[1] + 4.5),
+                                          (bottom[0], bottom[1] + T), (left[0], left[1] + T)]),
+                          fill="#a58a61", outline="#7c6546", width=1, tags="base")
+        cv.create_polygon(self._iso_poly([(bottom[0], bottom[1] + 4.5), (right[0], right[1] + 4.5),
+                                          (right[0], right[1] + T), (bottom[0], bottom[1] + T)]),
+                          fill="#8d7350", outline="#685338", width=1, tags="base")
+        # 土层线与侧面小石子
+        for dy, col_l, col_r in ((9.0, "#b2966c", "#9c8160"), (12.0, "#97805c", "#866d4e")):
+            cv.create_line(left[0] + 2, left[1] + dy, bottom[0] - 2, bottom[1] + dy,
+                           fill=col_l, width=1, tags="base")
+            cv.create_line(bottom[0] + 2, bottom[1] + dy, right[0] - 2, right[1] + dy,
+                           fill=col_r, width=1, tags="base")
+        for t in (0.22, 0.44, 0.63, 0.81):
+            px = left[0] + (bottom[0] - left[0]) * t
+            py = left[1] + (bottom[1] - left[1]) * t + 7.6
+            cv.create_oval(px - 2.2, py, px + 2.2, py + 2.6, fill="#c0a67c", outline="", tags="base")
+            px2 = bottom[0] + (right[0] - bottom[0]) * t
+            py2 = bottom[1] + (right[1] - bottom[1]) * t + 7.6
+            cv.create_oval(px2 - 2.0, py2, px2 + 2.0, py2 + 2.4, fill="#a98f6a", outline="", tags="base")
+        # 3) 菱形地格：中央泥土地 / 过渡草 / 外围草地 / 边缘深草
         for r in range(GRID):
             for c in range(GRID):
                 cx, cy = self._iso_center(r, c)
                 edge = (r in (0, GRID - 1) or c in (0, GRID - 1))
                 dist = max(abs(r - 10), abs(c - 10))
                 if edge:
-                    fill = "#bab583" if (r + c) % 2 == 0 else "#b3ae7d"
-                elif dist <= 2:
-                    fill = "#ddcca9" if (r + c) % 2 == 0 else "#d6c4a0"
-                elif dist == 3:
-                    fill = "#d3cb9d" if (r + c) % 2 == 0 else "#cdc596"
+                    fill = "#bdc885" if (r + c) % 2 == 0 else "#b6c17d"
+                elif dist <= 3:
+                    fill = "#e3d0a9" if (r + c) % 2 == 0 else "#dcc8a0"
+                elif dist == 4:
+                    fill = "#d2cf95" if (r + c) % 2 == 0 else "#cbca8d"
                 else:
-                    fill = "#d0d09b" if (r + c) % 2 == 0 else "#c9c994"
-                pts = self._iso_diamond(r, c)
-                cv.create_polygon(self._iso_poly(pts), fill=fill, outline="#b3aa7e", width=1, tags="base")
-                # 零星草叶 / 小石子
-                if not edge and dist > 3 and (r * 7 + c * 13) % 9 == 0:
-                    gx = cx - 4 + ((r * 5 + c * 3) % 8)
-                    gy = cy + 1 + ((r * 3 + c * 7) % 4)
-                    cv.create_line(gx, gy + 3, gx - 2, gy, fill="#a6a873", tags="base")
-                    cv.create_line(gx, gy + 3, gx + 1, gy - 1, fill="#a6a873", tags="base")
-                    cv.create_line(gx + 3, gy + 3, gx + 4, gy + 1, fill="#a6a873", tags="base")
-        # 地图外沿描一圈深色，强调整块沙盘
+                    fill = "#d0d691" if (r + c) % 2 == 0 else "#c8ce87"
+                cv.create_polygon(self._iso_poly(self._iso_diamond(r, c)),
+                                  fill=fill, outline="", tags="base")
+                if dist <= 3:
+                    if (r * 7 + c * 11) % 13 == 0:
+                        px = cx - 5 + ((r * 5 + c * 3) % 9)
+                        py = cy - 1 + ((r * 3 + c * 7) % 4)
+                        cv.create_oval(px - 1.8, py - 1.0, px + 1.8, py + 1.2,
+                                       fill="#cdb88f", outline="", tags="base")
+                elif not edge or (r + c) % 2 == 0:
+                    if (r * 11 + c * 7) % 4 == 0:
+                        gx = cx - 6 + ((r * 5 + c * 3) % 11)
+                        gy = cy + 2 + ((r * 3 + c * 7) % 3)
+                        for dx, dy, col in ((-2.4, 0.0, "#9ca968"), (0.2, -1.5, "#93a061"),
+                                            (2.6, 0.4, "#9ca968")):
+                            cv.create_line(gx + dx, gy, gx + dx + dx * 0.4, gy + dy - 3.0,
+                                           fill=col, width=1, tags="base")
+                if not edge and dist > 4 and (r * 13 + c * 5 + 3) % 17 == 0:
+                    fx = cx - 3 + ((r * 7 + c * 2) % 7)
+                    fy = cy - 2 + ((r * 3 + c * 5) % 4)
+                    for dx, dy, col in ((-2.5, 1.0, "#f5edd6"), (1.8, 0.6, "#f2d778"),
+                                        (0.0, -2.0, "#e9b3aa")):
+                        cv.create_oval(fx + dx - 1.3, fy + dy - 1.3, fx + dx + 1.3, fy + dy + 1.3,
+                                       fill=col, outline="", tags="base")
+        # 整块沙盘外沿描边
         cv.create_polygon(self._iso_poly([top, right, bottom, left]),
-                          fill="", outline="#9b8b66", width=1, tags="base")
+                          fill="", outline="#897a59", width=1, tags="base")
 
     # ------------------------------ 鼠标命中（屏幕 → 2.5D 地格） ------------------------------
     def _cell_from_screen(self, x, y):
@@ -2698,16 +2796,18 @@ class XiaoguoGame:
         if not st:
             return False
         cx, cy = self._iso_center(b["r"], b["c"])
-        hw = ISO_HW * (0.55 if st["style"] == "hipslim" else 0.82)
-        top_y = cy - st["h"] - st.get("roof_h", 0) - ISO_HH * 0.45
+        narrow = st["style"] == "tower"
+        hw = ISO_HW * (0.62 if narrow else 0.86)
+        top_h = st["h"] + (14 if narrow else 0) + st.get("roof_h", 0)
+        top_y = cy - top_h - ISO_HH * 0.45
         # 竖直的棱柱投影（近似）：从屋顶到基座菱形下沿
         if abs(x - cx) > hw:
             return False
-        if y < top_y or y > cy + ISO_HH * 0.6:
+        if y < top_y or y > cy + ISO_HH * 0.62:
             return False
         # 底部菱形区域精确判断；上方屋顶区域按矩形判断
         if y > cy - ISO_HH * 0.4:
-            return abs(x - cx) / hw + abs(y - cy) / (ISO_HH * 0.82) <= 1.0
+            return abs(x - cx) / hw + abs(y - cy) / (ISO_HH * 0.86) <= 1.0
         return True
 
     def _pick_cell(self, x, y):
@@ -2911,7 +3011,8 @@ class XiaoguoGame:
         sig = (self.build_mode, sel, queued_sig, b_sig, res_bucket,
                s.red_active, s.trade_rate(), s.mood_tier()[0], len(s.inside_set),
                s.has_standing_barrier(), s.next_raid_year if not s.raid else "raid",
-               s.goal.get("type") if s.goal else None)
+               s.goal.get("type") if s.goal else None,
+               getattr(s, "start_mode", "scratch"))
         if not force and sig == self._info_sig:
             return
         self._info_sig = sig
@@ -3027,7 +3128,9 @@ class XiaoguoGame:
 
         # 默认：村子概况
         tier_key, tier_icon, tier_name = s.mood_tier()
-        title("🏘", s.era_str)
+        mode_short = GAME_MODES.get(getattr(s, "start_mode", "scratch"),
+                                    GAME_MODES["scratch"])["short"]
+        title("🏘", s.era_str, mode_short)
         pop = len(s.population)
         text(f"国中 {pop} 口 · 床位 {s.housing_capacity()} 张 · 民心{tier_name}（{int(s.satisfaction_score())}/100）。",
              fg=P["ink"], font=(UI_FONT, 9, "bold"))
@@ -3099,11 +3202,11 @@ class XiaoguoGame:
         s = self.sim
         self._layer_tag = "struct"
         cv.delete("struct")
-        # 城内格子铺一层暖金色，像被城墙罩住一样
+        # 城内格子铺一层淡淡的暖金色，像被城墙罩住一样
         for key in inside:
             r, c = key_cell(key)
-            pts = self._iso_diamond(r, c, scale=0.94)
-            cv.create_polygon(self._iso_poly(pts), fill="#f1dc9f", stipple="gray25",
+            pts = self._iso_diamond(r, c, scale=0.95)
+            cv.create_polygon(self._iso_poly(pts), fill="#eedc9f",
                               outline="", tags="struct")
         items = [(it["r"] + it["c"], 1, "queued", it) for it in s.wall_queue]
         for key, b in s.buildings.items():
@@ -3147,9 +3250,9 @@ class XiaoguoGame:
         for item in s.wall_queue:
             if item.get("hours_total", 0) > 0:
                 cx, cy = self._iso_center(item["r"], item["c"])
-                tt_y = cy - ISO_HH * 0.72 - 12.0
+                tt_y = cy - ISO_HH * 0.68 - 20.0
                 prog = max(0.0, min(1.0, 1.0 - item["hours_left"] / item["hours_total"]))
-                self._draw_bar(cv, cx - 10, tt_y - 16, 20, 3.0, prog, P["accent"], tags="dyn")
+                self._draw_bar(cv, cx - 12, tt_y - 15, 24, 3.4, prog, P["accent"], tags="dyn")
         if s.wall_queue:
             item = s.wall_queue[0]
             frac = max(0.0, min(1.0, 1.0 - item["hours_left"] / max(0.01, item["hours_total"])))
@@ -3157,8 +3260,8 @@ class XiaoguoGame:
             x1, y1 = self._iso_center(item["r"], item["c"])
             f = min(1.0, frac * 1.35)
             px = x0 + (x1 - x0) * f
-            py = y0 + (y1 - y0) * f - 3
-            cv.create_text(px, py, text="🚶", font=("Segoe UI Emoji", 12), tags="dyn")
+            py = y0 + (y1 - y0) * f - 1
+            self._draw_worker(cv, px, py)
         bandits, siege_info = self._raid_visuals()
         for depth, px, py, tool in sorted(bandits, key=lambda t: t[0]):
             self._draw_bandit(cv, px, py, tool)
@@ -3174,61 +3277,136 @@ class XiaoguoGame:
                                   width=2, tags="dyn")
         if inside:
             txt = f"⛨ 城墙内 {len(inside)} 格 · 受保护"
-            self._draw_pill(cv, 8, MAP_PX - 26, txt, bg="#3d5a3a", fg=P["cream"])
+            self._draw_pill(cv, 8, MAP_H - 27, txt, bg="#3d5a3a", fg=P["cream"])
         pill = self._status_pill()
         if pill:
             txt, bg = pill
             w = max(120, 14 + len(txt) * 11)
-            self._draw_pill(cv, MAP_PX - 8 - w, MAP_PX - 26, txt, bg=bg, fg=P["cream"], fixed_w=w)
+            self._draw_pill(cv, MAP_W - 8 - w, MAP_H - 27, txt, bg=bg, fg=P["cream"], fixed_w=w)
 
     def _decor_kind(self, r, c, inside):
+        if getattr(self.sim, "start_mode", "scratch") == "ruins" and (r, c) in RUIN_DECOR:
+            return RUIN_DECOR[(r, c)]
         dist = max(abs(r - 10), abs(c - 10))
         if dist <= 3 or cell_key(r, c) in inside:
             return None
-        h = (r * 37 + c * 19 + 11) % 29
+        h = (r * 37 + c * 19 + 11) % 34
         if h in (0, 1):
             return "pine"
-        if h in (3, 4):
+        if h in (2, 3):
+            return "tree"
+        if h in (4, 5, 6):
             return "bush"
-        if h == 6:
+        if h in (7, 8):
             return "rock"
+        if h in (9, 10, 11):
+            return "flowers"
         return None
 
     def _draw_decor(self, cv, r, c, kind):
         cx, cy = self._iso_center(r, c)
-        # 落在地上的小影子
-        cv.create_oval(cx - 5, cy - 0.5, cx + 5, cy + 3.5, fill="#6f6043",
-                       stipple="gray50", outline="", tags=self._layer_tag)
+        tag = self._layer_tag
+        ground_shadow = "#c7b58f" if max(abs(r - 10), abs(c - 10)) <= 3 else "#b4b685"
+        if kind == "ruin_floor":
+            # 旧屋基：碎成几块的青石地基
+            for dx, dy, pts, col in (
+                (0, 0, [(-9, 0), (0, -5.2), (9, 0), (0, 5.2)], "#c5baa3"),
+                (-6, 6, [(-5, 0), (0, -2.6), (6, 1.0), (0, 4.6)], "#b8ad96"),
+                (8, -3, [(-4.5, 0.8), (0.4, -2.2), (5, 0.4), (0.2, 3.4)], "#cfc4ac"),
+            ):
+                cv.create_polygon(self._iso_poly([(cx + dx + x, cy + dy + y) for x, y in pts]),
+                                  fill=col, outline="#8f8471", width=1, tags=tag)
+            cv.create_line(cx - 5, cy - 0.5, cx - 1, cy + 0.6, cx + 3, cy - 1.4,
+                           fill="#8f8471", width=1, tags=tag)
+            for gx, gy in ((cx - 6, cy - 3), (cx + 5, cy + 3)):
+                cv.create_line(gx, gy, gx - 1.6, gy - 4, fill="#849358", width=1, tags=tag)
+                cv.create_line(gx + 1, gy, gx + 2.4, gy - 3.4, fill="#96a566", width=1, tags=tag)
+            return
+        if kind == "ruin_pillar":
+            # 半截断柱 + 柱础
+            cv.create_polygon(self._iso_poly(self._iso_diamond(r, c, scale=0.5)),
+                              fill="#cfc4ab", outline="#9a8f7a", width=1, tags=tag)
+            hw, hh = ISO_HW * 0.28, ISO_HH * 0.28
+            T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy - 1, hw, hh, 11.0)
+            cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill="#bdb29c",
+                              outline="#817765", width=1, tags=tag)
+            cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill="#a59881",
+                              outline="#817765", width=1, tags=tag)
+            # 断裂的柱顶（锯齿）
+            cv.create_polygon(self._iso_poly([Lt, Tt, (Tt[0] + 1.5, Tt[1] - 2.2),
+                                              (cx, Bt[1] - 1.0), (Lt[0] + 2.0, Lt[1] - 1.6)]),
+                              fill="#d3c8b2", outline="#817765", width=1, tags=tag)
+            cv.create_line(L[0] + 1, L[1] - 6, L[0] + 4, L[1] - 5, fill="#8f8471", tags=tag)
+            return
+        if kind == "flowers":
+            cv.create_oval(cx - 8, cy - 1.5, cx + 8, cy + 3.8, fill=ground_shadow, outline="", tags=tag)
+            colors = ("#f7f0dd", "#f1d06c", "#e7aaa2", "#f7f0dd")
+            for i, (dx, dy) in enumerate(((-5, 1), (0, -2), (5, 1), (2.5, 3))):
+                bx, by = cx + dx, cy + dy
+                cv.create_line(bx, by, bx - 0.8, by - 6.0, fill="#7c9951", width=1, tags=tag)
+                cv.create_oval(bx - 3.4, by - 9.2, bx + 1.8, by - 4.6,
+                               fill=colors[i % len(colors)], outline="#9a8560", tags=tag)
+                cv.create_oval(bx - 1.6, by - 7.6, bx - 0.2, by - 6.2, fill="#d9a13d",
+                               outline="", tags=tag)
+            return
         if kind == "rock":
+            cv.create_oval(cx - 8, cy - 1.5, cx + 9, cy + 4, fill=ground_shadow, outline="", tags=tag)
             cv.create_polygon(self._iso_poly([
-                (cx - 5, cy + 1), (cx - 3.5, cy - 4), (cx + 1.5, cy - 5.5),
-                (cx + 5, cy - 0.5), (cx + 2.5, cy + 3), (cx - 2, cy + 3)]),
-                fill="#a8a294", outline="#7e786c", width=1, tags=self._layer_tag)
-            cv.create_line(cx - 3, cy - 3, cx + 1, cy - 1, fill="#c3bdaf", tags=self._layer_tag)
-        elif kind == "bush":
-            for dx, dy, rr in ((-3, 0, 4), (2.5, 0.2, 4), (0, -2.4, 4.6)):
-                cv.create_oval(cx + dx - rr, cy + dy - rr, cx + dx + rr, cy + dy + rr * 0.8,
-                               fill="#8ca35f", outline="#637a41", tags=self._layer_tag)
-            cv.create_oval(cx - 2.5, cy - 5.5, cx + 1, cy - 2.5, fill="#a4b878",
-                           outline="", tags=self._layer_tag)
-        else:  # 松树
-            cv.create_rectangle(cx - 1.2, cy - 3, cx + 1.2, cy + 1.5, fill="#7c5a39",
-                                outline="#5a3f26", tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([(cx - 7, cy - 2), (cx, cy - 13), (cx + 7, cy - 2)]),
-                              fill="#6d8a4d", outline="#4f6a38", width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([(cx - 6, cy - 7), (cx, cy - 17), (cx + 6, cy - 7)]),
-                              fill="#7f9c5b", outline="#4f6a38", width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([(cx - 4.5, cy - 12), (cx, cy - 21), (cx + 4.5, cy - 12)]),
-                              fill="#92ae6b", outline="#55713c", width=1, tags=self._layer_tag)
+                (cx - 8, cy + 2), (cx - 6, cy - 5), (cx - 1, cy - 8.5),
+                (cx + 5, cy - 6), (cx + 8.5, cy), (cx + 4, cy + 4), (cx - 3.5, cy + 4.2)]),
+                fill="#a8a39a", outline="#777168", width=1, tags=tag)
+            cv.create_polygon(self._iso_poly([
+                (cx - 6, cy - 5), (cx - 1, cy - 8.5), (cx + 5, cy - 6), (cx + 1, cy - 3)]),
+                fill="#c6c0b5", outline="", tags=tag)
+            cv.create_line(cx + 1, cy - 3, cx + 3, cy + 2.5, fill="#7c766d", tags=tag)
+            cv.create_oval(cx + 10, cy + 1.5, cx + 14, cy + 4, fill="#b9b3a8", outline="#7c766d", tags=tag)
+            return
+        if kind == "bush":
+            cv.create_oval(cx - 9, cy - 1.5, cx + 9, cy + 4.2, fill=ground_shadow, outline="", tags=tag)
+            for dx, dy, rr, col in ((-3.5, 0, 5.4, "#7b9858"), (3.5, 0.6, 5.0, "#718f50"),
+                                    (0, -3.4, 6.2, "#88a664")):
+                cv.create_oval(cx + dx - rr, cy + dy - rr, cx + dx + rr, cy + dy + rr * 0.78,
+                               fill=col, outline="#557039", tags=tag)
+            cv.create_oval(cx - 4.5, cy - 8.4, cx - 0.5, cy - 4.6, fill="#a5c181",
+                           outline="", tags=tag)
+            return
+        if kind == "tree":
+            cv.create_oval(cx - 11, cy - 2.5, cx + 11, cy + 5.0, fill=ground_shadow, outline="", tags=tag)
+            cv.create_polygon(self._iso_poly([(cx - 2.4, cy + 2.5), (cx - 1.4, cy - 8),
+                                              (cx + 1.6, cy - 8), (cx + 2.6, cy + 2.5)]),
+                              fill="#7c5838", outline="#573c24", width=1, tags=tag)
+            cv.create_oval(cx - 12, cy - 22, cx + 12, cy - 2, fill="#6d8a4e",
+                           outline="#4c6737", tags=tag)
+            cv.create_oval(cx - 8, cy - 26.5, cx + 8.5, cy - 8, fill="#7f9d5c",
+                           outline="#55723e", tags=tag)
+            cv.create_oval(cx - 7.5, cy - 25.5, cx - 0.5, cy - 16.5, fill="#98b574",
+                           outline="", tags=tag)
+            if (r * 3 + c * 5) % 3 == 0:
+                for fx, fy in ((cx + 4.5, cy - 13), (cx - 3.5, cy - 8.5), (cx + 1.5, cy - 19)):
+                    cv.create_oval(fx - 1.6, fy - 1.6, fx + 1.6, fy + 1.6, fill="#d98b3d",
+                                   outline="#955a24", tags=tag)
+            return
+        # pine
+        cv.create_oval(cx - 10, cy - 2.5, cx + 10, cy + 4.8, fill=ground_shadow, outline="", tags=tag)
+        cv.create_polygon(self._iso_poly([(cx - 2.0, cy + 3), (cx - 1.2, cy - 7),
+                                          (cx + 1.4, cy - 7), (cx + 2.2, cy + 3)]),
+                          fill="#765334", outline="#513a23", width=1, tags=tag)
+        for half, tip, base, col_l, col_r in ((1, -17, 1, "#789658", "#5f7d45"),
+                                              (2, -23, -7, "#85a462", "#6a8a4f"),
+                                              (3, -29, -13, "#97b572", "#7a9a5a")):
+            cv.create_polygon(self._iso_poly([(cx - 10.5, cy + base), (cx, cy + tip), (cx, cy + base)]),
+                              fill=col_l, outline="#4b6636", width=1, tags=tag)
+            cv.create_polygon(self._iso_poly([(cx, cy + base), (cx, cy + tip), (cx + 10.5, cy + base)]),
+                              fill=col_r, outline="#4b6636", width=1, tags=tag)
 
     def _draw_queued_wall(self, cv, item):
         cx, cy = self._iso_center(item["r"], item["c"])
         P = PALETTE
         pts = self._iso_diamond(item["r"], item["c"], scale=0.92)
-        cv.create_polygon(self._iso_poly(pts), fill="#f4e7c9", stipple="gray50",
+        cv.create_polygon(self._iso_poly(pts), fill="#f3e7cc",
                           outline=P["accent"], dash=(3, 2), width=1, tags=self._layer_tag)
-        hw, hh = ISO_HW * 0.72, ISO_HH * 0.72
-        h = 12.0
+        hw, hh = ISO_HW * 0.66, ISO_HH * 0.66
+        h = 16.0
         T = (cx, cy - hh); R = (cx + hw, cy); B = (cx, cy + hh); L = (cx - hw, cy)
         Lt = (L[0], L[1] - h); Bt = (B[0], B[1] - h); Rt = (R[0], R[1] - h); Tt = (T[0], T[1] - h)
         cv.create_polygon(self._iso_poly([Lt, Bt, Rt, Tt]), fill="#eadcbd",
@@ -3238,7 +3416,7 @@ class XiaoguoGame:
         cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill="#c7b28c",
                           outline=P["accent"], dash=(2, 2), width=1, tags=self._layer_tag)
         info = BUILDINGS[item["kind"]]
-        cv.create_text(cx, Tt[1] - 6, text=info["icon"], font=("Segoe UI Emoji", 10),
+        cv.create_text(cx, Tt[1] - 8, text=info["icon"], font=("Segoe UI Emoji", 11),
                        tags=self._layer_tag)
 
     def _draw_build_preview(self, cv):
@@ -3250,29 +3428,29 @@ class XiaoguoGame:
         valid = (in_grid(r, c) and s.building_at(r, c) is None
                  and s.queued_at(r, c) is None and s.can_afford(info["cost"]))
         if not valid:
-            cv.create_polygon(self._iso_poly(pts), fill="#e8b3a6", stipple="gray50",
+            cv.create_polygon(self._iso_poly(pts), fill="#e7c3b8",
                               outline=P["accent"], width=2, dash=(4, 2), tags=self._layer_tag)
             cv.create_line(pts[0][0], pts[0][1], pts[2][0], pts[2][1],
                            fill=P["accent"], width=2, tags=self._layer_tag)
             cv.create_line(pts[3][0], pts[3][1], pts[1][0], pts[1][1],
                            fill=P["accent"], width=2, tags=self._layer_tag)
             return
-        cv.create_polygon(self._iso_poly(pts), fill="#fbf2dc", stipple="gray50",
-                          outline="#3d7a3d", width=2, tags=self._layer_tag)
+        cv.create_polygon(self._iso_poly(pts), fill="#fbf2dc", outline="#3d7a3d",
+                          width=2, tags=self._layer_tag)
         st = ISO_STYLE[self.build_mode]
         cx, cy = self._iso_center(r, c)
-        hw, hh = ISO_HW * 0.72, ISO_HH * 0.72
-        h = max(7.0, float(st["h"]))
+        hw, hh = ISO_HW * 0.68, ISO_HH * 0.68
+        h = max(8.0, float(st["h"]))
         T = (cx, cy - hh); R = (cx + hw, cy); B = (cx, cy + hh); L = (cx - hw, cy)
         Lt = (L[0], L[1] - h); Bt = (B[0], B[1] - h); Rt = (R[0], R[1] - h); Tt = (T[0], T[1] - h)
-        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill="#f2e6c8", stipple="gray50",
+        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill="#f2e6c8",
                           outline="#3d7a3d", dash=(3, 2), width=1, tags=self._layer_tag)
-        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill="#dfd0ae", stipple="gray50",
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill="#dfd0ae",
                           outline="#3d7a3d", dash=(3, 2), width=1, tags=self._layer_tag)
-        cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill="#f7eed7", stipple="gray50",
+        cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill="#f7eed7",
                           outline="#3d7a3d", dash=(3, 2), width=1, tags=self._layer_tag)
-        top_y = Tt[1] - st.get("roof_h", 0) - 7
-        cv.create_text(cx, max(10.0, top_y), text=info["icon"], font=("Segoe UI Emoji", 12),
+        top_y = Tt[1] - st.get("roof_h", 0) - 9
+        cv.create_text(cx, max(12.0, top_y), text=info["icon"], font=("Segoe UI Emoji", 13),
                        tags=self._layer_tag)
 
     def _raid_visuals(self):
@@ -3307,8 +3485,8 @@ class XiaoguoGame:
                 rr, cc = pos_at(bd.get("prog", 0.0))
                 px = ISO_OX + (cc - rr) * ISO_HW + ((idx % 2) * 7.0) - 3.5
                 py = ISO_OY + (cc + rr) * ISO_HH + ((idx // 2) * 3.0) - 1.0
-                px = max(10.0, min(MAP_PX - 10.0, px))
-                py = max(24.0, min(MAP_PX - 14.0, py))
+                px = max(10.0, min(MAP_W - 10.0, px))
+                py = max(24.0, min(MAP_H - 16.0, py))
                 out.append((rr + cc + 0.01, px, py, tool_txt if idx == 0 else ""))
             return out, None
         if r["phase"] == "siege":
@@ -3335,8 +3513,8 @@ class XiaoguoGame:
                 depth_off = (idx // 3) * 4.0
                 px = tx + dx * (ISO_HW * 1.02 + depth_off) + ppx * along
                 py = ty + dy * (ISO_HH * 1.02 + depth_off * 0.6) + ppy * along + 3.5
-                px = max(10.0, min(MAP_PX - 10.0, px))
-                py = max(24.0, min(MAP_PX - 14.0, py))
+                px = max(10.0, min(MAP_W - 10.0, px))
+                py = max(24.0, min(MAP_H - 16.0, py))
                 out.append((tr + tc + 0.55 + depth_off * 0.01, px, py,
                             tool_txt if idx == 0 else ""))
             frac = max(0.0, min(1.0, r.get("siege_elapsed", 0.0) / max(0.01, r.get("siege_hours", 12.0))))
@@ -3370,199 +3548,613 @@ class XiaoguoGame:
         Rt = (R[0], R[1] - h); Tt = (T[0], T[1] - h)
         return T, R, B, L, Tt, Rt, Bt, Lt
 
+    def _pt_lerp(self, a, b, t):
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+
+    def _face_pt(self, a, b, t, up=0.0):
+        """along a→b 上取 t 处，再竖直抬高 up 像素"""
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t - up)
+
     def _draw_shadow(self, cv, r, c, scale=0.86, dx=3.0, dy=3.5):
+        dist = max(abs(r - 10), abs(c - 10))
+        col = "#c7b58f" if dist <= 3 else ("#c1b58c" if dist == 4 else "#b4b685")
         pts = self._iso_diamond(r, c, scale=scale)
         pts = [(x + dx, y + dy) for x, y in pts]
-        cv.create_polygon(self._iso_poly(pts), fill="#6f6043", stipple="gray50",
-                          outline="", tags=self._layer_tag)
+        cv.create_polygon(self._iso_poly(pts), fill=col, outline="", tags=self._layer_tag)
+
+    def _draw_roof_hip(self, cv, cx, cy, hw, hh, h, rh, roof, ridge=0.44, over=1.12,
+                       thatch=False):
+        """四坡屋顶（带出檐和屋脊）：左后坡受光、右前坡背光。"""
+        tag = self._layer_tag
+        hw_e, hh_e = hw * over, hh * over
+        yb = cy - h
+        Tt = (cx, yb - hh_e); Rt = (cx + hw_e, yb)
+        Bt = (cx, yb + hh_e); Lt = (cx - hw_e, yb)
+        A = (cx + hw_e * ridge, yb - hh_e * ridge - rh)
+        Bp = (cx - hw_e * ridge, yb + hh_e * ridge - rh)
+        cv.create_polygon(self._iso_poly([Tt, Rt, A]), fill=shade(roof, 4),
+                          outline=shade(roof, -48), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Lt, Tt, A, Bp]), fill=shade(roof, 18),
+                          outline=shade(roof, -46), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Bt, Rt, A, Bp]), fill=shade(roof, -8),
+                          outline=shade(roof, -50), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Lt, Bt, Bp]), fill=shade(roof, -20),
+                          outline=shade(roof, -50), width=1, tags=tag)
+        for t in (0.34, 0.67):
+            p1 = self._pt_lerp(Lt, Bp, t); p2 = self._pt_lerp(Tt, A, t)
+            cv.create_line(p1[0], p1[1], p2[0], p2[1], fill=shade(roof, -26), width=1, tags=tag)
+            q1 = self._pt_lerp(Bt, Bp, t); q2 = self._pt_lerp(Rt, A, t)
+            cv.create_line(q1[0], q1[1], q2[0], q2[1], fill=shade(roof, -32), width=1, tags=tag)
+        cv.create_line(Bp[0], Bp[1], A[0], A[1], fill=shade(roof, 36), width=2, tags=tag)
+        if thatch:
+            for t in (0.14, 0.34, 0.54, 0.74, 0.92):
+                p = self._pt_lerp(Lt, Bt, t)
+                cv.create_line(p[0], p[1] + 1, p[0] - 0.6, p[1] + 4.5,
+                               fill=shade(roof, -30), tags=tag)
+                q = self._pt_lerp(Bt, Rt, t)
+                cv.create_line(q[0], q[1] + 1, q[0] + 0.6, q[1] + 4.5,
+                               fill=shade(roof, -36), tags=tag)
+        return (Lt, Tt, Rt, Bt, A, Bp)
+
+    def _draw_house_body(self, cv, cx, cy, hw, hh, h, wall, trim, windows=1, door=True):
+        tag = self._layer_tag
+        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hh, h)
+        # 左墙（受光）/ 右墙（背光）
+        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill=wall,
+                          outline=shade(wall, -54), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill=shade(wall, -17),
+                          outline=shade(wall, -54), width=1, tags=tag)
+        # 墙脚基座
+        pl = min(4.4, max(2.2, h * 0.17))
+        cv.create_polygon(self._iso_poly([L, B, (B[0], B[1] - pl), (L[0], L[1] - pl)]),
+                          fill=shade(wall, -9), outline="", tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, (R[0], R[1] - pl), (B[0], B[1] - pl)]),
+                          fill=shade(wall, -27), outline="", tags=tag)
+        # 檐下阴影线
+        for A2, B2, col in ((L, B, shade(wall, -34)), (B, R, shade(wall, -46))):
+            p1 = self._face_pt(A2, B2, 0.03, h - 1.8); p2 = self._face_pt(A2, B2, 0.97, h - 1.8)
+            cv.create_line(p1[0], p1[1], p2[0], p2[1], fill=col, width=1, tags=tag)
+        # 前棱
+        cv.create_line(B[0], B[1], Bt[0], Bt[1], fill=shade(wall, -42), width=1, tags=tag)
+        # 左面窗（暖光）
+        centers = [] if windows <= 0 else ([0.5] if windows == 1 else [0.30, 0.70])
+        span = 0.09 if windows <= 1 else 0.072
+        for tc in centers:
+            a = self._face_pt(L, B, tc - span, 0); b = self._face_pt(L, B, tc + span, 0)
+            up0 = max(pl + 1.4, h * 0.40); up1 = h * 0.76
+            win = [(a[0], a[1] - up0), (b[0], b[1] - up0),
+                   (b[0], b[1] - up1), (a[0], a[1] - up1)]
+            cv.create_polygon(self._iso_poly(win), fill="#f8e7b2",
+                              outline=trim, width=1.3, tags=tag)
+            m1 = self._face_pt(L, B, tc, up0); m2 = self._face_pt(L, B, tc, up1)
+            cv.create_line(m1[0], m1[1], m2[0], m2[1], fill=trim, width=1, tags=tag)
+            if h >= 20:
+                mu = (up0 + up1) / 2.0
+                c1 = self._face_pt(L, B, tc - span, mu); c2 = self._face_pt(L, B, tc + span, mu)
+                cv.create_line(c1[0], c1[1], c2[0], c2[1], fill=trim, width=1, tags=tag)
+        # 右面小门
+        if door:
+            ft = 0.115; dh = min(h * 0.56, 12.5)
+            a = self._face_pt(B, R, 0.5 - ft, 0); b = self._face_pt(B, R, 0.5 + ft, 0)
+            pts = [(a[0], a[1]), (a[0], a[1] - dh), (b[0], b[1] - dh), (b[0], b[1])]
+            cv.create_polygon(self._iso_poly(pts), fill="#4a3020",
+                              outline="#2f1d10", width=1, tags=tag)
+            # 门楣
+            l1 = self._face_pt(B, R, 0.5 - ft - 0.03, dh + 1.4)
+            l2 = self._face_pt(B, R, 0.5 + ft + 0.03, dh + 1.4)
+            cv.create_line(l1[0], l1[1], l2[0], l2[1], fill=trim, width=2, tags=tag)
+            # 门缝
+            m0 = self._face_pt(B, R, 0.5, 0.6); m1 = self._face_pt(B, R, 0.5, dh - 0.8)
+            cv.create_line(m0[0], m0[1], m1[0], m1[1], fill="#6b4a30", width=1, tags=tag)
+        return T, R, B, L, Tt, Rt, Bt, Lt
+
+    def _draw_chimney(self, cv, cx, cy, hw, hh, h, rh, color="#a08469"):
+        tag = self._layer_tag
+        bx = cx + hw * 0.44; by = cy - hh * 0.2 - h - rh * 0.52
+        w = 3.2; hc = 10.0
+        cv.create_rectangle(bx - w, by - hc, bx + w, by + 1.5, fill=color,
+                            outline=shade(color, -45), tags=tag)
+        cv.create_rectangle(bx - w - 1.4, by - hc - 2.4, bx + w + 1.4, by - hc + 0.4,
+                            fill=shade(color, -16), outline=shade(color, -48), tags=tag)
+        cv.create_oval(bx + 0.5, by - hc - 9.5, bx + 5.0, by - hc - 5.0, fill="#efe8d7",
+                       outline="", tags=tag)
+        cv.create_oval(bx + 4.0, by - hc - 16.5, bx + 8.2, by - hc - 11.0, fill="#efe8d7",
+                       outline="", tags=tag)
+
+    def _draw_crate(self, cv, cx, cy, hw=6.0, h=8.0):
+        tag = self._layer_tag
+        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hw * 0.72, h)
+        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill="#c8a16d",
+                          outline="#7a5a36", width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill="#a8814f",
+                          outline="#7a5a36", width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill="#dcb986",
+                          outline="#7a5a36", width=1, tags=tag)
+        cv.create_line(Lt[0], Lt[1], Bt[0], Bt[1], fill="#8f6a3f", width=1, tags=tag)
+
+    def _draw_stone_block(self, cv, cx, cy, s):
+        tag = self._layer_tag
+        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, s, s * 0.72, s * 0.9)
+        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill="#c2bcb0",
+                          outline="#7f796d", width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill="#a8a295",
+                          outline="#7f796d", width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill="#d6d0c4",
+                          outline="#7f796d", width=1, tags=tag)
+
+    def _draw_plot(self, cv, b, cx, cy, wall, roof, trim, h):
+        tag = self._layer_tag
+        self._draw_shadow(cv, b["r"], b["c"], scale=0.84, dx=2.2, dy=2.8)
+        hw, hh = ISO_HW * 0.78, ISO_HH * 0.78
+        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hh, max(3.4, h))
+        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill=shade(wall, -8),
+                          outline=shade(wall, -42), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill=shade(wall, -24),
+                          outline=shade(wall, -42), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill=roof,
+                          outline=shade(roof, -30), width=1, tags=tag)
+        if b["kind"] == "farm":
+            season = self.sim.season_idx
+            crop_cols = (("#7fae55", "#9ac36c"), ("#5d9440", "#79ab56"),
+                         ("#dfa739", "#c48c26"), ("#b8ac82", "#a3976f"))
+            c1, c2 = crop_cols[season % 4]
+            for t in (0.22, 0.50, 0.78):
+                a = self._pt_lerp(Tt, Lt, t); bb = self._pt_lerp(Rt, Bt, t)
+                cv.create_line(a[0], a[1], bb[0], bb[1], fill=shade(roof, -26), width=1, tags=tag)
+                for s in (0.18, 0.40, 0.62, 0.84):
+                    p = self._pt_lerp(a, bb, s)
+                    if season == 0:
+                        cv.create_line(p[0], p[1], p[0], p[1] - 3.2, fill=c1, tags=tag)
+                        cv.create_line(p[0], p[1] - 1.2, p[0] - 2.0, p[1] - 3.6, fill=c2, tags=tag)
+                        cv.create_line(p[0], p[1] - 1.2, p[0] + 2.0, p[1] - 3.6, fill=c2, tags=tag)
+                    elif season == 1:
+                        cv.create_oval(p[0] - 2.4, p[1] - 3.4, p[0] + 2.4, p[1] + 0.6,
+                                       fill=c1, outline="", tags=tag)
+                        cv.create_oval(p[0] - 1.2, p[1] - 3.0, p[0] + 0.8, p[1] - 1.4,
+                                       fill=c2, outline="", tags=tag)
+                    elif season == 2:
+                        cv.create_line(p[0], p[1], p[0] - 1.0, p[1] - 4.2,
+                                       fill="#b2872e", tags=tag)
+                        cv.create_oval(p[0] - 2.2, p[1] - 7.0, p[0] + 2.2, p[1] - 1.8,
+                                       fill=c1, outline=c2, tags=tag)
+                    else:
+                        cv.create_line(p[0], p[1], p[0], p[1] - 2.6, fill=c1, tags=tag)
+                        cv.create_line(p[0] - 1.8, p[1], p[0] + 1.8, p[1], fill=c2, tags=tag)
+            for px, py in (Lt, Bt, Rt):
+                cv.create_line(px, py, px, py - 4.5, fill="#8c6a3f", width=1.6, tags=tag)
+            return
+        # 校场：三面靶子 + 小红旗
+        for fx, fy in ((cx - hw * 0.55, cy - h * 0.4), (cx + 1.0, cy - h * 0.9),
+                       (cx + hw * 0.55, cy - h * 0.35)):
+            cv.create_line(fx, fy, fx, fy - 12, fill="#6b4b2f", width=1.8, tags=tag)
+            cv.create_oval(fx - 4.4, fy - 17, fx + 4.4, fy - 8.4, fill="#f3e9d2",
+                           outline="#8f3b2e", width=1.4, tags=tag)
+            cv.create_oval(fx - 2.2, fy - 14.8, fx + 2.2, fy - 10.6, fill="#b84133",
+                           outline="", tags=tag)
+        for fx in (cx - hw * 0.82, cx + hw * 0.82):
+            cv.create_line(fx, cy - 1.5, fx, cy - 14.5, fill="#6b4b2f", width=1.5, tags=tag)
+            cv.create_polygon(self._iso_poly([(fx, cy - 14.5), (fx + 7, cy - 12),
+                                              (fx, cy - 9.5)]),
+                              fill="#a63d2f", outline="", tags=tag)
+
+    def _draw_well(self, cv, b, cx, cy, wall, roof, trim):
+        tag = self._layer_tag
+        self._draw_shadow(cv, b["r"], b["c"], scale=0.68, dx=2.4, dy=3.0)
+        rx = ISO_HW * 0.46; ry = ISO_HH * 0.50
+        cy0 = cy + 2.0
+        cv.create_oval(cx - rx * 1.08, cy0 - ry + 3, cx + rx * 1.08, cy0 + ry + 6,
+                       fill="#a79f90", outline="#7b7568", tags=tag)
+        cv.create_oval(cx - rx * 1.08, cy0 - ry, cx + rx * 1.08, cy0 + ry + 1,
+                       fill="#c9c2b4", outline="#7b7568", tags=tag)
+        cv.create_oval(cx - rx * 0.68, cy0 - ry * 0.68, cx + rx * 0.68, cy0 + ry * 0.68,
+                       fill="#8e8779", outline="#7b7568", tags=tag)
+        cv.create_oval(cx - rx * 0.58, cy0 - ry * 0.58 + 2, cx + rx * 0.58, cy0 + ry * 0.58 + 1,
+                       fill="#5b9ab2", outline="#3f7489", tags=tag)
+        cv.create_oval(cx - rx * 0.42, cy0 - ry * 0.40 + 1.5, cx - rx * 0.02, cy0 - ry * 0.06 + 1.5,
+                       fill="#86bdd0", outline="", tags=tag)
+        top_y = cy0 - 24
+        for sx in (-rx * 0.9, rx * 0.9):
+            cv.create_line(cx + sx, cy0, cx + sx * 0.68, top_y + 7, fill="#6b4a2f",
+                           width=2.4, tags=tag)
+        cv.create_line(cx - rx * 0.62, top_y + 8, cx + rx * 0.62, top_y + 8, fill="#5a3d27",
+                       width=2, tags=tag)
+        self._draw_roof_hip(cv, cx, top_y + 2, ISO_HW * 0.52, ISO_HH * 0.48, 0, 10, roof,
+                            ridge=0.36, over=1.04)
+        cv.create_line(cx, top_y + 1, cx, cy0 - 8, fill="#3d2e20", width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([(cx - 3.6, cy0 - 12), (cx - 2.8, cy0 - 4.6),
+                                          (cx + 2.8, cy0 - 4.6), (cx + 3.6, cy0 - 12)]),
+                          fill="#9a6c44", outline="#573b23", tags=tag)
+
+    def _draw_quarry(self, cv, b, cx, cy, wall, roof, trim):
+        tag = self._layer_tag
+        self._draw_shadow(cv, b["r"], b["c"], scale=0.86, dx=2.6, dy=3.2)
+        hw, hh = ISO_HW * 0.80, ISO_HH * 0.80
+        h = 7.0
+        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hh, h)
+        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill=shade(wall, -10),
+                          outline=shade(wall, -42), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill=shade(wall, -26),
+                          outline=shade(wall, -42), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill=roof,
+                          outline=shade(roof, -34), width=1, tags=tag)
+        for ox, oy, s in ((-8, cy - 6, 5.0), (2, cy - 8, 6.2), (9, cy - 4, 4.2)):
+            self._draw_stone_block(cv, cx + ox, oy, s)
+        # 木吊架
+        cv.create_line(cx - hw * 0.55, cy - 6, cx - hw * 0.32, cy - 32, fill="#6b4a2f",
+                       width=2.4, tags=tag)
+        cv.create_line(cx + hw * 0.22, cy - 8, cx - hw * 0.32, cy - 32, fill="#5a3d27",
+                       width=2.0, tags=tag)
+        cv.create_line(cx - hw * 0.55, cy - 29, cx + hw * 0.10, cy - 29, fill="#6b4a2f",
+                       width=2.2, tags=tag)
+        cv.create_line(cx + hw * 0.02, cy - 29, cx + hw * 0.02, cy - 12, fill="#3d2e20",
+                       width=1, tags=tag)
+        cv.create_oval(cx + hw * 0.02 - 3, cy - 15, cx + hw * 0.02 + 3, cy - 9,
+                       fill="#b7b0a2", outline="#716b60", tags=tag)
+
+    def _draw_market(self, cv, b, cx, cy, wall, roof, trim):
+        tag = self._layer_tag
+        self._draw_shadow(cv, b["r"], b["c"], scale=0.86, dx=2.6, dy=3.2)
+        hw, hh = ISO_HW * 0.78, ISO_HH * 0.78
+        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw * 0.94, hh * 0.86, 8.0)
+        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill=wall,
+                          outline=shade(wall, -45), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill=shade(wall, -20),
+                          outline=shade(wall, -45), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill="#ead9b6",
+                          outline=trim, width=1, tags=tag)
+        # 摊上的货品
+        ty = cy - 8.0
+        for dx, dy, col in ((-9, -2, "#d77a3b"), (-4, -4, "#cf5a47"), (2, -3, "#e0b84a"),
+                            (8, -2, "#7fa354"), (-1, 2, "#c98a4c")):
+            cv.create_oval(cx + dx - 2.3, ty + dy - 2.0, cx + dx + 2.3, ty + dy + 2.0,
+                           fill=col, outline="#6b5032", tags=tag)
+        # 立柱
+        for px in (cx - hw * 0.86, cx + hw * 0.86):
+            cv.create_line(px, cy + 3, px, cy - 28, fill=trim, width=2.4, tags=tag)
+        cv.create_line(cx, cy + hh * 0.8, cx, cy - 30, fill=trim, width=2.2, tags=tag)
+        # 红白条纹遮阳棚
+        cyc = cy - 29
+        hw_c, hh_c = hw * 1.16, hh * 0.98
+        Tt2 = (cx, cyc - hh_c); Rt2 = (cx + hw_c, cyc)
+        Bt2 = (cx, cyc + hh_c); Lt2 = (cx - hw_c, cyc)
+        for i in range(6):
+            s0, s1 = i / 6.0, (i + 1) / 6.0
+            p1 = self._pt_lerp(Tt2, Lt2, s0); p2 = self._pt_lerp(Tt2, Lt2, s1)
+            p3 = self._pt_lerp(Rt2, Bt2, s1); p4 = self._pt_lerp(Rt2, Bt2, s0)
+            col = roof if i % 2 == 0 else "#f3e6c8"
+            cv.create_polygon(self._iso_poly([p1, p2, p3, p4]), fill=col, outline="", tags=tag)
+        cv.create_polygon(self._iso_poly([Tt2, Rt2, Bt2, Lt2]), fill="",
+                          outline=trim, width=1.4, tags=tag)
+        for t in (0.16, 0.36, 0.56, 0.76, 0.92):
+            p = self._pt_lerp(Lt2, Bt2, t); q = self._pt_lerp(Bt2, Rt2, t)
+            cv.create_line(p[0], p[1], p[0], p[1] + 3.2, fill=roof, tags=tag)
+            cv.create_line(q[0], q[1], q[0], q[1] + 3.2, fill=roof, tags=tag)
+        self._draw_crate(cv, cx - hw * 1.02, cy + hh * 0.40, 5.5, 7.0)
+
+    def _draw_stage(self, cv, b, cx, cy, wall, roof, trim):
+        tag = self._layer_tag
+        self._draw_shadow(cv, b["r"], b["c"], scale=0.88, dx=2.6, dy=3.2)
+        hw, hh = ISO_HW * 0.82, ISO_HH * 0.82
+        h_p = 6.0
+        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hh, h_p)
+        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill="#c19366",
+                          outline="#7c5837", width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill="#a67b51",
+                          outline="#7c5837", width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill="#d8b184",
+                          outline="#7c5837", width=1, tags=tag)
+        # 红柱（台前与两角）
+        base_y = cy - h_p
+        for px, py in ((cx - hw * 0.76, base_y + hh * 0.08), (cx + hw * 0.76, base_y + hh * 0.08),
+                       (cx, base_y + hh * 0.70)):
+            cv.create_line(px, py, px, py - 20, fill="#9c3f33", width=3.0, tags=tag)
+        # 后台红幕
+        cv.create_polygon(self._iso_poly([(cx - hw * 0.42, base_y + 1),
+                                          (cx - hw * 0.42, base_y - 20),
+                                          (cx + hw * 0.42, base_y - 23),
+                                          (cx + hw * 0.42, base_y - 2)]),
+                          fill="#7c2c27", outline="#5a1f1b", width=1, tags=tag)
+        self._draw_roof_hip(cv, cx, cy - h_p, hw * 0.94, hh * 0.94, 20.0, 12.0, roof,
+                            ridge=0.36, over=1.14)
+        # 檐下两盏小红灯笼
+        for sx in (-hw * 0.82, hw * 0.82):
+            cv.create_line(cx + sx, base_y - 19, cx + sx, base_y - 15, fill="#4a3220",
+                           width=1, tags=tag)
+            cv.create_oval(cx + sx - 2.4, base_y - 15.5, cx + sx + 2.4, base_y - 10.0,
+                           fill="#c8422f", outline="#7a2318", tags=tag)
+
+    def _draw_tower(self, cv, b, cx, cy, wall, roof, trim, h, rh):
+        tag = self._layer_tag
+        self._draw_shadow(cv, b["r"], b["c"], scale=0.62, dx=3.4, dy=3.8)
+        hw, hh = ISO_HW * 0.48, ISO_HH * 0.48
+        h1 = h * 0.56
+        self._draw_house_body(cv, cx, cy, hw, hh, h1, wall, trim, windows=0, door=False)
+        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hh, h1)
+        for A2, B2 in ((L, B), (B, R)):
+            a0 = self._face_pt(A2, B2, 0.15, 2); a1 = self._face_pt(A2, B2, 0.85, h1 - 2)
+            b0 = self._face_pt(A2, B2, 0.15, h1 - 2); b1 = self._face_pt(A2, B2, 0.85, 2)
+            cv.create_line(a0[0], a0[1], a1[0], a1[1], fill=shade(wall, -42), width=1, tags=tag)
+            cv.create_line(b0[0], b0[1], b1[0], b1[1], fill=shade(wall, -48), width=1, tags=tag)
+        ft = 0.16; dh = 9.0
+        a = self._face_pt(B, R, 0.5 - ft, 0); bb = self._face_pt(B, R, 0.5 + ft, 0)
+        cv.create_polygon(self._iso_poly([(a[0], a[1]), (a[0], a[1] - dh),
+                                          (bb[0], bb[1] - dh), (bb[0], bb[1])]),
+                          fill="#4a3020", outline="#2f1d10", width=1, tags=tag)
+        # 中层挑台
+        cy1 = cy - h1
+        hw2, hh2 = hw * 1.30, hh * 1.30
+        T2, R2, B2, L2, Tt2, Rt2, Bt2, Lt2 = self._iso_box_faces(cx, cy1 + 2.5, hw2, hh2, 3.0)
+        cv.create_polygon(self._iso_poly([L2, B2, Bt2, Lt2]), fill="#c99769",
+                          outline=trim, width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B2, R2, Rt2, Bt2]), fill="#a97b50",
+                          outline=trim, width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([Tt2, Rt2, Bt2, Lt2]), fill="#dfb383",
+                          outline=trim, width=1, tags=tag)
+        for A2, B2f in ((Lt2, Bt2), (Bt2, Rt2)):
+            p1 = self._face_pt(A2, B2f, 0.15, 6); p2 = self._face_pt(A2, B2f, 0.85, 6)
+            cv.create_line(p1[0], p1[1], p2[0], p2[1], fill=trim, width=1, tags=tag)
+            for t in (0.15, 0.5, 0.85):
+                q = self._face_pt(A2, B2f, t, 0); q2 = self._face_pt(A2, B2f, t, 6)
+                cv.create_line(q[0], q[1], q2[0], q2[1], fill=trim, width=1.4, tags=tag)
+        # 上层小楼与屋顶
+        cy2 = cy1 - 1.0
+        hw_u, hh_u = hw * 0.84, hh * 0.84
+        h2 = 12.0
+        self._draw_house_body(cv, cx, cy2, hw_u, hh_u, h2, wall, trim, windows=1, door=False)
+        self._draw_roof_hip(cv, cx, cy2, hw_u, hh_u, h2, rh, roof, ridge=0.38, over=1.24)
+        top_y = cy2 - h2 - rh - 2
+        cv.create_line(cx, top_y, cx, top_y - 11, fill="#5a3d27", width=1.5, tags=tag)
+        cv.create_polygon(self._iso_poly([(cx, top_y - 11), (cx + 9, top_y - 8),
+                                          (cx, top_y - 5)]),
+                          fill="#b74435", outline="#7a2a20", tags=tag)
 
     def _draw_building(self, cv, b):
-        P = PALETTE
         kind = b["kind"]
         info = BUILDINGS[kind]
         st = ISO_STYLE.get(kind) or {"h": 12, "roof_h": 6, "style": "hip",
-                                     "wall": "#d5c4a1", "roof": "#8a6a4f"}
+                                     "wall": "#d5c4a1", "roof": "#8a6a4f", "trim": "#6d513d"}
         cx, cy = self._iso_center(b["r"], b["c"])
         if kind in WALL_KINDS:
             self._draw_wall_block(cv, b, cx, cy, st)
             return
+        tag = self._layer_tag
         style = st["style"]
-        wall = st["wall"]; roof = st["roof"]; h = float(st["h"]); rh = float(st.get("roof_h", 0))
+        wall = st["wall"]; roof = st["roof"]; trim = st.get("trim", shade(wall, -62))
+        h = float(st["h"]); rh = float(st.get("roof_h", 0))
         if style == "plot":
-            # 农田 / 校场：一块低矮的土台，顶面画垄沟或靶柱
-            self._draw_shadow(cv, b["r"], b["c"], scale=0.82, dx=2.0, dy=2.5)
-            hw, hh = ISO_HW * 0.8, ISO_HH * 0.8
-            T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hh, max(3.0, h))
-            cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill=wall,
-                              outline=shade(wall, -40), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill=shade(wall, -20),
-                              outline=shade(wall, -40), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill=roof,
-                              outline=shade(roof, -30), width=1, tags=self._layer_tag)
-            if kind == "farm":
-                for t in (0.3, 0.5, 0.7):
-                    x1 = Lt[0] + (Bt[0] - Lt[0]) * t; y1 = Lt[1] + (Bt[1] - Lt[1]) * t
-                    x2 = Tt[0] + (Rt[0] - Tt[0]) * t; y2 = Tt[1] + (Rt[1] - Tt[1]) * t
-                    cv.create_line(x1, y1, x2, y2, fill="#a8873a", width=1, tags=self._layer_tag)
-                for t in (0.36, 0.58):
-                    x1 = Tt[0] + (Lt[0] - Tt[0]) * t; y1 = Tt[1] + (Lt[1] - Tt[1]) * t
-                    x2 = Rt[0] + (Bt[0] - Rt[0]) * t; y2 = Rt[1] + (Bt[1] - Rt[1]) * t
-                    cv.create_line(x1, y1, x2, y2, fill="#8e9a4d", width=1, tags=self._layer_tag)
-            else:  # school_yard：三根靶柱 + 小红旗
-                for fx, fy in ((cx - 6, cy - 1), (cx, cy - 5), (cx + 6, cy - 1)):
-                    cv.create_line(fx, fy, fx, fy - 10, fill="#6b4b2f", width=1.5, tags=self._layer_tag)
-                    cv.create_polygon(self._iso_poly([(fx, fy - 10), (fx + 4.5, fy - 8), (fx, fy - 6)]),
-                                      fill="#a63d2f", outline="", tags=self._layer_tag)
+            self._draw_plot(cv, b, cx, cy, wall, roof, trim, h)
             return
-        # 普通建筑：地面影子 → 两面墙 → 屋顶
-        self._draw_shadow(cv, b["r"], b["c"], scale=0.86, dx=3.0, dy=3.5)
-        narrow = (style == "hipslim")
-        hw = ISO_HW * (0.55 if narrow else 0.82)
-        hh = ISO_HH * (0.55 if narrow else 0.82)
-        T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hh, h)
-        cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill=wall,
-                          outline=shade(wall, -48), width=1, tags=self._layer_tag)
-        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill=shade(wall, -24),
-                          outline=shade(wall, -48), width=1, tags=self._layer_tag)
-        # 左面小窗
-        lx = (L[0] + B[0]) / 2.0; ly = (L[1] + B[1]) / 2.0 - h * 0.52
-        cv.create_polygon(self._iso_poly([(lx - 1.7, ly - 0.7), (lx - 1.7, ly - 1.9),
-                                          (lx + 1.7, ly - 0.8), (lx + 1.7, ly + 0.4)]),
-                          fill="#f6e7b8", outline="#6b4b2f", width=1, tags=self._layer_tag)
-        # 右面小门（望楼不开门）
-        if not narrow:
-            mx = (B[0] + R[0]) / 2.0; my = (B[1] + R[1]) / 2.0
-            dw = 2.4; dh = max(4.5, min(9.0, h * 0.55))
-            cv.create_polygon(self._iso_poly([(mx - dw, my), (mx - dw, my - dh), (mx, my - dh - 1.2),
-                                              (mx + dw, my - dh), (mx + dw, my)]),
-                              fill="#5b3e28", outline="#3c2818", width=1, tags=self._layer_tag)
         if style == "well":
-            wi = 0.48
-            wd = [(cx, cy - h - hh * wi), (cx + hw * wi, cy - h),
-                  (cx, cy - h + hh * wi), (cx - hw * wi, cy - h)]
-            cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill=roof,
-                              outline=shade(roof, -35), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly(wd), fill="#6fa7bd", outline="#e9dfc8",
-                              width=1.2, tags=self._layer_tag)
-            top_icon_y = Tt[1] - 7
-        elif style in ("none", "quarry"):
-            cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill=roof,
-                              outline=shade(roof, -35), width=1, tags=self._layer_tag)
-            if kind == "quarry":
-                for bx, by, rr in ((cx - 4, cy - h - 1, 3.2), (cx + 2, cy - h - 2, 4.0),
-                                   (cx + 6, cy - h + 1, 2.4)):
-                    cv.create_polygon(self._iso_poly([
-                        (bx - rr, by), (bx - rr * 0.4, by - rr), (bx + rr * 0.6, by - rr * 0.7),
-                        (bx + rr, by + rr * 0.2), (bx, by + rr * 0.7)]),
-                        fill="#beb8ac", outline="#807a6f", width=1, tags=self._layer_tag)
-            top_icon_y = Tt[1] - 6
-        else:
-            apex = (cx, cy - h - max(1.0, rh) - hh * 0.25)
-            cv.create_polygon(self._iso_poly([Lt, Tt, apex]), fill=shade(roof, 18),
-                              outline=shade(roof, -42), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([Tt, Rt, apex]), fill=shade(roof, 6),
-                              outline=shade(roof, -42), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([Lt, Bt, apex]), fill=roof,
-                              outline=shade(roof, -48), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([Bt, Rt, apex]), fill=shade(roof, -26),
-                              outline=shade(roof, -48), width=1, tags=self._layer_tag)
-            cv.create_line(apex[0], apex[1], Bt[0], Bt[1], fill=shade(roof, 22), tags=self._layer_tag)
-            top_icon_y = apex[1] - 6
+            self._draw_well(cv, b, cx, cy, wall, roof, trim)
+            return
+        if style == "quarry":
+            self._draw_quarry(cv, b, cx, cy, wall, roof, trim)
+            return
+        if style == "market":
+            self._draw_market(cv, b, cx, cy, wall, roof, trim)
+            return
+        if style == "stage":
+            self._draw_stage(cv, b, cx, cy, wall, roof, trim)
+            return
+        if style == "tower":
+            self._draw_tower(cv, b, cx, cy, wall, roof, trim, h, rh)
+            return
+        # 普通房屋：影子 → 墙体门窗 → 四坡屋顶（+烟囱 / 附属物）
+        hw = ISO_HW * 0.72; hh = ISO_HH * 0.72
+        if style == "barn":
+            hw, hh = ISO_HW * 0.80, ISO_HH * 0.80
+        self._draw_shadow(cv, b["r"], b["c"], scale=0.88, dx=3.2, dy=3.8)
+        windows = int(st.get("windows", 1))
+        T, R, B, L, Tt, Rt, Bt, Lt = self._draw_house_body(
+            cv, cx, cy, hw, hh, h, wall, trim, windows=windows, door=(style != "barn"))
+        if style == "barn":
+            for tc in (0.37, 0.63):
+                a = self._face_pt(B, R, tc - 0.115, 0)
+                bb = self._face_pt(B, R, tc + 0.115, 0)
+                dh = min(h * 0.58, 13.5)
+                pts = [(a[0], a[1]), (a[0], a[1] - dh), (bb[0], bb[1] - dh), (bb[0], bb[1])]
+                cv.create_polygon(self._iso_poly(pts), fill="#5a4330",
+                                  outline="#38261a", width=1, tags=tag)
+                cv.create_line(a[0] + 1.5, a[1] - dh * 0.45, bb[0] - 1.5, bb[1] - dh * 0.45,
+                               fill="#8a6a4c", width=1, tags=tag)
+            self._draw_crate(cv, cx - hw * 0.95, cy + hh * 0.25, 5.5, 7.0)
+        elif style == "temple":
+            for tc in (0.2, 0.8):
+                a = self._face_pt(B, R, tc, 0); t = self._face_pt(B, R, tc, h - 1)
+                cv.create_line(a[0], a[1], t[0], t[1], fill=trim, width=2.6, tags=tag)
+            cv.create_oval(cx - hw * 0.82 - 3, cy + hh * 0.35 - 3,
+                           cx - hw * 0.82 + 3, cy + hh * 0.35 + 3,
+                           fill="#8f7b5d", outline="#56493a", tags=tag)
+        elif kind == "lumber":
+            for i in range(3):
+                ly = cy + hh * 0.36 - i * 3.3
+                cv.create_oval(cx - hw * 0.98 - 4, ly - 2.6, cx - hw * 0.98 + 4, ly + 2.6,
+                               fill="#a9784a", outline="#6a4627", tags=tag)
+                cv.create_oval(cx - hw * 0.98 - 1.6, ly - 1.2, cx - hw * 0.98 + 1.6, ly + 1.2,
+                               fill="#d2a777", outline="", tags=tag)
+        self._draw_roof_hip(cv, cx, cy, hw, hh, h, rh, roof,
+                            ridge=0.42 if style != "thatch" else 0.36,
+                            over=1.14, thatch=(style == "thatch"))
+        if st.get("chimney"):
+            self._draw_chimney(cv, cx, cy, hw, hh, h, rh)
         if info.get("jobs"):
             worker = any(p.get("job") == b["uid"] for p in self.sim.population)
             if not worker:
-                cv.create_oval(cx + hw * 0.7 - 3, cy - h - 3, cx + hw * 0.7 + 3, cy - h + 3,
-                               fill="#d58a3a", outline="#7d4a1c", width=1, tags=self._layer_tag)
+                by = cy - h - rh - 2
+                cv.create_oval(cx + hw * 0.82 - 3.5, by - 3.5, cx + hw * 0.82 + 3.5, by + 3.5,
+                               fill="#d58a3a", outline="#7d4a1c", width=1, tags=tag)
 
     def _draw_wall_block(self, cv, b, cx, cy, st):
-        P = PALETTE
+        tag = self._layer_tag
         kind = b["kind"]
         h = float(st["h"])
-        hw, hh = ISO_HW * 0.88, ISO_HH * 0.88
-        self._draw_shadow(cv, b["r"], b["c"], scale=0.9, dx=2.5, dy=3.0)
+        hw, hh = ISO_HW * 0.80, ISO_HH * 0.80
+        self._draw_shadow(cv, b["r"], b["c"], scale=0.86, dx=2.8, dy=3.4)
+        hp_ratio = b["hp"] / max(1.0, b["max_hp"])
+        is_sel = self.selected_key == cell_key(b["r"], b["c"])
+        show_bar = (is_sel or self.sim.raid is not None) and hp_ratio < 0.999
         if b["hp"] <= 1e-6:
-            pts = self._iso_diamond(b["r"], b["c"], scale=0.86)
-            cv.create_polygon(self._iso_poly(pts), fill="#b9b0a0", outline="#7d7568",
-                              dash=(2, 2), width=1, tags=self._layer_tag)
-            for dx, dy, rr in ((-5, 1, 3.2), (1, -2, 4.0), (5, 2, 2.8)):
-                cv.create_polygon(self._iso_poly([
-                    (cx + dx - rr, cy + dy), (cx + dx - rr * 0.3, cy + dy - rr),
-                    (cx + dx + rr * 0.7, cy + dy - rr * 0.6), (cx + dx + rr, cy + dy + rr * 0.2),
-                    (cx + dx, cy + dy + rr * 0.6)]),
-                    fill="#c0b7a6", outline="#80776a", width=1, tags=self._layer_tag)
-            self._draw_bar(cv, cx - 11, cy - 12, 22, 3.2, 0.0, "hp", tags=self._layer_tag)
+            # 断壁残基
+            pts = self._iso_diamond(b["r"], b["c"], scale=0.78)
+            cv.create_polygon(self._iso_poly(pts), fill="#c0b7a4", outline="#8d8475",
+                              width=1, tags=tag)
+            if kind == "wood_wall":
+                for dx, dy, ln, up in ((-9, 2, 11, 2), (0, -2, 10, 3), (6, 3, 9, 1)):
+                    cv.create_line(cx + dx, cy + dy, cx + dx + ln, cy + dy - up,
+                                   fill="#8c6238", width=2, tags=tag)
+                    cv.create_line(cx + dx + 2, cy + dy - up * 0.5 - 1.5,
+                                   cx + dx + ln - 1, cy + dy - up * 0.5 - 1.5,
+                                   fill="#b28150", width=1, tags=tag)
+            else:
+                for dx, dy, rx, ry, col in ((-7.5, 1, 4.2, 3.0, "#b6ad9c"),
+                                            (1.5, 3, 4.8, 3.4, "#c8bfae"),
+                                            (7, -1, 3.2, 2.4, "#a79e8e"),
+                                            (-1, -4, 2.8, 2.2, "#cfc6b5")):
+                    cv.create_oval(cx + dx - rx, cy + dy - ry, cx + dx + rx, cy + dy + ry,
+                                   fill=col, outline="#857d6f", tags=tag)
+                cv.create_polygon(self._iso_poly([(cx - 7, cy + 1), (cx - 5, cy - 5),
+                                                  (cx + 1, cy - 4), (cx + 3, cy + 2)]),
+                                  fill="#b1a998", outline="#7c7568", tags=tag)
+            if show_bar:
+                self._draw_bar(cv, cx - 13, cy - 14, 26, 3.6, 0.0, "hp", tags=tag)
             return
-        wall = st["wall"]; roof = st["roof"]
+        wall = st["wall"]; roof = st["roof"]; trim = st["trim"]
         T, R, B, L, Tt, Rt, Bt, Lt = self._iso_box_faces(cx, cy, hw, hh, h)
         cv.create_polygon(self._iso_poly([L, B, Bt, Lt]), fill=wall,
-                          outline=shade(wall, -45), width=1, tags=self._layer_tag)
-        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill=shade(wall, -22),
-                          outline=shade(wall, -45), width=1, tags=self._layer_tag)
+                          outline=shade(wall, -54), width=1, tags=tag)
+        cv.create_polygon(self._iso_poly([B, R, Rt, Bt]), fill=shade(wall, -18),
+                          outline=shade(wall, -54), width=1, tags=tag)
         cv.create_polygon(self._iso_poly([Tt, Rt, Bt, Lt]), fill=roof,
-                          outline=shade(roof, -40), width=1, tags=self._layer_tag)
+                          outline=shade(roof, -44), width=1, tags=tag)
+        inner = [(cx, cy - h - hh * 0.5), (cx + hw * 0.5, cy - h),
+                 (cx, cy - h + hh * 0.5), (cx - hw * 0.5, cy - h)]
+        cv.create_polygon(inner, fill="", outline=shade(roof, -24), tags=tag)
+        cv.create_line(B[0], B[1], Bt[0], Bt[1], fill=shade(wall, -40), width=1, tags=tag)
         if kind == "wood_wall":
-            for t in (0.3, 0.55, 0.8):
-                lx = L[0] + (B[0] - L[0]) * t; ly = L[1] + (B[1] - L[1]) * t
-                cv.create_line(lx, ly, lx, ly - h, fill="#7c5327", width=1, tags=self._layer_tag)
-                rx = B[0] + (R[0] - B[0]) * t; ry = B[1] + (R[1] - B[1]) * t
-                cv.create_line(rx, ry, rx, ry - h, fill="#6f4a22", width=1, tags=self._layer_tag)
-            for t in (0.38, 0.68):
-                cv.create_line(L[0], L[1] - h * t, B[0], B[1] - h * t, fill="#8a5c2c", tags=self._layer_tag)
-                cv.create_line(B[0], B[1] - h * t, R[0], R[1] - h * t, fill="#7d5227", tags=self._layer_tag)
+            for t in (0.2, 0.4, 0.6, 0.8):
+                lx, ly = self._face_pt(L, B, t, 0)
+                cv.create_line(lx, ly, lx, ly - h, fill=trim, width=1, tags=tag)
+                rx, ry = self._face_pt(B, R, t, 0)
+                cv.create_line(rx, ry, rx, ry - h, fill=shade(trim, -10), width=1, tags=tag)
+            for up in (h * 0.34, h * 0.72):
+                p1 = self._face_pt(L, B, 0, up); p2 = self._face_pt(L, B, 1, up)
+                cv.create_line(p1[0], p1[1], p2[0], p2[1], fill=shade(wall, -32),
+                               width=1.5, tags=tag)
+                p1 = self._face_pt(B, R, 0, up); p2 = self._face_pt(B, R, 1, up)
+                cv.create_line(p1[0], p1[1], p2[0], p2[1], fill=shade(wall, -42),
+                               width=1.5, tags=tag)
+            for tx in (-hw * 0.25, hw * 0.22):
+                cv.create_line(cx + tx, cy - h, cx + tx, cy - h - 5, fill="#c89a60",
+                               width=2.2, tags=tag)
         elif kind == "stone_wall":
-            for t in (0.36, 0.68):
-                cv.create_line(L[0], L[1] - h * t, B[0], B[1] - h * t, fill="#7c776f", tags=self._layer_tag)
-                cv.create_line(B[0], B[1] - h * t, R[0], R[1] - h * t, fill="#6f6a62", tags=self._layer_tag)
-            cv.create_line((L[0] + B[0]) / 2, (L[1] + B[1]) / 2,
-                           (L[0] + B[0]) / 2, (L[1] + B[1]) / 2 - h * 0.36, fill="#7c776f", tags=self._layer_tag)
-            cv.create_line((B[0] + R[0]) / 2, (B[1] + R[1]) / 2 - h * 0.68,
-                           (B[0] + R[0]) / 2, (B[1] + R[1]) / 2 - h, fill="#6f6a62", tags=self._layer_tag)
+            # 石块错缝
+            for ri, row in enumerate((0.26, 0.52, 0.78)):
+                for A2, B2 in ((L, B), (B, R)):
+                    a = self._face_pt(A2, B2, 0, h * row)
+                    bb = self._face_pt(A2, B2, 1, h * row)
+                    col = "#928c80" if A2 is L else "#837d72"
+                    cv.create_line(a[0], a[1], bb[0], bb[1], fill=col, width=1, tags=tag)
+                    offs = (0.25, 0.6, 0.88) if ri % 2 == 0 else (0.42, 0.76, 0.96)
+                    for t in offs:
+                        if t > 0.94:
+                            continue
+                        q0 = self._face_pt(A2, B2, t, h * row)
+                        q1 = self._face_pt(A2, B2, t, h * (row - 0.24))
+                        cv.create_line(q0[0], q0[1], q1[0], q1[1], fill=col, width=1, tags=tag)
+            # 顶部垛口
+            for bx, by in ((cx - hw * 0.46, cy - h - hh * 0.28),
+                           (cx + hw * 0.46, cy - h - hh * 0.28),
+                           (cx, cy - h - hh * 0.62)):
+                cv.create_polygon(self._iso_poly([(bx, by - 3.6), (bx + 2.6, by - 1.4),
+                                                  (bx, by + 0.8), (bx - 2.6, by - 1.4)]),
+                                  fill=shade(roof, 18), outline=shade(roof, -46), tags=tag)
+            if b["uid"] % 2 == 0:
+                for gx, gy, rr in ((-hw * 0.55, hh * 0.22, 2.6), (-hw * 0.25, hh * 0.55, 2.0)):
+                    cv.create_oval(cx + gx - rr, cy + gy - rr * 0.7, cx + gx + rr, cy + gy + rr * 0.7,
+                                   fill="#7d966a", outline="", tags=tag)
         elif kind == "gate":
-            mx = (B[0] + R[0]) / 2.0; my = (B[1] + R[1]) / 2.0
-            dw = 3.6; dh = min(15.0, h * 0.66)
-            cv.create_polygon(self._iso_poly([
-                (mx - dw - 1.2, my), (mx - dw - 1.2, my - dh - 0.6), (mx, my - dh - 2.8),
-                (mx + dw + 1.2, my - dh - 0.6), (mx + dw + 1.2, my)]),
-                fill="#c7a56d", outline="#4a3220", width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([
-                (mx - dw, my), (mx - dw, my - dh), (mx, my - dh - 2.0),
-                (mx + dw, my - dh), (mx + dw, my)]),
-                fill="#35231a", outline="#2a1c14", width=1, tags=self._layer_tag)
-            for k in range(-1, 2):
-                cv.create_oval(mx + k * 2.0 - 0.8, my - dh * 0.45 - 0.8,
-                               mx + k * 2.0 + 0.8, my - dh * 0.45 + 0.8,
-                               fill="#d8b77a", outline="", tags=self._layer_tag)
-            apex = (cx, cy - h - float(st.get("roof_h", 8)) - hh * 0.2)
-            cv.create_polygon(self._iso_poly([Lt, Tt, apex]), fill=shade(roof, 18),
-                              outline=shade(roof, -40), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([Tt, Rt, apex]), fill=shade(roof, 6),
-                              outline=shade(roof, -40), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([Lt, Bt, apex]), fill=roof,
-                              outline=shade(roof, -45), width=1, tags=self._layer_tag)
-            cv.create_polygon(self._iso_poly([Bt, Rt, apex]), fill=shade(roof, -24),
-                              outline=shade(roof, -45), width=1, tags=self._layer_tag)
-        hp_ratio = b["hp"] / max(1.0, b["max_hp"])
-        if hp_ratio < 0.999:
-            top_y = cy - h - (float(st.get("roof_h", 0)) + hh * 0.2 if kind == "gate" else 0)
-            self._draw_bar(cv, cx - 11, top_y - 9, 22, 3.2, hp_ratio, "hp", tags=self._layer_tag)
+            rh = float(st.get("roof_h", 11))
+            # 门洞（石拱门框 + 双扇木门 + 门钉）
+            ft = 0.26
+            dh = h - 3.5
+            o0 = self._face_pt(B, R, 0.5 - ft - 0.06, 0)
+            o1 = self._face_pt(B, R, 0.5 - ft - 0.06, dh + 1.2)
+            o2 = self._face_pt(B, R, 0.5 + ft + 0.06, dh + 1.2)
+            o3 = self._face_pt(B, R, 0.5 + ft + 0.06, 0)
+            cv.create_polygon(self._iso_poly([o0, o1, o2, o3]), fill="#d6c6a4",
+                              outline="#6e6250", width=1, tags=tag)
+            a = self._face_pt(B, R, 0.5 - ft, 0); bb = self._face_pt(B, R, 0.5 + ft, 0)
+            d0 = self._face_pt(B, R, 0.5 - ft, dh); d1 = self._face_pt(B, R, 0.5 + ft, dh)
+            cv.create_polygon(self._iso_poly([a, d0, d1, bb]), fill="#3a271b",
+                              outline="#261810", width=1, tags=tag)
+            for tt in (0.33, 0.67):
+                e0 = self._face_pt(B, R, tt, 0.6); e1 = self._face_pt(B, R, tt, dh - 0.8)
+                cv.create_line(e0[0], e0[1], e1[0], e1[1], fill="#8a6238", width=1.4, tags=tag)
+            mid = self._face_pt(B, R, 0.5, dh * 0.5)
+            for k in (-1, 0, 1):
+                cv.create_oval(mid[0] - 3 + k * 2.6, mid[1] - 1.2, mid[0] - 1 + k * 2.6, mid[1] + 0.6,
+                               fill="#d8b77a", outline="", tags=tag)
+            self._draw_roof_hip(cv, cx, cy, hw, hh, h, rh, roof, ridge=0.36, over=1.14)
+        # 受损裂纹
+        if hp_ratio < 0.82:
+            seed = b["uid"] % 3
+            n_cracks = 2 if hp_ratio < 0.5 else 1
+            for i in range(n_cracks):
+                face_a, face_b = (L, B) if (i + seed) % 2 == 0 else (B, R)
+                t0 = 0.32 + 0.14 * ((seed + i) % 3)
+                p0 = self._face_pt(face_a, face_b, t0, h * 0.9)
+                p1 = (p0[0] + 3.0, p0[1] + 4.6)
+                p2 = (p1[0] - 2.4, p1[1] + 4.4)
+                p3 = (p2[0] + 2.0, p2[1] + 3.8)
+                cv.create_line(p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1],
+                               fill=shade(wall, -56), width=1.2, tags=tag)
+        if show_bar:
+            roof_h = float(st.get("roof_h", 0)) if kind == "gate" else 0.0
+            self._draw_bar(cv, cx - 13, cy - h - roof_h - 9, 26, 3.6, hp_ratio, "hp", tags=tag)
 
     def _draw_bandit(self, cv, px, py, tool_txt=""):
-        cv.create_oval(px - 4.6, py - 1.6, px + 4.6, py + 2.4, fill="#5f5038",
-                       stipple="gray50", outline="", tags=self._layer_tag)
-        cv.create_line(px - 1.6, py - 3.2, px - 2.6, py, fill="#3b2c20", width=2, tags=self._layer_tag)
-        cv.create_line(px + 1.6, py - 3.2, px + 2.6, py, fill="#3b2c20", width=2, tags=self._layer_tag)
-        draw_round_rect(cv, px - 3.6, py - 9.2, px + 3.6, py - 3.0, r=3,
-                        fill="#a63d2f", outline="#5e1f16", width=1, tags=self._layer_tag)
-        cv.create_line(px + 4.0, py - 9.0, px + 6.2, py - 15.0, fill="#4a3320", width=1.6, tags=self._layer_tag)
-        cv.create_oval(px - 3.0, py - 14.6, px + 3.0, py - 8.6, fill="#e5bd93",
-                       outline="#5e1f16", tags=self._layer_tag)
-        cv.create_polygon(self._iso_poly([(px - 3.3, py - 13.2), (px + 3.3, py - 13.2),
-                                          (px + 3.0, py - 11.8), (px - 3.0, py - 11.8)]),
-                          fill="#3d2e20", outline="", tags=self._layer_tag)
-        cv.create_polygon(self._iso_poly([(px - 4.4, py - 12.9), (px, py - 16.8), (px + 4.4, py - 12.9)]),
-                          fill="#3d2e20", outline="", tags=self._layer_tag)
+        tag = self._layer_tag
+        cv.create_oval(px - 5.6, py - 1.8, px + 5.6, py + 2.8, fill="#b0a984",
+                       outline="", tags=tag)
+        cv.create_line(px - 1.9, py - 4.0, px - 2.8, py, fill="#3b2c20", width=2.2, tags=tag)
+        cv.create_line(px + 1.9, py - 4.0, px + 2.8, py, fill="#3b2c20", width=2.2, tags=tag)
+        draw_round_rect(cv, px - 4.2, py - 11.4, px + 4.2, py - 3.4, r=3,
+                        fill="#a63d2f", outline="#5e1f16", width=1, tags=tag)
+        cv.create_line(px - 4.0, py - 6.4, px + 4.0, py - 6.4, fill="#3d2e20", width=1.2, tags=tag)
+        # 背后的大刀
+        cv.create_line(px + 4.2, py - 10.2, px + 7.4, py - 18.4, fill="#5a5f66", width=2.0, tags=tag)
+        cv.create_line(px + 3.6, py - 9.6, px + 5.2, py - 12.6, fill="#4a3320", width=2.2, tags=tag)
+        cv.create_oval(px - 3.4, py - 17.4, px + 3.4, py - 10.8, fill="#e5bd93",
+                       outline="#5e1f16", tags=tag)
+        # 黑头巾 + 蒙面布
+        cv.create_polygon(self._iso_poly([(px - 3.6, py - 14.8), (px, py - 18.8),
+                                          (px + 3.6, py - 14.8), (px + 3.4, py - 13.2),
+                                          (px - 3.4, py - 13.2)]),
+                          fill="#3d2e20", outline="", tags=tag)
+        cv.create_polygon(self._iso_poly([(px - 3.2, py - 12.6), (px + 3.2, py - 12.6),
+                                          (px + 2.8, py - 11.2), (px - 2.8, py - 11.2)]),
+                          fill="#3d2e20", outline="", tags=tag)
         if tool_txt:
-            cv.create_text(px, py - 22, text=tool_txt, font=("Segoe UI Emoji", 9), tags=self._layer_tag)
+            cv.create_text(px, py - 24, text=tool_txt, font=("Segoe UI Emoji", 9), tags=tag)
+
+    def _draw_worker(self, cv, px, py):
+        tag = self._layer_tag
+        cv.create_oval(px - 4.8, py - 1.4, px + 4.8, py + 2.4, fill="#b2af82",
+                       outline="", tags=tag)
+        cv.create_line(px - 1.6, py - 3.8, px - 2.4, py, fill="#4a3a2a", width=2.0, tags=tag)
+        cv.create_line(px + 1.6, py - 3.8, px + 2.4, py, fill="#4a3a2a", width=2.0, tags=tag)
+        draw_round_rect(cv, px - 3.6, py - 10.2, px + 3.6, py - 3.2, r=2.6,
+                        fill="#6c7f64", outline="#3f4c39", width=1, tags=tag)
+        cv.create_oval(px - 2.9, py - 15.2, px + 2.9, py - 9.4, fill="#e8c49c",
+                       outline="#5e4a35", tags=tag)
+        # 斗笠
+        cv.create_polygon(self._iso_poly([(px - 5.2, py - 12.9), (px, py - 17.2),
+                                          (px + 5.2, py - 12.9)]),
+                          fill="#d9b25f", outline="#8a6a33", width=1, tags=tag)
+        # 小锤
+        cv.create_line(px + 4.0, py - 8.6, px + 6.4, py - 12.0, fill="#6b4a2f", width=1.4, tags=tag)
+        cv.create_rectangle(px + 5.0, py - 13.8, px + 8.0, py - 11.4, fill="#8b8b8b",
+                            outline="#4f4f4f", tags=tag)
 
     def _draw_pill(self, cv, x, y, text, bg="#3d2e20", fg="#f6ecd2", fixed_w=None):
         w = fixed_w if fixed_w is not None else max(80, 16 + len(text) * 11)
@@ -3662,6 +4254,12 @@ class XiaoguoGame:
             dt = max(0.0, min(0.25, now - self._last))
             self._last = now
             s = self.sim
+            if self._mode_flow:
+                # 正在选开局模式：不推进时间、不弹队列里的旧弹窗
+                self._frame += 1
+                self._refresh_vars()
+                self._render_map()
+                return
             # 弹窗同步：有新弹窗就盖上来
             if s.pending_dialogs:
                 top = s.pending_dialogs[0]
@@ -3705,6 +4303,14 @@ class XiaoguoGame:
         except Exception:
             pass
         ch = (ev.char or "").lower()
+        if self._mode_flow:
+            if ev.keysym == "Escape" and self._mode_flow.get("cancelable"):
+                self._cancel_mode_select()
+            elif ch == "1":
+                self._pick_start_mode("scratch")
+            elif ch == "2":
+                self._pick_start_mode("ruins")
+            return
         if self._dialog_open:
             if ev.keysym == "Escape" and not self.sim.game_over:
                 # 决策/预警/年会都必须点选项，不允许 Esc 关掉；这里只清建造模式
@@ -3749,10 +4355,12 @@ class XiaoguoGame:
                 self.win.after_cancel(self._job)
         except Exception:
             pass
-        try:
-            self.sim.save()
-        except Exception:
-            pass
+        flow = self._mode_flow
+        if not (flow and not flow.get("save_on_close", True)):
+            try:
+                self.sim.save()
+            except Exception:
+                pass
         try:
             on_close = getattr(self.win, "_on_close", None)
             if on_close:
@@ -3773,6 +4381,280 @@ class XiaoguoGame:
         self._dialog_open = False
         self._dialog_id = None
         self._nation_entry = None
+
+    # ------------------------------ 开局模式选择 ------------------------------
+    def _open_mode_select(self, flow):
+        """在 body 上盖一层开局模式选择：从零开始 / 旧村残骸。"""
+        P = PALETTE
+        flow = dict(flow or {})
+        flow.setdefault("kind", "startup")
+        flow.setdefault("cancelable", False)
+        flow.setdefault("save_on_close", True)
+        flow.setdefault("from_ending", False)
+        self._mode_flow = flow
+        self._close_overlay()
+        self.build_mode = None
+        self.selected_key = None
+        self._dragging = False
+        self._overlay = tk.Frame(self.body, bg="#c7b48c")
+        self._overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        card = tk.Frame(self._overlay, bg="#f7efdb", highlightbackground="#7d6546",
+                        highlightthickness=2)
+        card.place(relx=0.5, rely=0.5, anchor="center")
+        inner = tk.Frame(card, bg="#f7efdb")
+        inner.pack(padx=26, pady=14)
+        top_row = tk.Frame(inner, bg="#f7efdb")
+        top_row.pack(fill=tk.X)
+        tk.Label(top_row, text="🏘 小国寡民 · 选一种开局", font=(HAND_FONT, 20, "bold"),
+                 bg="#f7efdb", fg="#3d2e20").pack(side=tk.LEFT)
+        if flow.get("cancelable"):
+            tk.Button(top_row, text="取消", command=self._cancel_mode_select,
+                      font=(UI_FONT, 9, "bold"), bg="#e6d9bd", fg="#5d4a36",
+                      activebackground="#d6c6a6", activeforeground="#3d2e20",
+                      relief=tk.FLAT, bd=0, padx=10, pady=3, cursor="hand2",
+                      highlightthickness=0).pack(side=tk.RIGHT)
+        tk.Label(inner, text="同样是二十亩地：可以白手起家，也可以收拾前人留下的旧村残骸。",
+                 font=(UI_FONT, 9), bg="#f7efdb", fg="#6b5744").pack(anchor="w", pady=(2, 4))
+        tk.Frame(inner, bg="#c9b88f", height=1).pack(fill=tk.X, pady=(0, 8))
+        row = tk.Frame(inner, bg="#f7efdb")
+        row.pack()
+        details = {
+            "scratch": ("初始：木 60 · 石 30 · 粮 50 · 钱 15",
+                        "一片空草地，只有王二、李婶和第一间茅屋。每一步都从零搭起。"),
+            "ruins": ("初始：木 46 · 石 26 · 粮 46 · 钱 12",
+                      "旧石墙只剩半圈（7×7）：三处断壁、一扇旧城门、一口旧井。还没合围，得自己补。"),
+        }
+        for mode in ("scratch", "ruins"):
+            info = GAME_MODES[mode]
+            detail = details[mode]
+            cardf = tk.Frame(row, bg="#fbf5e6", highlightbackground="#bca77f",
+                             highlightthickness=1)
+            cardf.pack(side=tk.LEFT, padx=9)
+            content = tk.Frame(cardf, bg="#fbf5e6")
+            content.pack(padx=12, pady=10)
+            pv = tk.Canvas(content, width=250, height=150, bg="#e9dfc6",
+                           highlightthickness=0, cursor="hand2")
+            pv.pack()
+            self._draw_mode_preview(pv, mode)
+            hrow = tk.Frame(content, bg="#fbf5e6")
+            hrow.pack(fill=tk.X, pady=(8, 0))
+            tk.Label(hrow, text=info["icon"], font=("Segoe UI Emoji", 15),
+                     bg="#fbf5e6").pack(side=tk.LEFT)
+            tk.Label(hrow, text=info["name"], font=(HAND_FONT, 16, "bold"),
+                     bg="#fbf5e6", fg="#3d2e20").pack(side=tk.LEFT, padx=(4, 0))
+            tk.Label(content, text=info["desc"], font=(UI_FONT, 8), bg="#fbf5e6",
+                     fg="#5d4a36", justify=tk.LEFT, anchor="w",
+                     wraplength=238).pack(fill=tk.X, pady=(3, 2))
+            tk.Label(content, text=detail[0], font=(UI_FONT, 8, "bold"), bg="#fbf5e6",
+                     fg="#8a6420", anchor="w").pack(fill=tk.X)
+            tk.Label(content, text=detail[1], font=(UI_FONT, 8), bg="#fbf5e6",
+                     fg="#6b5744", justify=tk.LEFT, anchor="w",
+                     wraplength=238).pack(fill=tk.X, pady=(1, 6))
+            btn = tk.Button(content, text=f"从这里开始 · {info['name']}",
+                            font=(UI_FONT, 10, "bold"), bg=P["accent"], fg=P["cream"],
+                            activebackground=P["accent_dark"], activeforeground=P["cream"],
+                            relief=tk.FLAT, bd=0, padx=10, pady=5, cursor="hand2",
+                            highlightthickness=0,
+                            command=lambda m=mode: self._pick_start_mode(m))
+            btn.pack(fill=tk.X)
+            for w in (pv, cardf, content):
+                w.bind("<Button-1>", lambda e, m=mode: self._pick_start_mode(m))
+                try:
+                    w.configure(cursor="hand2")
+                except Exception:
+                    pass
+        foot = "按 1 选「从零开始」，按 2 选「旧村残骸」"
+        foot += "，Esc 取消。" if flow.get("cancelable") else "。"
+        tk.Label(inner, text=foot, font=(UI_FONT, 8), bg="#f7efdb",
+                 fg="#8a7359").pack(pady=(10, 0))
+
+    def _draw_mode_preview(self, cv, mode):
+        """模式卡片里的迷你 2.5D 场景插画。"""
+        cx, cy, hw, hh = 124.0, 86.0, 96.0, 44.0
+        top = (cx, cy - hh); right = (cx + hw, cy); bottom = (cx, cy + hh); left = (cx - hw, cy)
+        cv.create_polygon(left[0], left[1], bottom[0], bottom[1],
+                          bottom[0], bottom[1] + 9, left[0], left[1] + 9,
+                          fill="#a58a61", outline="#7c6546")
+        cv.create_polygon(bottom[0], bottom[1], right[0], right[1],
+                          right[0], right[1] + 9, bottom[0], bottom[1] + 9,
+                          fill="#8d7350", outline="#685338")
+        cv.create_polygon(top[0], top[1], right[0], right[1], bottom[0], bottom[1],
+                          left[0], left[1], fill="#cfd693", outline="#aab67a", width=1)
+        cv.create_polygon(cx, cy - 24, cx + 54, cy, cx, cy + 24, cx - 54, cy,
+                          fill="#e0cfa6", outline="")
+        for gx, gy in ((-58, -6), (-46, 12), (56, 8), (44, -14), (-70, 2), (72, -2)):
+            cv.create_oval(cx + gx - 2, cy + gy - 1.2, cx + gx + 2, cy + gy + 1.2,
+                           fill="#bcc783", outline="")
+        if mode == "scratch":
+            # 后左的松树
+            tx, ty = cx - 44, cy - 15
+            cv.create_oval(tx - 9, ty - 2, tx + 9, ty + 4, fill="#b4b685", outline="")
+            cv.create_line(tx, ty + 3, tx, ty - 8, fill="#765334", width=2.2)
+            for base, tip, w, col in ((0, -14, 10, "#739158"), (-8, -24, 8.5, "#83a264"),
+                                      (-15, -33, 7, "#94b271")):
+                cv.create_polygon(tx - w, ty + base, tx, ty + tip, tx + w, ty + base,
+                                  fill=col, outline="#4b6636")
+            # 主屋：茅屋
+            hx, hy = cx + 4, cy + 3
+            bhw, bhh, bh = 29.0, 14.0, 19.0
+            cv.create_polygon(hx, hy - bhh + 4, hx + bhw + 3, hy + 4,
+                              hx, hy + bhh + 4, hx - bhw - 3, hy + 4,
+                              fill="#c7b58f", outline="")
+            T = (hx, hy - bhh); R = (hx + bhw, hy); B = (hx, hy + bhh); L = (hx - bhw, hy)
+            Lt = (L[0], L[1] - bh); Bt = (B[0], B[1] - bh)
+            Rt = (R[0], R[1] - bh); Tt = (T[0], T[1] - bh)
+            cv.create_polygon(L[0], L[1], B[0], B[1], Bt[0], Bt[1], Lt[0], Lt[1],
+                              fill="#d8ba8c", outline="#6b5038")
+            cv.create_polygon(B[0], B[1], R[0], R[1], Rt[0], Rt[1], Bt[0], Bt[1],
+                              fill="#c2a274", outline="#6b5038")
+            cv.create_line(B[0], B[1], Bt[0], Bt[1], fill="#8f7355")
+            w0 = (L[0] + (B[0] - L[0]) * 0.28, L[1] + (B[1] - L[1]) * 0.28)
+            w1 = (L[0] + (B[0] - L[0]) * 0.60, L[1] + (B[1] - L[1]) * 0.60)
+            cv.create_polygon(w0[0], w0[1] - 12, w1[0], w1[1] - 12,
+                              w1[0], w1[1] - 4.5, w0[0], w0[1] - 4.5,
+                              fill="#f8e7b2", outline="#6b4b2f")
+            d0 = (B[0] + (R[0] - B[0]) * 0.40, B[1] + (R[1] - B[1]) * 0.40)
+            d1 = (B[0] + (R[0] - B[0]) * 0.62, B[1] + (R[1] - B[1]) * 0.62)
+            cv.create_polygon(d0[0], d0[1], d0[0], d0[1] - 11.5,
+                              d1[0], d1[1] - 11.5, d1[0], d1[1],
+                              fill="#4a3020", outline="#2f1d10")
+            ehw, ehh, rh = 34.0, 16.5, 15.0
+            eL = (hx - ehw, hy - bh); eT = (hx, hy - bh - ehh)
+            eR = (hx + ehw, hy - bh); eB = (hx, hy - bh + ehh)
+            A = (hx + ehw * 0.36, hy - bh - ehh * 0.36 - rh)
+            Bp = (hx - ehw * 0.36, hy - bh + ehh * 0.36 - rh)
+            cv.create_polygon(eT[0], eT[1], eR[0], eR[1], A[0], A[1],
+                              fill="#c79a52", outline="#7c5a2c")
+            cv.create_polygon(eL[0], eL[1], eT[0], eT[1], A[0], A[1], Bp[0], Bp[1],
+                              fill="#e2b96b", outline="#7c5a2c")
+            cv.create_polygon(eB[0], eB[1], eR[0], eR[1], A[0], A[1], Bp[0], Bp[1],
+                              fill="#cf9f55", outline="#7c5a2c")
+            cv.create_polygon(eL[0], eL[1], eB[0], eB[1], Bp[0], Bp[1],
+                              fill="#b98a45", outline="#7c5a2c")
+            cv.create_line(Bp[0], Bp[1], A[0], A[1], fill="#f1d08a", width=2)
+            for t in (0.2, 0.45, 0.7, 0.9):
+                px = eL[0] + (eB[0] - eL[0]) * t; py = eL[1] + (eB[1] - eL[1]) * t
+                cv.create_line(px, py + 1, px - 0.5, py + 4.5, fill="#a6793b")
+                qx = eB[0] + (eR[0] - eB[0]) * t; qy = eB[1] + (eR[1] - eB[1]) * t
+                cv.create_line(qx, qy + 1, qx + 0.5, qy + 4.5, fill="#9a6f35")
+            # 门前原木堆
+            for i in range(3):
+                ly = cy + 20 - i * 4.2
+                cv.create_oval(cx + 46, ly - 2.6, cx + 57, ly + 2.6,
+                               fill="#b4854f", outline="#6a4627")
+                cv.create_oval(cx + 49, ly - 1.2, cx + 53, ly + 1.2,
+                               fill="#d9b183", outline="")
+            cv.create_oval(28, 16, 46, 34, fill="#f3ddb0", outline="")
+            return
+        # 旧村残骸：断墙圈 + 旧城门 + 旧井 + 断壁残基
+        BX, BY = cx + 4, cy + 11
+        step_x, step_y = 12.5, 6.4
+        whw, whh = 12.5, 6.4
+
+        def wall_block(px, py, h, gate=False, rubble=False):
+            if rubble:
+                cv.create_polygon(px, py - whh, px + whw, py, px, py + whh, px - whw, py,
+                                  fill="#cfc7b7", outline="#8d8475")
+                for dx, dy, rx, ry in ((-4, 0, 4.4, 2.2), (2, -1, 3.6, 2.0),
+                                       (4, 2, 3.0, 1.8)):
+                    cv.create_oval(px + dx - rx, py + dy - ry, px + dx + rx, py + dy + ry,
+                                   fill="#bbb3a2", outline="#857d6f")
+                return
+            cv.create_polygon(px + 2.5, py - whh + 3, px + whw + 2.5, py + 3,
+                              px + 2.5, py + whh + 3, px - whw + 2.5, py + 3,
+                              fill="#c2ba9b", outline="")
+            T = (px, py - whh); R = (px + whw, py); B = (px, py + whh); L = (px - whw, py)
+            Lt = (L[0], L[1] - h); Bt = (B[0], B[1] - h)
+            Rt = (R[0], R[1] - h); Tt = (T[0], T[1] - h)
+            cv.create_polygon(L[0], L[1], B[0], B[1], Bt[0], Bt[1], Lt[0], Lt[1],
+                              fill="#c9c1b1", outline="#6f685c")
+            cv.create_polygon(B[0], B[1], R[0], R[1], Rt[0], Rt[1], Bt[0], Bt[1],
+                              fill="#aba393", outline="#6f685c")
+            cv.create_polygon(Tt[0], Tt[1], Rt[0], Rt[1], Bt[0], Bt[1], Lt[0], Lt[1],
+                              fill="#dad3c4", outline="#6f685c")
+            if h >= 8:
+                cv.create_line(Lt[0], Lt[1], Bt[0], Bt[1], fill="#8a8377")
+                mx = (Lt[0] + Bt[0]) / 2; my = (Lt[1] + Bt[1]) / 2
+                cv.create_line(mx, my, mx, my + h, fill="#8a8377")
+            if gate:
+                dh = h - 3.0
+                d0 = (B[0] + (R[0] - B[0]) * 0.36, B[1] + (R[1] - B[1]) * 0.36)
+                d1 = (B[0] + (R[0] - B[0]) * 0.70, B[1] + (R[1] - B[1]) * 0.70)
+                cv.create_polygon(d0[0], d0[1], d0[0], d0[1] - dh,
+                                  d1[0], d1[1] - dh, d1[0], d1[1],
+                                  fill="#3a271b", outline="#261810")
+
+        # 旧井（画面中前部）
+        wx, wy = BX, BY + 4
+        cv.create_oval(wx - 11, wy - 5, wx + 11, wy + 7, fill="#a79f90", outline="#7b7568")
+        cv.create_oval(wx - 11, wy - 8, wx + 11, wy + 3, fill="#cbc4b6", outline="#7b7568")
+        cv.create_oval(wx - 6, wy - 6, wx + 6, wy + 1, fill="#5b9ab2", outline="#3f7489")
+        cv.create_line(wx - 8, wy - 6, wx - 5, wy - 20, fill="#6b4a2f", width=2)
+        cv.create_line(wx + 8, wy - 6, wx + 5, wy - 20, fill="#6b4a2f", width=2)
+        cv.create_line(wx - 9, wy - 16, wx + 9, wy - 16, fill="#5a3d27", width=2)
+        cv.create_polygon(wx - 13, wy - 17, wx, wy - 26, wx + 13, wy - 17,
+                          fill="#b96a44", outline="#7c4a2c")
+        walls = [
+            (0, 0, 17, False, False), (0, 1, 12, False, False),
+            (0, 2, 4, False, False), (0, 3, 0, False, True),
+            (1, 0, 15, False, False), (1, 3, 11, False, False),
+            (2, 0, 0, False, True), (2, 3, 18, True, False),
+            (3, 0, 0, False, True), (3, 1, 9, False, False),
+            (3, 2, 13, False, False), (3, 3, 0, False, True),
+        ]
+        walls.sort(key=lambda w: w[0] + w[1])
+        for rr, cc, h, gate, rubble in walls:
+            px = BX + (cc - rr) * step_x
+            py = BY + (cc + rr - 3) * step_y
+            wall_block(px, py, h, gate=gate, rubble=rubble)
+        # 墙根青苔与前景乱草
+        for gx, gy, rr in ((-54, 28, 4.5), (48, 30, 5.0), (-30, 36, 3.6), (58, 12, 3.2)):
+            cv.create_oval(cx + gx - rr, cy + gy - rr * 0.55,
+                           cx + gx + rr, cy + gy + rr * 0.55,
+                           fill="#91a56d", outline="#6f8250")
+        cv.create_oval(30, 16, 46, 31, fill="#e8d8b6", outline="")
+
+    def _pick_start_mode(self, mode):
+        flow = self._mode_flow
+        if not flow:
+            return
+        if mode not in GAME_MODES:
+            mode = "scratch"
+        self._mode_flow = None
+        if flow.get("kind") == "startup":
+            self.sim.new_game(keep_archive=True, push_intro=True, mode=mode)
+        else:
+            self.sim.restart_after_ending(mode)
+        self._close_overlay()
+        self.speed = 1
+        self._resume_speed = 1
+        self.build_mode = None
+        self.selected_key = None
+        self._dragging = False
+        self._mouse_cell = None
+        self._last_log_sig = None
+        self._info_sig = None
+        self._drawn_decor_sig = None
+        self._drawn_struct_sig = None
+        self._last_autosave = time.perf_counter()
+        self._flash(f"开局：{GAME_MODES[mode]['name']}", True)
+        self._refresh_vars()
+        self._refresh_side(force_info=True)
+        self._render_map()
+        if self.sim.pending_dialogs:
+            self._open_dialog(self.sim.pending_dialogs[0])
+
+    def _cancel_mode_select(self):
+        flow = self._mode_flow
+        if not flow or not flow.get("cancelable"):
+            return
+        self._mode_flow = None
+        self._close_overlay()
+        self._refresh_vars()
+        self._refresh_side(force_info=True)
+        self._render_map()
+        if self.sim.pending_dialogs:
+            self._open_dialog(self.sim.pending_dialogs[0])
 
     def _open_dialog(self, dlg):
         P = PALETTE
@@ -3886,7 +4768,7 @@ class XiaoguoGame:
         # 卡片太高时整体缩放一点间距（防极端长文本溢出屏幕）
         try:
             h = card.winfo_reqheight()
-            body_h = self.body.winfo_height() or MAP_PX
+            body_h = self.body.winfo_height() or MAP_H
             if h > body_h - 12:
                 card.pack_propagate(False)
                 card.configure(height=body_h - 12)
@@ -3903,7 +4785,8 @@ class XiaoguoGame:
             return
         if dlg.get("kind") == "ending":
             if opt_id == "restart":
-                self._restart_after_ending()
+                self._open_mode_select({"kind": "ending", "from_ending": True,
+                                        "cancelable": True, "save_on_close": True})
             elif opt_id == "archive":
                 self._open_archive()
             return
@@ -3931,9 +4814,10 @@ class XiaoguoGame:
             if not self._dialog_open or self._dialog_id != top["id"]:
                 self._open_dialog(top)
 
-    def _restart_after_ending(self):
+    def _restart_after_ending(self, mode="scratch"):
+        self._mode_flow = None
         self._close_overlay()
-        self.sim.restart_after_ending()
+        self.sim.restart_after_ending(mode)
         self.speed = 1
         self._resume_speed = 1
         self.build_mode = None
@@ -3942,6 +4826,8 @@ class XiaoguoGame:
         self._mouse_cell = None
         self._last_log_sig = None
         self._info_sig = None
+        self._drawn_decor_sig = None
+        self._drawn_struct_sig = None
         self._last_autosave = time.perf_counter()
         self._refresh_vars()
         self._refresh_side(force_info=True)
@@ -3953,27 +4839,11 @@ class XiaoguoGame:
         if not messagebox.askyesno("重开一局", "确定重开一局吗？\n当前这局的进度会清空，但已经记下的史册会保留。",
                                    parent=self.win):
             return
-        if self.sim.game_over and self.sim.pending_dialogs and self.sim.pending_dialogs[0].get("persistent"):
-            self._restart_after_ending()
-            return
-        self._close_overlay()
-        # 中局重开也保留已完结的史册
-        self.sim.restart_after_ending()
-        # 中局未灭国，不该多一条终卷；restart_after_ending 只重置当前局，不动 archive
-        self.speed = 1
-        self._resume_speed = 1
-        self.build_mode = None
-        self.selected_key = None
-        self._dragging = False
-        self._mouse_cell = None
-        self._last_log_sig = None
-        self._info_sig = None
-        self._last_autosave = time.perf_counter()
-        self._refresh_vars()
-        self._refresh_side(force_info=True)
-        self._render_map()
-        if self.sim.pending_dialogs:
-            self._open_dialog(self.sim.pending_dialogs[0])
+        ending_open = bool(self.sim.game_over and self.sim.pending_dialogs
+                           and self.sim.pending_dialogs[0].get("persistent"))
+        self._open_mode_select({"kind": "ending" if ending_open else "restart",
+                                "from_ending": ending_open,
+                                "cancelable": True, "save_on_close": True})
 
     # ------------------------------ 二级窗口：史册 / 名册 / 帮助 ------------------------------
     def _make_scroll_window(self, key, title, width=660, height=620):
@@ -4087,6 +4957,7 @@ class XiaoguoGame:
         def b(t): txt.insert(tk.END, t + "\n", "body")
         txt.insert(tk.END, "《小国寡民》怎么玩\n", "h1")
         h2("一、基本操作")
+        b("· 新开局时（首次进入、顶栏「重开」或灭国后「重开」）先选开局模式：「从零开始」是一片空草地和第一间茅屋（木 60 / 石 30 / 粮 50 / 钱 15）；「旧村残骸」接手 7×7 的半圈旧石墙（三处断壁、一扇旧城门、一口旧井）和旧屋基（木 46 / 石 26 / 粮 46 / 钱 12），城墙还没合围，要自己补口子。")
         b("· 下方选建筑，再点地图上的空格子建造；木墙/石墙/城门可在地图上按住左键拖成一条线，逐格排队（每格 4 游戏小时，城门 6 小时）。")
         b("· 排队中的墙在地图上显示进度条和小工；点击它可以取消并全额退款。右键或 Esc 取消当前建造模式。")
         b("· 顶栏：⏸ 暂停、1× / 2× / 4× 调速；空格暂停/继续，数字键 1/2/4 调速，0 暂停。1× 下 1 天 30 秒，1 季 3 天，1 年 12 天（约 6 分钟）。")
