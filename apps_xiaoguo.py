@@ -2579,6 +2579,7 @@ WINDOW_W = 1200
 WINDOW_H = 720
 SIDE_W = 368
 INFO_H = 152
+INFO_MAX_H = 220
 HAND_FONT = "楷体"
 MAP_W = 796
 MAP_H = 606
@@ -3282,6 +3283,21 @@ class XiaoguoGame:
                 tk.Label(row, text=pv["reason"], font=(UI_FONT, 7), bg=panel, fg=P["faint"],
                          wraplength=SIDE_W - 160, justify=tk.LEFT, anchor="w").pack(side=tk.LEFT, padx=(6, 0))
 
+        def fit_info_height():
+            """信息面板按内容自适应高度：保证受损城墙等较多内容时拆除按钮不被裁掉。"""
+            try:
+                self.info_inner.update_idletasks()
+                need = int(self.info_inner.winfo_reqheight()) + 2
+            except Exception:
+                need = INFO_H
+            h = max(INFO_H, min(INFO_MAX_H, need))
+            try:
+                cur = int(float(self.info_outer.cget("height")))
+            except Exception:
+                cur = -1
+            if cur != h:
+                self.info_outer.configure(height=h)
+
         if self.build_mode:
             info = BUILDINGS[self.build_mode]
             afford = s.can_afford(info["cost"])
@@ -3294,6 +3310,7 @@ class XiaoguoGame:
                 text("按住左键拖成线排队；松手结束。右键/Esc 取消。", fg=P["blue"])
             else:
                 text("左键点地图空格即建；右键/Esc 取消。", fg=P["blue"])
+            fit_info_height()
             return
 
         if sel and queued is not None:
@@ -3302,6 +3319,7 @@ class XiaoguoGame:
             text(f"位置：{s.cell_name(queued['r'], queued['c'])}")
             text(f"工期：每格 {queued['hours_total']:g} 游戏小时，按排队顺序施工。进度见地图上的小工。")
             button_row([("取消排队并退全款", self._cancel_selected_queue, True, "")])
+            fit_info_height()
             return
 
         if sel and b is not None:
@@ -3355,6 +3373,7 @@ class XiaoguoGame:
             else:
                 text(info["tip"], fg=P["dim"])
             demolish_button(b, rr, cc)
+            fit_info_height()
             return
 
         # 默认：村子概况
@@ -3384,6 +3403,7 @@ class XiaoguoGame:
         elif s.goal:
             text(f"五年目标：{s.goal['type']}（{s.goal['deadline']}年结算）。", fg=P["ink_soft"])
         text("点地图上的建筑看详情；下方选建筑后点空地建造。", fg=P["dim"], font=(UI_FONT, 7))
+        fit_info_height()
 
     # ------------------------------ 侧栏：操作按钮 ------------------------------
     def _cancel_selected_queue(self):

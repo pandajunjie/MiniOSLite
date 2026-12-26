@@ -1,5 +1,5 @@
 """
-MiniOS Lite v4.3.1 - 完整核心主系统
+MiniOS Lite v4.3.2 - 完整核心主系统
 功能：动态 App Store 支持、模块化管理、精美 UI、所有基础工具
 """
 
@@ -56,7 +56,7 @@ try:
 except Exception:
     _SETTINGS_ICONS = {}
 
-SYS_NAME = "MiniOS Lite v4.3.1"
+SYS_NAME = "MiniOS Lite v4.3.2"
 
 # 设置中心每个分组配哪一个线稿（键和 settings() 里的分组名一致）
 SETTINGS_GLYPHS = {
