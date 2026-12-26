@@ -64,6 +64,7 @@ BANDIT_MAX = 6
 BANDIT_SPEED = 1.2              # 格 / 游戏小时
 SIEGE_HOURS = 12.0              # 一次拆墙的围攻时长
 CITY_REPAIR_RATIO = 0.30
+DEMOLISH_REFUND_RATIO = 0.50    # 拆除已建成建筑返还五成建材；城墙按剩余耐久折算
 RAID_FIRST_YEAR = 5
 RAID_START_MIN = 10
 LONGEVITY_STEP = 50
@@ -453,9 +454,11 @@ class VillageSim:
                 continue
             b = self._make_building(kind, r, c)
             b["hp"] = float(b["max_hp"]) * float(frac)
+            b["from_ruin"] = True
         # 一口还冒着水的旧井
         if self.building_at(9, 9) is None:
-            self._make_building("well", 9, 9)
+            old_well = self._make_building("well", 9, 9)
+            old_well["from_ruin"] = True
         self._inside_cache = None
 
     def _load_state(self, data):
@@ -472,6 +475,15 @@ class VillageSim:
             self.paths.setdefault(p, {"streak": 0, "level": 0})
         self.goal_buffs = dict({"growth": False, "winter": False, "wall": False},
                                **(self.goal_buffs or {}))
+        # v4.3 之前存的旧村残骸没有 from_ruin 标记：按原残骸坐标补上，避免拆旧墙白拿石料
+        if getattr(self, "start_mode", "scratch") == "ruins":
+            for rr, cc, kd, _frac in RUIN_WALLS:
+                rb = self.building_at(rr, cc)
+                if rb is not None and rb.get("kind") == kd and "from_ruin" not in rb:
+                    rb["from_ruin"] = True
+            ob = self.building_at(9, 9)
+            if ob is not None and ob.get("kind") == "well" and "from_ruin" not in ob:
+                ob["from_ruin"] = True
         self._inside_cache = None
         self.frozen = bool(self.pending_dialogs) or bool(self.game_over)
 
@@ -784,6 +796,183 @@ class VillageSim:
         self._inside_cache = None
         self._log(f"修好了{self.cell_name(r, c)}的{BUILDINGS[b['kind']]['name']}。", tag="村务")
         return True, f"修好了，花费 {cost_text(cost)}。"
+
+    # ------------------------------ 拆除 ------------------------------
+    def demolish_refund_for(self, b):
+        """拆掉已建成建筑可回收的建材：普通建筑五成，城墙按剩余耐久折算；旧村残骸不返还。"""
+        if b.get("from_ruin"):
+            return {}
+        info = BUILDINGS.get(b["kind"])
+        if not info:
+            return {}
+        frac = 1.0
+        if info.get("wall"):
+            frac = max(0.0, min(1.0, float(b.get("hp", 0.0)) / max(1.0, float(b.get("max_hp", 1.0)))))
+        refund = {}
+        for k, v in info.get("cost", {}).items():
+            amt = int(math.floor(float(v) * DEMOLISH_REFUND_RATIO * frac + 1e-9))
+            if amt > 0:
+                refund[k] = amt
+        return refund
+
+    def _demolish_residents(self, b):
+        return [p for p in self.population if p.get("home") == b["uid"]]
+
+    def _demolish_free_beds_excluding(self, uid):
+        occ = {}
+        for p in self.population:
+            h = p.get("home")
+            if h != uid:
+                occ[h] = occ.get(h, 0) + 1
+        free = 0
+        for ob in self.buildings.values():
+            if ob["uid"] == uid:
+                continue
+            cap = BUILDINGS[ob["kind"]].get("cap", 0)
+            if cap:
+                free += max(0, cap - occ.get(ob["uid"], 0))
+        return free
+
+    def demolish_block_reason(self, r, c):
+        if self.game_over:
+            return "这一局已经结束了。"
+        b = self.building_at(r, c)
+        if b is None:
+            return "这里没有可拆的建筑。"
+        if self.raid is not None:
+            return "山匪还在村里，等这一阵过去再拆。"
+        residents = self._demolish_residents(b)
+        if residents:
+            free = self._demolish_free_beds_excluding(b["uid"])
+            if free < len(residents):
+                return f"还有 {len(residents)} 口人住在这里，别的屋子腾不出空床；先盖够房子再拆。"
+        return ""
+
+    def demolish_preview(self, r, c):
+        b = self.building_at(r, c)
+        if b is None:
+            return {"ok": False, "reason": "这里没有可拆的建筑。", "name": "", "kind": None,
+                    "refund": {}, "residents": [], "from_ruin": False}
+        info = BUILDINGS[b["kind"]]
+        reason = self.demolish_block_reason(r, c)
+        residents = self._demolish_residents(b)
+        pv = {
+            "ok": not reason,
+            "reason": reason,
+            "name": info["name"],
+            "kind": b["kind"],
+            "refund": self.demolish_refund_for(b),
+            "residents": [p.get("name", "") for p in residents],
+            "from_ruin": bool(b.get("from_ruin")),
+        }
+        if b["kind"] == "warehouse":
+            new_cap = max(RES_CAPS_BASE, self.storage_cap() - WAREHOUSE_CAP_BONUS)
+            overflow = {}
+            for k in RES_KEYS:
+                over = self.resources.get(k, 0.0) - new_cap
+                if over > 0.5:
+                    overflow[k] = over
+            pv["cap_after"] = new_cap
+            pv["overflow"] = overflow
+        return pv
+
+    def demolish_building(self, r, c):
+        reason = self.demolish_block_reason(r, c)
+        if reason:
+            return False, reason
+        b = self.building_at(r, c)
+        info = BUILDINGS[b["kind"]]
+        uid = b["uid"]
+        refund = self.demolish_refund_for(b)
+        residents = self._demolish_residents(b)
+        del self.buildings[cell_key(r, c)]
+        self._inside_cache = None
+        # 仓库拆掉后先按新上限收拢库存
+        if b["kind"] == "warehouse":
+            cap = self.storage_cap()
+            for k in RES_KEYS:
+                if self.resources.get(k, 0.0) > cap:
+                    self.resources[k] = float(cap)
+        # 让原住户搬进其他有空床的屋子
+        moved_names = []
+        if residents:
+            occ = {}
+            for p in self.population:
+                if p.get("home") != uid:
+                    occ[p.get("home")] = occ.get(p.get("home"), 0) + 1
+            for p in residents:
+                target = None
+                for hb in sorted(self.buildings.values(), key=lambda x: x["uid"]):
+                    cap = BUILDINGS[hb["kind"]].get("cap", 0)
+                    if cap and occ.get(hb["uid"], 0) < cap:
+                        target = hb
+                        break
+                if target is not None:
+                    p["home"] = target["uid"]
+                    occ[target["uid"]] = occ.get(target["uid"], 0) + 1
+                    moved_names.append(p.get("name", ""))
+        # 回收旧料（仓满时多出的会浪费）
+        got = {}
+        for k, amt in refund.items():
+            gained = self._gain(k, amt)
+            whole = int(math.floor(gained + 1e-6))
+            if whole > 0:
+                got[k] = whole
+        # 拆掉最后一座校场时，受伤民兵名册一并清空
+        if b["kind"] == "school_yard" and self.count_kind("school_yard") == 0:
+            self.injured_militia = []
+        self._assign_jobs()
+        pos = self.cell_name(r, c)
+        msg = f"拆掉了{pos}的{info['name']}。"
+        if got:
+            msg += f"回收 {cost_text(got)}。"
+        if moved_names:
+            shown = "、".join(moved_names[:4])
+            if len(moved_names) > 4:
+                shown += f" 等 {len(moved_names)} 口"
+            msg += f"{shown}搬进了别的屋子。"
+        self._log(msg, tag="村务")
+        return True, msg
+
+    def ask_demolish(self, r, c):
+        pv = self.demolish_preview(r, c)
+        if not pv["ok"]:
+            return False, pv["reason"]
+        lines = [f"确定拆掉{self.cell_name(r, c)}的{pv['name']}吗？拆了就没了，改不回来。"]
+        if pv.get("from_ruin"):
+            lines.append("这是旧村留下的残骸，拆掉没有材料返还。")
+        elif pv["refund"]:
+            lines.append(f"拆下后能回收：{cost_text(pv['refund'])}（仓里放不下的部分会浪费）。")
+        else:
+            lines.append("这座建筑已经残破得拆不出可用的材料。")
+        if pv["residents"]:
+            names = "、".join(pv["residents"][:5])
+            if len(pv["residents"]) > 5:
+                names += f" 等 {len(pv['residents'])} 口"
+            lines.append(f"住在里面的 {names} 会搬到其他空床位。")
+        if pv["kind"] in WALL_KINDS:
+            if self.is_enclosed():
+                lines.append("墙一拆，城墙可能不再合围，城内格子会失去保护。")
+            else:
+                lines.append("拆掉后这格就空出来了，可以重新建别的。")
+        if pv["kind"] == "warehouse":
+            cap_after = pv.get("cap_after", RES_CAPS_BASE)
+            lines.append(f"拆掉后仓储上限降为 {cap_after}。")
+            overflow = pv.get("overflow") or {}
+            if overflow:
+                bits = "、".join(f"{RES_NAMES[k]} {int(overflow[k])}" for k in RES_KEYS if k in overflow)
+                lines.append(f"超出的部分会散失：{bits}。")
+        if pv["kind"] == "school_yard" and self.count_kind("school_yard") == 1:
+            lines.append("这是最后一座校场，拆掉后民兵会解散。")
+        self._push_dialog(
+            "confirm_demolish", f"⛏ 拆除{pv['name']}？", lines, tone="parchment",
+            options=[
+                {"id": "confirm", "label": "⛏ 拆掉", "desc": "确认拆除这块地上的建筑。"},
+                {"id": "cancel", "label": "留着", "desc": "先不拆，回去想想。"},
+            ],
+            meta={"r": int(r), "c": int(c)},
+        )
+        return True, ""
 
     def cell_name(self, r, c):
         return f"第{r + 1}排第{c + 1}列"
@@ -1979,6 +2168,17 @@ class VillageSim:
     def _resolve_info(self, dlg, choice):
         pass
 
+    def _resolve_confirm_demolish(self, dlg, choice):
+        if choice != "confirm":
+            return
+        meta = dlg.get("meta") or {}
+        if meta.get("r") is None or meta.get("c") is None:
+            return
+        ok, msg = self.demolish_building(meta.get("r"), meta.get("c"))
+        if not ok:
+            self._push_dialog("info", "⛏ 拆不了", [msg], tone="parchment",
+                              options=[{"id": "ok", "label": "知道了"}])
+
     def _resolve_milestone(self, dlg, choice):
         pass
 
@@ -3012,6 +3212,8 @@ class XiaoguoGame:
                s.red_active, s.trade_rate(), s.mood_tier()[0], len(s.inside_set),
                s.has_standing_barrier(), s.next_raid_year if not s.raid else "raid",
                s.goal.get("type") if s.goal else None,
+               len(s.population), s.housing_capacity(), len(s.buildings),
+               s.count_kind("school_yard"), bool(s.raid),
                getattr(s, "start_mode", "scratch"))
         if not force and sig == self._info_sig:
             return
@@ -3053,6 +3255,33 @@ class XiaoguoGame:
                     tip_lbl.pack(side=tk.LEFT)
             return row
 
+        def demolish_button(b, r, c):
+            pv = s.demolish_preview(r, c)
+            if pv.get("from_ruin"):
+                refund_txt = "旧村残骸：拆掉不返还材料。"
+            elif pv["refund"]:
+                refund_txt = f"拆除可回收：{cost_text(pv['refund'])}（仓满时多出的会浪费）。"
+            else:
+                refund_txt = "拆除没有材料返还。"
+            tk.Frame(self.info_inner, bg=P["line_soft"], height=1).pack(fill=tk.X, padx=10, pady=(7, 3))
+            text(refund_txt, fg=P["dim"], font=(UI_FONT, 7))
+            row = tk.Frame(self.info_inner, bg=panel)
+            row.pack(fill=tk.X, padx=10, pady=(3, 2))
+            ok = bool(pv["ok"])
+            btn = tk.Button(row, text="⛏ 拆除这座建筑", command=self._ask_demolish_selected,
+                            font=(UI_FONT, 8, "bold"),
+                            bg=P["accent"] if ok else P["panel2"],
+                            fg=P["cream"] if ok else P["faint"],
+                            activebackground=P["accent_dark"], activeforeground=P["cream"],
+                            relief=tk.FLAT, bd=0, padx=8, pady=3,
+                            cursor="hand2" if ok else "",
+                            state=tk.NORMAL if ok else tk.DISABLED,
+                            highlightthickness=0)
+            btn.pack(side=tk.LEFT)
+            if not ok:
+                tk.Label(row, text=pv["reason"], font=(UI_FONT, 7), bg=panel, fg=P["faint"],
+                         wraplength=SIDE_W - 160, justify=tk.LEFT, anchor="w").pack(side=tk.LEFT, padx=(6, 0))
+
         if self.build_mode:
             info = BUILDINGS[self.build_mode]
             afford = s.can_afford(info["cost"])
@@ -3078,6 +3307,7 @@ class XiaoguoGame:
         if sel and b is not None:
             info = BUILDINGS[b["kind"]]
             kind = b["kind"]
+            rr, cc = key_cell(sel)
             extra = ""
             if kind in WALL_KINDS:
                 extra = f"耐久 {int(math.ceil(b['hp']))}/{int(b['max_hp'])}"
@@ -3124,6 +3354,7 @@ class XiaoguoGame:
                 text(info["tip"], fg=P["dim"])
             else:
                 text(info["tip"], fg=P["dim"])
+            demolish_button(b, rr, cc)
             return
 
         # 默认：村子概况
@@ -3171,6 +3402,18 @@ class XiaoguoGame:
         ok, msg = self.sim.repair_building(r, c)
         self._flash(msg, ok)
         self._render_info_panel(force=True)
+
+    def _ask_demolish_selected(self):
+        if not self.selected_key:
+            return
+        r, c = key_cell(self.selected_key)
+        ok, msg = self.sim.ask_demolish(r, c)
+        if not ok:
+            self._flash(msg, False)
+            self._render_info_panel(force=True)
+            return
+        if self.sim.pending_dialogs and not self._dialog_open:
+            self._open_dialog(self.sim.pending_dialogs[0])
 
     def _do_trade(self, mode, amount):
         if mode == "buy":
@@ -4790,6 +5033,7 @@ class XiaoguoGame:
             elif opt_id == "archive":
                 self._open_archive()
             return
+        was_demolish = dlg.get("kind") == "confirm_demolish" and opt_id == "confirm"
         choice = opt_id
         if dlg.get("kind") == "annual_big":
             if opt_id == "skip":
@@ -4804,6 +5048,9 @@ class XiaoguoGame:
         if not self.sim.resolve_dialog(dlg["id"], choice):
             return
         self._close_overlay()
+        if was_demolish:
+            self.selected_key = None
+            self._flash("已拆除。", True)
         self._last_autosave = 0.0
         self._refresh_vars()
         self._refresh_side(force_info=True)
@@ -4962,6 +5209,7 @@ class XiaoguoGame:
         b("· 排队中的墙在地图上显示进度条和小工；点击它可以取消并全额退款。右键或 Esc 取消当前建造模式。")
         b("· 顶栏：⏸ 暂停、1× / 2× / 4× 调速；空格暂停/继续，数字键 1/2/4 调速，0 暂停。1× 下 1 天 30 秒，1 季 3 天，1 年 12 天（约 6 分钟）。")
         b("· 点地图上的建筑可看详情：修墙、集市买卖、查看工人与居住人数。点顶栏「名册」看每个村民的住所和工作。")
+        b("· 选中已建成的建筑，面板下方有「⛏ 拆除这座建筑」：确认后拆掉并腾出格子；普通建筑返还五成建材（城墙按剩余耐久折算），旧村残骸不返还，仓满时多出的回收料会浪费。拆仓库会降低仓储上限、超出库存会散失；拆居所前要确保原住户在其他屋子有空床位；山匪来袭时不能拆。")
         h2("二、资源与建筑")
         b("· 四种资源：木材、石料、粮食、铜钱；初始各自上限 200，每座仓库 +300，超出上限的产出会浪费。")
         b("· 生产建筑需要 1 名工人（有闲置村民会自动上工）。伐木场、采石场、农田、集市、仓库归生产；居所、公共、防御各有用处。")
